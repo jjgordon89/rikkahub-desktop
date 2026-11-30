@@ -164,8 +164,8 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
-  // 卡片态 = 默认 variant("sidebar"):桌面下做成浮在画布上的圆角卡片(首页形态);
-  // floating/inset 两个泛用变体维持上游原样。
+  // Card mode = default variant ("sidebar"): floating rounded card on desktop;
+  // floating/inset variants remain unchanged from upstream.
   const isPlainSidebar = variant === "sidebar"
 
   if (collapsible === "none") {
@@ -236,8 +236,8 @@ function Sidebar({
         data-slot="sidebar-container"
         className={cn(
           "fixed z-10 hidden w-(--sidebar-width) transition-[left,right,width] duration-200 ease-linear md:flex",
-          // variant=sidebar(默认,首页唯一使用者):卡片态——自顶带下沿起、底留 8px、左留 8px,
-          // 收起时连同 8px 外边距一起滑出(不留缝);floating/inset 保持通顶贴边原样。
+          // variant=sidebar (default): card mode below titlebar with 8px bottom/left margin,
+          // slides out cleanly when collapsed; floating/inset stay full-height.
           isPlainSidebar ? "top-[var(--app-band-h)] bottom-2" : "inset-y-0 h-svh",
           side === "left"
             ? cn(
@@ -255,7 +255,7 @@ function Sidebar({
           // Adjust the padding for floating and inset variants.
           variant === "floating" || variant === "inset"
             ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"
-            // I2:去掉侧栏分界线——卡片态由圆角+浮起投影立界
+            // I2: No sidebar border—card mode uses rounded corners and elevation shadow
             : "group-data-[collapsible=icon]:w-(--sidebar-width-icon)",
           className
         )}
@@ -499,7 +499,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonVariants = cva(
-  // 侧栏导航项:hover 走 on-surface,激活态=白卡(surface-200)+elevation-100,无左指示条
+  // Sidebar nav item: on-surface hover, active = white card (surface-200) + elevation-100, no left bar
   "peer/menu-button relative flex w-full items-center gap-2 overflow-hidden rounded-[10px] p-2 text-left text-sm outline-hidden ring-sidebar-ring transition-all duration-200 hover:bg-[var(--ds-on-surface)] focus-visible:ring-2 active:bg-[var(--ds-on-surface-active)] disabled:pointer-events-none disabled:opacity-50 group-has-data-[sidebar=menu-action]/menu-item:pr-8 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[active=true]:bg-[var(--ds-surface-200)] data-[active=true]:font-medium data-[active=true]:shadow-[var(--ds-elevation-100)] data-[state=open]:hover:bg-[var(--ds-on-surface)] group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! [&>span:last-child]:truncate [&>svg]:size-4 [&>svg]:shrink-0",
   {
     variants: {
@@ -587,8 +587,8 @@ function SidebarMenuAction({
       data-slot="sidebar-menu-action"
       data-sidebar="menu-action"
       className={cn(
-        // 悬停底色用主题无关的中性晕染 --ds-on-surface:有的主题(mx-brutalist)把
-        // --sidebar-accent 定义成不透明实色,这里若用 bg-sidebar-accent,「⋯」一悬停就成实心色块。
+        // Use theme-neutral --ds-on-surface on hover instead of bg-sidebar-accent,
+        // which some themes (e.g. mx-brutalist) define as an opaque solid color.
         "text-sidebar-foreground ring-sidebar-ring hover:bg-[var(--ds-on-surface)] peer-hover/menu-button:text-sidebar-accent-foreground absolute top-1.5 right-1 flex aspect-square w-5 items-center justify-center rounded-md p-0 outline-hidden transition-[opacity,color,background-color] focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
         // Increases the hit area of the button on mobile.
         "after:absolute after:-inset-2 md:after:hidden",
@@ -597,10 +597,8 @@ function SidebarMenuAction({
         "peer-data-[size=lg]/menu-button:top-2.5",
         "group-data-[collapsible=icon]:hidden",
         showOnHover &&
-          // 桌面常态隐藏;悬停/键盘聚焦/菜单打开/激活行时浮现。激活行常显——它必须有稳定的「⋯」入口,
-          // 否则鼠标移到别行时自己的「⋯」会消失(交互审查回归)。peer-data-active 从兄弟按钮读激活态。
-          // 聚焦态用 focus-visible-within(只认键盘焦点):鼠标点按「⋯」留下的 :focus 不该让「⋯」常显,
-          // 否则菜单关闭焦点还原后会滞留。
+          // Hidden by default on desktop; shown on hover, keyboard focus-visible, menu open, or active row.
+          // Active row stays visible via peer-data-active; focus-visible-within avoids lingering after mouse click.
           "peer-data-[active=true]/menu-button:text-sidebar-accent-foreground group-focus-visible-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 data-[state=open]:opacity-100 peer-data-[active=true]/menu-button:opacity-100 md:opacity-0",
         className
       )}

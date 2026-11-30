@@ -1,4 +1,4 @@
-// components/settings/extensions/quick-messages.tsx — 拓展 › 快捷消息模板
+// components/settings/extensions/quick-messages.tsx — Extensions > Quick Messages
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -33,7 +33,7 @@ import {
   useBindingAssistant,
 } from "~/components/settings/extensions/common";
 
-/** 拓展 › 快捷消息模板。 */
+/** Extensions > Quick Messages settings page. */
 export function QuickMessagesSection({ settings, onSettings }: SectionProps) {
   const assistant = useBindingAssistant(settings);
   if (!assistant) return <NoAssistantsState />;
@@ -64,7 +64,7 @@ function QuickMessageEditor({
   const selected = items.find((item) => String(item.id) === selectedId) ??
     items[0] ?? { id: createId(), title: "", content: "" };
   const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
-  // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
+  // Debounced auto-save via shared hook (preserves keystrokes during in-flight saves).
   const autosave = useAutosaveDraft(
     async () => {
       await api.post("settings/quick-message/detail", draft);
@@ -88,7 +88,7 @@ function QuickMessageEditor({
     autosave.markDirty();
     setDraft({ ...draft, ...patch });
   };
-  // 复制快捷消息:克隆配置(新 id、「原名 (N)」),落盘后选中新副本。
+  // Duplicate quick message with a new ID and "Name (N)" title, then select the copy.
   const copyById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
@@ -108,12 +108,12 @@ function QuickMessageEditor({
       toast.error(error instanceof Error ? error.message : t("settings:mcp.copy_failed"));
     }
   };
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。
+  // Delete by row ID from the list row menu (independent of the active draft).
   const removeById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
     if (!(await confirmDialog({ title: t("settings:mcp.quick.delete_confirm", { name: textValue(target.title) }), danger: true }))) return;
-    // 防复活:仅当删的是正在编辑的那条才 discard;删除后显式选中下一条(复审 F1/F2)
+    // Discard draft only if deleting the currently edited item; explicitly select the next item.
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();
     const remaining = items.filter((item) => String(item.id) !== targetId);
@@ -158,8 +158,7 @@ function QuickMessageEditor({
         });
       }}
       onCreate={async () => {
-        // 新建即保存(与另外四个编辑器同款):只置脏等防抖的话,选中校正 effect 在 settings
-        // 里找不到新 id,会把选中跳回第一条,新建的模板随之丢失。
+        // Save immediately on create so the selection-sync effect finds the new ID in settings.
         const next = { id: createId(), title: t("settings:mcp.tab.quick"), content: "" };
         try {
           await api.post("settings/quick-message/detail", next);

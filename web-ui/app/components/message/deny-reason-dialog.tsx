@@ -1,9 +1,7 @@
-// components/message/deny-reason-dialog.tsx — 工具审批"拒绝理由"弹窗(域4-2,交互审查 3E)。
+// components/message/deny-reason-dialog.tsx — Tool approval deny-reason dialog.
 //
-// 替换 workspace-tool-part 原来的 window.prompt:WebView2 原生 prompt 标题栏硬编码
-// "localhost:8080 显示"、样式与应用割裂,且只返回单行 string。改用应用内 Dialog +
-// Textarea,与重命名弹窗等观感一致。理由可空——空提交=不带理由拒绝(语义同旧 prompt
-// 直接点确定);Esc/取消=放弃本次拒绝(语义同旧 prompt 点取消),不触发 onConfirm。
+// Replaces native window.prompt with an in-app Dialog + Textarea.
+// Empty reason submits a plain denial; Esc/Cancel aborts without calling onConfirm.
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 
@@ -21,7 +19,7 @@ import { Textarea } from "~/components/ui/textarea";
 interface DenyReasonDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 确认拒绝;reason 为用户填写(可能为空字符串,与旧 prompt 空串语义一致)。 */
+  /** Confirm denial with optional reason (may be empty string). */
   onConfirm: (reason: string) => void;
 }
 
@@ -29,7 +27,7 @@ export function DenyReasonDialog({ open, onOpenChange, onConfirm }: DenyReasonDi
   const { t } = useTranslation("message");
   const [reason, setReason] = React.useState("");
 
-  // 每次打开清空上次输入(同一 Dialog 实例复用于多次拒绝)
+  // Reset input each time the dialog opens
   React.useEffect(() => {
     if (open) setReason("");
   }, [open]);

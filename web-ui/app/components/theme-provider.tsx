@@ -7,9 +7,8 @@ import type { DisplaySetting } from "~/types";
 export type ThemeMode = "dark" | "light" | "system";
 export type Theme = ThemeMode;
 
-// 所有内置预置主题的 data-theme 值。新增预置主题时:在 app.css 写对应的
-// :root[data-theme="..."] / :root.dark[data-theme="..."] 变量块,再在这里登记,
-// 然后到 conversation-sidebar 的 COLOR_THEME_OPTIONS 加选项。
+// data-theme values for all built-in preset themes. When adding one: add :root[data-theme="..."] /
+// :root.dark[data-theme="..."] blocks in app.css, register here, and add to COLOR_THEME_OPTIONS in conversation-sidebar.
 export const BUILTIN_COLOR_THEMES: readonly string[] = [
   "default",
   "mono",
@@ -22,7 +21,7 @@ export const BUILTIN_COLOR_THEMES: readonly string[] = [
   "vescrow",
 ];
 
-// colorTheme 是内置主题名(default/claude/mono)或用户主题的 id("user-xxx"),所以用 string。
+// colorTheme is a built-in theme name (default/claude/mono) or a user theme id ("user-xxx"), hence string.
 export type ColorTheme = string;
 
 export type CustomThemeCss = {
@@ -30,8 +29,8 @@ export type CustomThemeCss = {
   dark: string;
 };
 
-// 一条用户自定义主题。id 同时作为 data-theme 的值,CSS 注入时按它做作用域隔离,
-// 因此多个自定义主题可以并存、互不污染,切换时只有被选中的那条生效。
+// A user-defined theme. id doubles as the data-theme value for CSS scoping so multiple
+// custom themes can coexist without interfering; only the selected one takes effect.
 export type UserTheme = {
   id: string;
   name: string;
@@ -90,8 +89,8 @@ function removeBlacklistedCss(value: string): string {
     .trim();
 }
 
-// 把一段用户 CSS 收进 :root[data-theme="<id>"] / :root.dark[data-theme="<id>"] 作用域下,
-// 让它只在对应主题被选中时生效,不污染内置主题或其他用户主题。
+// Scope user CSS under :root[data-theme="<id>"] / :root.dark[data-theme="<id>"] so it only
+// applies when that theme is active and never leaks into other themes.
 function scopeCssForTheme(value: string, dataThemeId: string, mode: "light" | "dark"): string {
   const trimmed = value.trim();
   if (!trimmed) return "";
@@ -120,13 +119,12 @@ function scopeCssForTheme(value: string, dataThemeId: string, mode: "light" | "d
   return `:root.dark${scopeAttr} {\n${filtered}\n}`;
 }
 
-// ─── 持久化(专题8:重置/遗忘专项) ───────────────────────────────────────
-// 主题的权威存储从 localStorage 迁至后端 settings.displaySetting(PC-only 键,
-// 导出安卓时剥离,见 pc-server/backup/export.ts pcOnlyDisplayFields)。
-// 动机:Tauri 窗口的 origin 是 http://localhost:<端口>,localStorage 按 origin 隔离,
-// 用户改端口(或首选端口被占、启动时自动顺延)后自定义主题/明暗模式全部"消失"。
-// 首帧同步初值来自 settings 镜像(store 初值,见 lib/settings-mirror.ts),权威快照
-// 到达后经 store 订阅校正;旧 localStorage 数据由一次性迁移上传后清除。
+// ─── Persistence (Topic 8: reset/forget audit) ───────────────────────────
+// Authoritative theme storage moved from localStorage to backend settings.displaySetting (PC-only keys,
+// stripped on Android export — see pc-server/backup/export.ts pcOnlyDisplayFields).
+// Reason: Tauri window origin is http://localhost:<port>, so changing ports isolated localStorage and lost themes.
+// First-frame sync init comes from the settings mirror (lib/settings-mirror.ts), then reconciles with
+// authoritative snapshots; legacy localStorage data is uploaded once and cleared.
 
 type ThemePrefs = {
   mode: ThemeMode;
@@ -148,21 +146,21 @@ function sanitizeUserThemes(raw: unknown): UserTheme[] | null {
   );
 }
 
-// 归一化 colorTheme:兜底已删除的内置主题、旧版 "custom"、以及指向不存在用户主题的脏值。
+// Normalize colorTheme: handle removed built-in themes, legacy "custom", and dangling user theme IDs.
 function resolveColorTheme(stored: unknown, userThemes: UserTheme[], fallback: ColorTheme): ColorTheme {
   if (typeof stored !== "string" || !stored) return fallback;
-  // 旧版固定槽 "custom" → 映射到迁移后的第一条用户主题
+  // Legacy fixed slot "custom" -> map to the first migrated user theme
   if (stored === "custom") return userThemes[0]?.id ?? fallback;
-  // 已移除的内置主题
+  // Removed built-in theme
   if (stored === "t3-chat" || stored === "bubblegum") return fallback;
-  // 指向不存在用户主题的脏值
+  // Dangling reference to a nonexistent user theme
   if (stored.startsWith("user-")) {
     return userThemes.some((u) => u.id === stored) ? stored : fallback;
   }
   return BUILTIN_COLOR_THEMES.includes(stored) ? stored : fallback;
 }
 
-/** displaySetting 里存过主题(三键任一存在)才返回值;全缺 = 后端尚无记录(触发迁移)。 */
+/** Returns theme prefs only if any of the 3 keys exist in displaySetting; all missing = no backend record yet (triggers migration). */
 function prefsFromDisplaySetting(
   ds: DisplaySetting | undefined,
   defaults: { mode: ThemeMode; colorTheme: ColorTheme },
@@ -177,7 +175,7 @@ function prefsFromDisplaySetting(
   };
 }
 
-// ─── 旧版 localStorage 读取(仅用于首帧兜底与一次性迁移) ─────────────────
+// ─── Legacy localStorage reads (first-frame fallback & one-time migration only) ───
 function readLegacyUserThemes(storageKey: string): UserTheme[] {
   const raw = localStorage.getItem(`${storageKey}${USER_THEMES_STORAGE_SUFFIX}`);
   if (raw) {
@@ -188,7 +186,7 @@ function readLegacyUserThemes(storageKey: string): UserTheme[] {
       // fall through to legacy single-slot migration
     }
   }
-  // 更旧的单槽 custom 数据 → 一条名为"自定义"的用户主题(读取时映射,不再回写)
+  // Even older single-slot custom data -> a user theme named "Custom" (mapped on read, not written back)
   const legacyLight = localStorage.getItem(`${storageKey}${LEGACY_CUSTOM_LIGHT_SUFFIX}`);
   const legacyDark = localStorage.getItem(`${storageKey}${LEGACY_CUSTOM_DARK_SUFFIX}`);
   if ((legacyLight && legacyLight.trim()) || (legacyDark && legacyDark.trim())) {
@@ -230,14 +228,13 @@ function clearLegacyPrefs(storageKey: string): void {
     try {
       localStorage.removeItem(key);
     } catch {
-      /* 隐私模式等:清不掉只是下次迁移多跑一次 GET,无害 */
+      /* Private mode etc.: harmless if clearing fails, migration just runs GET again next time */
     }
   }
 }
 
-/** 乐观更新 store(settings 镜像随之落盘)并 POST 后端;失败静默——本地已生效,
- *  下次改动或权威快照到达后自然校正。返回 POST 是否成功:常规交互路径不关心,
- *  一次性迁移路径(A3)必须确认后端落盘才能清 localStorage 旧键。 */
+/** Optimistically update store (persisting settings mirror) and POST to backend; silent on failure.
+ *  Returns whether POST succeeded: regular UI doesn't care, but one-time migration (A3) requires confirmation before clearing legacy keys. */
 async function persistDisplayPatch(patch: Partial<DisplaySetting>): Promise<boolean> {
   const store = useSettingsStore.getState();
   const current = store.settings;
@@ -248,7 +245,7 @@ async function persistDisplayPatch(patch: Partial<DisplaySetting>): Promise<bool
     await api.post<{ status: string }>("settings/display", patch);
     return true;
   } catch {
-    /* 离线/后端重启窗口:本地状态已生效,放弃本次落盘 */
+    /* Offline/restart window: local state already applied, skip this persist */
     return false;
   }
 }
@@ -260,7 +257,7 @@ export function ThemeProvider({
   storageKey = "vite-ui-theme",
   ...props
 }: ThemeProviderProps) {
-  // 首帧解析顺序:settings 镜像(上次会话的权威值) → 旧版 localStorage → 内置默认。
+  // First-frame resolution order: settings mirror (last session's authoritative value) -> legacy localStorage -> built-in default.
   const [prefs, setPrefs] = useState<ThemePrefs>(() => {
     const defaults = { mode: defaultTheme, colorTheme: defaultColorTheme };
     return (
@@ -270,8 +267,7 @@ export function ThemeProvider({
   });
   const { mode: theme, colorTheme, userThemes } = prefs;
 
-  // 权威快照(或其他窗口的改动)到达 → 跟随。本组件自己的改动经 persistDisplayPatch
-  // 乐观写入 store,回到这里是等值 no-op,不会成环。
+  // Follow authoritative snapshots (or edits from other windows). Our own optimistic writes are equal no-ops here.
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
   useEffect(() => {
     const next = prefsFromDisplaySetting(displaySetting, { mode: defaultTheme, colorTheme: defaultColorTheme });
@@ -285,9 +281,8 @@ export function ThemeProvider({
     );
   }, [displaySetting, defaultTheme, defaultColorTheme]);
 
-  // 一次性迁移:旧版数据还躺在本 origin 的 localStorage 里 → 若后端尚无主题记录,
-  // 上传旧值;随后清掉旧键(后端已有记录时同样清,权威以后端为准)。
-  // 以直接 GET 的服务端值为判断依据,不信 store 初值(可能是陈旧镜像)。
+  // One-time migration: if legacy data is still in localStorage, upload missing keys to backend then clear legacy keys.
+  // Uses a direct GET from the server rather than the potentially stale store mirror.
   useEffect(() => {
     const legacy = readLegacyPrefs(storageKey, { mode: defaultTheme, colorTheme: defaultColorTheme });
     if (!legacy) return;
@@ -296,30 +291,25 @@ export function ThemeProvider({
       try {
         const fresh = await api.get<{ displaySetting?: DisplaySetting }>("settings");
         if (cancelled) return;
-        // 按键逐个补传:用户可能在迁移完成前已改过某一项(后端只有那一个键),
-        // 整体判断会漏传其余旧值(如自定义主题列表)却清掉旧键 → 数据丢失。
+        // Backfill per key: user may have already edited one key before migration finished; checking as a whole would drop the others.
         const ds = fresh.displaySetting ?? ({} as DisplaySetting);
-        // D14(复查):GET 在途窗口内用户可能已改过某键(persistDisplayPatch 会先乐观写
-        // store 镜像)——陈旧 GET 快照看不到它,若仍按旧值补传会把用户刚设的值覆盖回去。
-        // 以"后端快照或本地镜像任一已有该键"为准,只补两边都没有的键。
+        // D14: if the user edited a key while GET was in flight (optimistically written to store mirror),
+        // don't overwrite it with legacy data — only backfill keys missing from both backend and local mirror.
         const mirror = useSettingsStore.getState().settings?.displaySetting ?? ({} as DisplaySetting);
         const has = (key: keyof DisplaySetting) => key in ds || key in mirror;
         const patch: Partial<DisplaySetting> = {};
         if (!has("themeMode")) patch.themeMode = legacy.mode;
         if (!has("colorTheme")) patch.colorTheme = legacy.colorTheme;
         if (!has("userThemes")) patch.userThemes = legacy.userThemes;
-        // A3(专题8复查):旧键是补传失败时的唯一重试源——必须等 POST 确认后端已落盘
-        // 才能清除。此前 fire-and-forget 即清,GET 成功但 POST 失败的窄窗口会让
-        // 自定义主题永久丢失(本地镜像随后被无主题键的权威快照重写)。
+        // A3: legacy keys are the only retry source if POST fails — wait for POST confirmation before clearing them.
         if (Object.keys(patch).length > 0) {
           const persisted = await persistDisplayPatch(patch);
-          if (!persisted || cancelled) return; // 旧键保留,下次启动重试迁移
+          if (!persisted || cancelled) return; // Keep legacy keys and retry migration on next launch
         }
-        // 首帧初值已按"镜像 → 旧 localStorage"解析,这里无需再 setPrefs;
-        // 后端已有的键以快照跟随效果器为准。
+        // First-frame init already resolved mirror -> legacy localStorage; backend keys are synced by the snapshot effect.
         clearLegacyPrefs(storageKey);
       } catch {
-        /* 网络/后端未就绪:旧键保留,下次启动重试迁移 */
+        /* Network/backend not ready: keep legacy keys and retry migration next launch */
       }
     })();
     return () => {
@@ -335,12 +325,12 @@ export function ThemeProvider({
       root.classList.remove("light", "dark");
       const resolved = mode === "system" ? (mediaQuery.matches ? "dark" : "light") : mode;
       root.classList.add(resolved);
-      // 【预绘制·写侧】把解析后的明暗值持久化,供 root.tsx <head> 内联脚本
-      // (读侧,搜同键名)在下次启动首帧前重放,消除暗色用户冷启动白闪。
+      // [Pre-paint write] Persist resolved light/dark mode for root.tsx <head> inline script
+      // to replay before first paint, preventing white flash on cold start in dark mode.
       try {
         localStorage.setItem("rikkahub.prepaint.theme.v1", resolved);
       } catch {
-        /* 配额/隐私模式:缺失仅退化为旧行为(首帧 light) */
+        /* Quota/private mode: missing key degrades to default light first frame */
       }
     };
 
@@ -366,8 +356,8 @@ export function ThemeProvider({
     root.dataset.theme = colorTheme;
   }, [colorTheme]);
 
-  // 把所有用户主题的 CSS 同时注入到同一个 <style>:每条按自己的 data-theme 作用域隔离,
-  // 只有当前 colorTheme 匹配的那条才真正生效,切换主题零延迟、无需重新注入。
+  // Inject all user theme CSS into a single <style>, each scoped by its data-theme,
+  // so only the active colorTheme applies and switching is instant without re-injection.
   useEffect(() => {
     const blocks = userThemes
       .map((ut) => {
@@ -440,7 +430,7 @@ export function ThemeProvider({
     (id: string) => {
       const next = userThemes.filter((u) => u.id !== id);
       const patch: Partial<DisplaySetting> = { userThemes: next };
-      // 删的恰好是当前主题 → 回退到默认,避免界面卡在一个已无 CSS 的作用域上
+      // If the deleted theme was active, fall back to default so the UI isn't stuck on a missing scope
       const nextColor = colorTheme === id ? "default" : colorTheme;
       if (nextColor !== colorTheme) patch.colorTheme = nextColor;
       setPrefs((prev) => ({ ...prev, userThemes: next, colorTheme: nextColor }));
@@ -449,8 +439,7 @@ export function ThemeProvider({
     [userThemes, colorTheme],
   );
 
-  // value 用 useMemo 聚合稳定的 handler,避免 ThemeProvider 内部 state 变化时
-  // 重建 value 对象、导致所有 useTheme() 消费者无差别重渲染。
+  // Memoize context value with stable handlers to avoid re-rendering all useTheme() consumers on internal state changes.
   const value = useMemo<ThemeProviderState>(
     () => ({
       theme,

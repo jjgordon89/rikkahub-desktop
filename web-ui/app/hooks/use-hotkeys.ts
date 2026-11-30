@@ -1,14 +1,13 @@
 /**
- * 全局快捷键 hook。挂在 root,生命周期内常驻。
+ * Global hotkeys hook mounted at root.
  *
- * 职责:keydown 匹配 binding → 触发对应 action;Ctrl+滚轮 → 字号缩放。
- * - 打开设置(openSettings):桌面端开合设置模态,窄屏进 /settings 整页。
- * - 打开图像生成(openImageGeneration):直接 navigate。
- * - 字号缩放(zoomInOut):直接 POST settings/display。
- * - 需要组件上下文的 action(新建/切换/重命名/搜索):走事件总线,由组件挂监听响应。
+ * Matches keydown against bindings to trigger actions, and Ctrl+wheel for font-size zoom.
+ * - openSettings: toggles settings modal on desktop, navigates to /settings on narrow viewports.
+ * - openImageGeneration: navigates directly.
+ * - zoomInOut: POSTs settings/display directly.
+ * - Context-dependent actions (new/switch/rename/search): dispatched via the hotkey event bus.
  *
- * keydown 用 capture 阶段抢在 webview 默认行为之前;wheel 用 passive:false 才能 preventDefault
- * (阻止 WebView2 自带的 Ctrl+滚轮页面缩放,改走我们的 rem 等比缩放)。
+ * Uses capture phase for keydown and passive:false for wheel to override WebView2 default zoom.
  */
 import * as React from "react";
 import { useNavigate } from "react-router";
@@ -26,11 +25,11 @@ import {
 import type { KeybindingAction, KeybindingEntry } from "~/types/settings";
 
 const FONT_MIN = 0.85;
-// issue5:4K 屏 120% 仍偏小,上限放宽到 180%(滑块与快捷键 clamp 保持同范围)。
+// Allow up to 180% zoom for 4K displays (matches the settings slider clamp).
 const FONT_MAX = 1.8;
 const FONT_STEP = 0.01;
 
-/** 走事件总线的 action 集合(需要组件上下文响应)。 */
+/** Actions dispatched over the event bus (handled by mounted components). */
 const BUS_ACTIONS = new Set<KeybindingAction>([
   "newConversation",
   "prevConversation",
@@ -43,13 +42,13 @@ export function useHotkeys(): void {
   const navigate = useNavigate();
   const keybindings = useSettingsStore((s) => s.settings?.keybindings);
 
-  // ref 持有最新值,避免每次 settings 变化都重建监听器。
+  // Keep latest values in refs to avoid re-registering listeners on every settings update.
   const keybindingsRef = React.useRef(keybindings);
   keybindingsRef.current = keybindings;
   const navigateRef = React.useRef(navigate);
   navigateRef.current = navigate;
 
-  // 合并默认 + 用户配置,得到每个 action 的生效 binding(用户未改的回落到默认)。
+  // Merge default and user bindings to compute effective binding per action.
   const resolveBindings = React.useCallback(() => {
     const user = keybindingsRef.current ?? {};
     const merged: Partial<Record<KeybindingAction, KeybindingEntry>> = {};
@@ -59,7 +58,7 @@ export function useHotkeys(): void {
     return merged;
   }, []);
 
-  // 字号缩放:读当前 uiFontSize,±step,clamp 到滑块同范围,1.00 存 null(与字号滑块一致)。
+  // Font zoom: step uiFontSize, clamp to slider range, store 1.00 as null.
   const adjustFontScale = React.useCallback((direction: 1 | -1) => {
     const display = useSettingsStore.getState().settings?.displaySetting;
     const current = typeof display?.uiFontSize === "number" ? display.uiFontSize : 1;
@@ -68,13 +67,13 @@ export function useHotkeys(): void {
     next = Math.round(next * 100) / 100;
     const normalized = Math.abs(next - 1) < 0.001 ? null : next;
     void api.post("settings/display", { uiFontSize: normalized }).catch(() => {
-      // 静默:SSE 会把失败的状态纠正回来。
+      // Ignore errors; SSE will reconcile state.
     });
   }, []);
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (areHotkeysPaused()) return; // 设置页录制中,放行让录制组件接收
+      if (areHotkeysPaused()) return; // Paused while recording a shortcut in settings
       if (event.isComposing || event.key === "Process") return;
       const tokens = eventToTokens(event);
       if (tokens.length === 0) return;
@@ -91,23 +90,23 @@ export function useHotkeys(): void {
       }
       if (!matched) return;
 
-      // 输入框聚焦时,只响应带修饰键的;F2 等单键在输入框内不触发,避免吞打字。
+      // While an input is focused, require a modifier key so single keys like F2 don't interrupt typing.
       if (isTextInputFocused() && !hasModifier(tokens)) return;
-      // 会话类动作作用于主界面;设置模态开着时用户的焦点在设置里,不应在背后悄悄切会话。
+      // Suppress main-UI conversation actions while the settings modal is open.
       if (BUS_ACTIONS.has(matched) && useSettingsDialogStore.getState().open) return;
 
       event.preventDefault();
       if (BUS_ACTIONS.has(matched)) {
         emitHotkeyAction(matched as HotkeyBusAction);
       } else if (matched === "openSettings") {
-        // 桌面端开合设置模态(再按一次关闭);窄屏进整页。
+        // Toggle settings modal on desktop; navigate to full page on narrow viewports.
         if (isDesktopViewport()) toggleSettingsDialog();
         else navigateRef.current("/settings");
       } else if (matched === "openImageGeneration") {
         closeSettingsDialog();
         navigateRef.current("/images");
       }
-      // zoomInOut 无 keys,keydown 永远匹配不到;缩放在 onWheel 里处理。
+      // zoomInOut has no key binding; handled in onWheel.
     };
 
     const onWheel = (event: WheelEvent) => {

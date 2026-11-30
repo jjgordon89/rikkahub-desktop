@@ -1,7 +1,5 @@
-// 文件路径 → shiki 语言标识。工作区工具卡(write/edit)按写入路径推断代码语言,
-// 复用 CodeBlock 的语法高亮。登记原则:只收 shiki bundledLanguages 里真实存在的
-// 标识名(resolveShikiLanguage 按名字精确命中,写错=静默退化为无高亮原文);
-// 高频工程文件优先,没把握的扩展名不登记——退化为素色等宽,好过错语言上色。
+// Maps file paths to shiki bundledLanguages identifiers for workspace write/edit syntax highlighting.
+// Only register exact shiki language IDs; unknown extensions fall back to plain monospace ("text").
 const EXTENSION_LANGUAGE_MAP: Record<string, string> = {
   bash: "shell",
   bat: "batch",
@@ -67,11 +65,11 @@ const EXTENSION_LANGUAGE_MAP: Record<string, string> = {
   zsh: "shell",
 };
 
-/** 按文件路径推断 shiki 语言;未识别返回 "text"(CodeBlock 的素色等宽呈现)。 */
+/** Infer shiki language from file path; returns "text" if unrecognized. */
 export function languageForPath(path: string): string {
   const name = path.trim().split(/[\\/]/).pop() ?? "";
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   if (!ext) return "text";
-  // 点文件(.gitignore/.eslintrc)没有扩展名,按整名匹配一轮
+  // Dotfiles (.gitignore/.eslintrc) have no extension; match by full filename
   return EXTENSION_LANGUAGE_MAP[ext] ?? EXTENSION_LANGUAGE_MAP[name.toLowerCase()] ?? "text";
 }

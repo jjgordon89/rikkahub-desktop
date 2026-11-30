@@ -1,14 +1,9 @@
-// markdown/table.tsx — 表格覆盖组件(issue #58 治本)
+// markdown/table.tsx — Markdown table override component
 //
-// Streamdown 内置表格的复制走 navigator.clipboard.write(text/plain + text/html 富表格),
-// 非安全上下文(Docker 裸 IP http://<host>:8080)该 API 是 undefined,复制按钮点了没反应、
-// success 态永久卡住;其 toolbar 绝对定位在表格无 <pre> 包裹时漂移(「按钮文字错位」)。
-// 这里整体覆盖 components.table(内置 toolbar 随之一并不渲染),复制改走 copyTextToClipboard
-// (自动回退 execCommand),粘贴形态取纯文本 TSV——Excel/Sheets/聊天框直接成表,且在非安全
-// 上下文也能复制。thead/tbody/tr/th/td 不覆盖,沿用 markdown.css 的元素选择器样式。
+// Overrides Streamdown built-in table to use copyTextToClipboard (with execCommand fallback
+// for non-secure HTTP contexts) and serialize as plain-text TSV.
 //
-// 从渲染后的 DOM 提文本(而非原始 markdown):DOM 是 markdown 解析/消毒/rehype 后的唯一真值,
-// 流式中的残缺表格也按当前所见复制,无需重解析。
+// Extract text from rendered DOM so streaming partial tables copy accurately as seen.
 
 import * as React from "react";
 import { Check, Copy } from "lucide-react";
@@ -19,12 +14,12 @@ import { Button } from "~/components/ui/button";
 import { copyTextToClipboard } from "~/lib/clipboard";
 import { cn } from "~/lib/utils";
 
-/** 把 <table> 元素序列化成 TSV(单元格 \t 连、行 \n 连)。 */
+/** Serialize a <table> element to TSV (tab-separated cells, newline-separated rows). */
 function tableToTsv(table: HTMLTableElement): string {
   const rows: string[] = [];
   for (const tr of Array.from(table.querySelectorAll("tr"))) {
     const cells = Array.from(tr.querySelectorAll("th, td")).map((cell) =>
-      // 单元格内换行/制表符会撞 TSV 结构,压成空格(与 Streamdown 内置序列化同策略)。
+      // Collapse in-cell newlines/tabs to spaces to preserve TSV structure.
       (cell.textContent ?? "").replace(/\s+/g, " ").trim(),
     );
     if (cells.length > 0) rows.push(cells.join("\t"));
@@ -70,8 +65,7 @@ export function MarkdownTable({ children, className, ...props }: MarkdownTablePr
         </Button>
       </div>
       <div className="overflow-x-auto">
-        {/* markdown.css 的 `.markdown table` 元素选择器已带 my-4/边框/圆角;覆盖层去掉自身
-            my-4 以免与外层 wrapper 的间距叠加,其余样式不变。 */}
+        {/* Remove inner my-4 so it does not double up with the outer wrapper margin */}
         <table ref={tableRef} className={cn("!my-0", className)} {...props}>
           {children}
         </table>

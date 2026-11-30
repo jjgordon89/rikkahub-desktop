@@ -5,9 +5,7 @@ import { Slot } from "radix-ui"
 import { cn } from "~/lib/utils"
 import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip"
 
-// 前端重构R4:通用按钮对齐参考项目 DsButton 交互语言——胶囊圆角、transition-all、
-// 按压 opacity-70(替代 scale 缩放)、实底钮 hover opacity-80、ghost hover 走
-// on-surface 底色。花色主题下由 ds 令牌派生自动跟随。
+// Shared button variants using pill radius, transition-all, active opacity-70, and DS theme tokens.
 const buttonVariants = cva(
   "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-full text-sm font-medium transition-all duration-150 active:opacity-70 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:border-ring focus-visible:ring-ring/40 focus-visible:ring-2 aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
   {
@@ -20,10 +18,10 @@ const buttonVariants = cva(
           "border bg-background shadow-xs hover:bg-[var(--ds-on-surface)] hover:border-ring/50 dark:bg-input/30 dark:border-input dark:hover:bg-input/50",
         secondary:
           "bg-[var(--ds-on-surface)] text-secondary-foreground hover:bg-[var(--ds-on-surface-active)]",
-        // 设置页次要动作的标准形态:on-surface 浅底 + 品牌色字,可辨但不抢主操作
+        // Standard secondary action in settings: subtle on-surface tint + brand text
         tertiary:
           "bg-[var(--ds-on-surface)] text-[var(--ds-brand-primary)] hover:bg-[var(--ds-on-surface-active)]",
-        // 破坏性动作的低调形态:6% 危险色浅底 + 危险色字(实底红留给确认对话框)
+        // Subtle destructive action: 6% danger tint + danger text (solid red reserved for confirm dialogs)
         danger:
           "bg-[color-mix(in_srgb,var(--ds-danger)_6%,transparent)] text-[var(--ds-danger)] hover:bg-[color-mix(in_srgb,var(--ds-danger)_12%,transparent)] focus-visible:ring-destructive/30",
         ghost:
@@ -34,7 +32,7 @@ const buttonVariants = cva(
         default: "h-9 px-4 py-2 has-[>svg]:px-3",
         xs: "h-6 gap-1 px-2 text-xs has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-8 gap-1.5 px-3 text-compact has-[>svg]:px-2.5",
-        // 设置页行内动作的标准尺寸(与 h-8 输入框并排时略矮一档,不压过控件本身)
+        // Inline settings action size (slightly shorter than h-8 inputs)
         compact: "h-7 gap-1 px-2.5 text-xs has-[>svg]:px-2 [&_svg:not([class*='size-'])]:size-3.5",
         lg: "h-10 px-6 has-[>svg]:px-4",
         icon: "size-9",
@@ -76,10 +74,8 @@ function Button({
     />
   )
 
-  // G7:title 统一升级为 DS Tooltip(替代 Windows 原生黄条,对齐参考项目)。
-  // disabled 按钮收不到 hover 事件,保留原生 title 兜底。
-  // 注意:被 XxxTrigger asChild 包裹的 Button 不能带 title(Slot 属性会合并到
-  //   Tooltip 根组件上而丢失)——此类调用点一律只留 aria-label。
+  // Upgrade `title` to DS Tooltip (keep native title on disabled buttons which don't receive hover).
+  // Note: Buttons wrapped by `*Trigger asChild` must use aria-label instead of title.
   if (!title || disabled) return element
 
   return (

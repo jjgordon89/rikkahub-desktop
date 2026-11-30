@@ -1,6 +1,6 @@
 import { toCanvas, toPng } from "html-to-image";
 
-// canvas 单边像素硬上限。超过会生成残图或抛错,提前拦截。
+// Hard per-side canvas pixel limit; reject early to avoid corrupted output or errors.
 const MAX_DIMENSION = 32767;
 
 export interface CaptureNodeOptions {
@@ -10,9 +10,8 @@ export interface CaptureNodeOptions {
 }
 
 /**
- * 等 @font-face 注册的字体加载完毕(或超时兜底),避免截图回退到系统字体导致排版
- * 错乱。借鉴 Cherry Studio captureScrollableIframe 的字体处理 —— 分享图里代码块 /
- * 数学公式对字体敏感,等字体就绪是长图排版正常的前提。
+ * Wait for registered @font-face fonts to load (with timeout fallback) so code blocks
+ * and math formulas render with the intended fonts.
  */
 async function waitForFonts(timeoutMs = 1500): Promise<void> {
   if (typeof document === "undefined" || !("fonts" in document)) return;
@@ -23,9 +22,8 @@ async function waitForFonts(timeoutMs = 1500): Promise<void> {
 }
 
 /**
- * 等容器内所有 <img> 加载完毕(或单张超时)。分享图里的 app logo / 模型 icon /
- * 用户头像 / 消息配图 / 文档缩略图都是异步资源,不等完会让 html-to-image 截出空位。
- * warmup 的预载只触发请求不保证解码完成,这里显式等 load/error 事件更稳。
+ * Wait for all <img> elements in the container to finish loading (with per-image timeout)
+ * so async images don't render blank in html-to-image.
  */
 async function waitForImages(node: HTMLElement, timeoutMs = 3000): Promise<void> {
   const imgs = Array.from(node.querySelectorAll("img"));
@@ -45,8 +43,7 @@ async function waitForImages(node: HTMLElement, timeoutMs = 3000): Promise<void>
 }
 
 /**
- * 默认 filter:跳过标记了 `data-export-ignore="true"` 的节点(导出图里要剔除的元素,
- * 例如选择模式的勾选框),以及 display:none 的节点(html-to-image 默认仍会遍历到)。
+ * Default filter: skip `data-export-ignore="true"` nodes and `display:none` nodes.
  */
 function defaultFilter(node: Node): boolean {
   if (node instanceof HTMLElement) {
@@ -57,14 +54,13 @@ function defaultFilter(node: Node): boolean {
 }
 
 /**
- * 把 DOM 节点截图为 PNG dataURL。
+ * Capture a DOM node as a PNG data URL.
  *
- * 稳定性技巧(对齐 Cherry Studio 的 captureScrollable):
- * 1. 等字体加载完(document.fonts.ready,带超时兜底)
- * 2. 校验尺寸不超过 canvas 上限 32767px,超出抛错而不是出残图
- * 3. 预热:先跑一次 toCanvas 让 html-to-image 预载并解码图片资源,结果丢弃 —— 避免首帧
- *    图片未解码导致空白(消息里的配图 / 模型 logo 是异步资源)
- * 4. cacheBust 防图片缓存、filter 过滤隐藏元素
+ * Stability measures:
+ * 1. Wait for fonts (document.fonts.ready with timeout)
+ * 2. Guard against the 32767px canvas dimension limit
+ * 3. Warmup pass with toCanvas so html-to-image preloads and decodes images
+ * 4. cacheBust + filter for ignored/hidden elements
  */
 export async function captureNodeAsPng(
   node: HTMLElement,
@@ -79,7 +75,7 @@ export async function captureNodeAsPng(
   const height = node.scrollHeight;
   if (width > MAX_DIMENSION || height > MAX_DIMENSION) {
     throw new Error(
-      `内容过长无法导出图片 (${width}×${height}),单边上限 ${MAX_DIMENSION}px。请减少选中的消息数量。`,
+      `Content is too large to export as an image (${width}×${height}); max dimension is ${MAX_DIMENSION}px. Please select fewer messages.`,
     );
   }
 
@@ -92,7 +88,7 @@ export async function captureNodeAsPng(
     height,
   };
 
-  // 预热:让 html-to-image 预载图片资源并解码。结果丢弃。
+  // Warmup pass so html-to-image preloads and decodes image resources; discard result.
   const warmup = await toCanvas(node, captureOptions);
   warmup.width = 0;
   warmup.height = 0;

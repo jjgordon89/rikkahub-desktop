@@ -1,5 +1,5 @@
-// components/settings/speech.tsx — 语音 › 文字转语音 / 语音识别两页(服务配置与试听)。
-// 每个服务的配置字段由 speech-catalog 声明、speech-fields 渲染,本文件只管列表/选择/保存/试听。
+// components/settings/speech.tsx — Speech > TTS / ASR settings pages (config & preview).
+// Per-service fields are declared in speech-catalog and rendered by speech-fields.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -46,7 +46,7 @@ import {
 } from "~/components/settings/speech-catalog";
 import { SpeechFields } from "~/components/settings/speech-fields";
 
-// 设置页试听的播放键前缀;卸载时据此判断当前播放的是不是本页的试听。
+// Playback key prefix for settings preview; used on unmount to stop only this page's preview.
 const TTS_TEST_KEY_PREFIX = "__tts-test__";
 
 type Draft = Record<string, unknown>;
@@ -63,7 +63,7 @@ function asrTypeLabel(type: string) {
   return asrSpec(type)?.label ?? type;
 }
 
-/** 服务列表的一行:名称 + 类型,当前使用中的打勾。 */
+/** Single service list row: name + type, with checkmark if active. */
 function ProviderListItem({ name, typeLabel, current }: { name: string; typeLabel: string; current: boolean }) {
   const { t } = useTranslation();
   return (
@@ -79,8 +79,8 @@ function ProviderListItem({ name, typeLabel, current }: { name: string; typeLabe
   );
 }
 
-/** 「设为当前」与「已选择」:当前项给中性已选态(不可再点),其余给描边按钮。 */
-// 「使用中」是状态不是动作:当前项只显示徽标,非当前项才给「设为当前」。
+/** Active badge vs 'Set as active' button. */
+// Active is a status badge, not an action.
 function SetCurrentButton({ current, onSelect }: { current: boolean; onSelect: () => void }) {
   const { t } = useTranslation();
   if (current) return <StatusBadge tone="success">{t("settings:speech.in_use")}</StatusBadge>;
@@ -99,7 +99,7 @@ function EmptyDetail({ text }: { text: string }) {
   );
 }
 
-/** 语音 › 文字转语音:语音合成服务列表/详情 + 朗读过滤。 */
+/** Speech > Text-to-Speech: TTS provider list/detail + reading filters. */
 export function TtsSection({
   settings,
   onSettings,
@@ -116,10 +116,10 @@ export function TtsSection({
   const [draft, setDraft] = React.useState<TtsProviderProfile | null>(
     selected ? clone(selected) : null,
   );
-  // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
-  // 原实现是"每次编辑 setTimeout(0) 整包立即保存":连续输入=每键一个 POST,且下方的
-  // 重对齐 effect 依赖 providers(settings 派生),每次保存回环都重触发 setDraft,把
-  // 在飞键击当场冲掉(R8-2 病根)。
+  // R8-2: debounced autosave via shared hook (preserves keystrokes during save window).
+  
+  
+  
   const autosave = useAutosaveDraft(
     async () => {
       if (!draft) return;
@@ -128,9 +128,9 @@ export function TtsSection({
     { onSaveError: (error) => toast.error((error as Error).message) },
   );
 
-  // providersRef:重对齐只在切换条目(selectedId)时重载表单。providers 是 settings 派生,
-  // 不能作依赖——每次 autosave → onSettings 回环都会重触发并冲掉在飞键击(R8-2 病根,
-  // 同 McpServerEditor 的 serversRef 说明)。
+  // providersRef: only reload form when selectedId changes; depending on providers would overwrite
+  // in-flight keystrokes on every autosave -> onSettings round-trip (R8-2).
+  
   const providersRef = React.useRef(providers);
   providersRef.current = providers;
   React.useEffect(() => {
@@ -185,8 +185,8 @@ export function TtsSection({
     [onSettings, providers, settings],
   );
 
-  // 朗读过滤开关(台账 §4.1)直写 displaySetting —— 与 provider 无关的全局朗读行为,
-  // 不走 provider autosave。
+  // Reading filter toggles write directly to displaySetting (global, independent of provider autosave).
+  
   const display = settings.displaySetting;
 
   const selectProvider = React.useCallback(
@@ -198,13 +198,13 @@ export function TtsSection({
     [onSettings, settings],
   );
 
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。系统语音不可删。
+  // Delete from list row menu by target id. System TTS cannot be deleted.
   const removeProviderById = React.useCallback(async (targetId: string) => {
     const target = providers.find((provider) => provider.id === targetId);
     if (!target || target.type === "system") return;
-    // R8-1:破坏性删除必须确认(与供应商/助手/MCP 删除同规)
+    // R8-1: confirm destructive delete
     if (!(await confirmDialog({ title: t("settings:speech.tts_delete_confirm", { name: String(target.name ?? "") }), danger: true }))) return;
-    // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序,复审 F1)
+    // Discard dirty edits and await in-flight save if deleting the currently edited item (F1).
     const removingActive = draft?.id === targetId;
     if (removingActive) await autosave.discard();
     await api.delete(`settings/tts-provider/${encodeURIComponent(targetId)}`);
@@ -217,7 +217,7 @@ export function TtsSection({
           ? (ttsProviders[0]?.id ?? null)
           : settings.selectedTTSProviderId,
     });
-    // 删的是当前编辑行:选中下一个;删的是别的行:选中保持不动。
+    // If deleting the selected row, select the next one; otherwise keep selection.
     if (removingActive) setSelectedId(ttsProviders[0]?.id ?? "");
   }, [draft?.id, onSettings, providers, settings, t, autosave]);
 
@@ -228,9 +228,9 @@ export function TtsSection({
   const testPlaybackKey = draft ? `${TTS_TEST_KEY_PREFIX}:${draft.id}` : TTS_TEST_KEY_PREFIX;
   const playingKey = useAudioPlaybackKey();
   const isTestPlaying = playingKey === testPlaybackKey;
-  // 试听只属于本页:切到语音识别、关掉设置时一并停止。在飞的合成请求回来时页面已卸载,
-  // 结果直接丢弃(否则离开页面后才开始出声,而浮动播放条不管试听,用户找不到停止入口)。
-  // 系统语音由服务端在本机播放,前端停不了,要通知服务端取消。
+  // Stop preview when leaving this page; discard in-flight synthesis if unmounted.
+  // System TTS plays locally on server, so notify server to cancel it.
+  
   const mountedRef = React.useRef(true);
   const systemTestRef = React.useRef(false);
   React.useEffect(() => {
@@ -240,7 +240,7 @@ export function TtsSection({
       if (getAudioPlaybackKey()?.startsWith(TTS_TEST_KEY_PREFIX)) stopAudio();
       if (systemTestRef.current) {
         systemTestRef.current = false;
-        // 尽力而为:服务端已播完或已退出时请求失败无妨。
+        // Best-effort: ignore if server already finished or exited.
         void api.post("tts/cancel").catch(() => undefined);
       }
     };
@@ -285,7 +285,7 @@ export function TtsSection({
   }, [draft, isTestPlaying, testPlaybackKey, t]);
 
   const typeLabel = useTtsTypeLabel();
-  // 复制语音服务:克隆配置(新 id、「原名 (N)」)。系统语音是设备能力不是配置,不可复制。
+  // Duplicate TTS provider (new id, 'Name (N)'). System TTS is not duplicable.
   const copyProviderById = React.useCallback(async (targetId: string) => {
     const target = providers.find((provider) => provider.id === targetId);
     if (!target || target.type === "system") return;
@@ -297,14 +297,14 @@ export function TtsSection({
     await saveProvider(next);
     toast.success(t("settings:speech.copied", { name: next.name }));
   }, [providers, saveProvider, t, typeLabel]);
-  // 「高级设置」展开态:切换服务不收起,离开本页(重挂载)复位为收起。
+  // Keep 'Advanced' expanded across provider switches; resets on page unmount.
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
   const fields = draft ? ttsFields(draft.type) : [];
   const patchFields = (patch: Draft) => patchDraft(patch as Partial<TtsProviderProfile>);
 
   return (
     <SettingsStack>
-      {/* 朗读过滤对所有服务生效,是朗读偏好而非某个服务的配置;放在双栏之上,不被长详情栏埋到页尾。 */}
+      {/* Reading filters apply globally across all TTS providers; placed above the two-column layout. */}
       <SettingsGroup title={t("settings:speech.read_filter_title")} description={t("settings:speech.read_filter_desc")}>
         <SettingsRows>
           <SettingsSwitchRow
@@ -341,7 +341,7 @@ export function TtsSection({
                 onSelect={() => setSelectedId(provider.id)}
                 onMove={reorderProviders}
                 actions={[
-                  // 系统语音是设备能力,不可复制/删除。
+                  // System TTS cannot be duplicated or deleted.
                   ...(provider.type === "system"
                     ? []
                     : [
@@ -416,7 +416,7 @@ export function TtsSection({
   );
 }
 
-/** 语音 › 语音识别:语音识别服务列表/详情。 */
+/** Speech > Speech-to-Text: ASR provider list/detail. */
 export function AsrSection({
   settings,
   onSettings,
@@ -433,7 +433,7 @@ export function AsrSection({
   const [draft, setDraft] = React.useState<AsrProviderProfile | null>(
     selected ? clone(selected) : null,
   );
-  // R8-2:同 TTS 面板——防抖自动保存走共享三件套 hook,重对齐仅随 selectedId。
+  // R8-2: same as TTS panel — debounced autosave via shared hook, realign only on selectedId.
   const autosave = useAutosaveDraft(
     async () => {
       if (!draft) return;
@@ -442,9 +442,9 @@ export function AsrSection({
     { onSaveError: (error) => toast.error((error as Error).message) },
   );
 
-  // providersRef:重对齐只在切换条目(selectedId)时重载表单。providers 是 settings 派生,
-  // 不能作依赖——每次 autosave → onSettings 回环都会重触发并冲掉在飞键击(R8-2 病根,
-  // 同 McpServerEditor 的 serversRef 说明)。
+  // providersRef: only reload form when selectedId changes; depending on providers would overwrite
+  // in-flight keystrokes on every autosave -> onSettings round-trip (R8-2).
+  
   const providersRef = React.useRef(providers);
   providersRef.current = providers;
   React.useEffect(() => {
@@ -509,7 +509,7 @@ export function AsrSection({
     [onSettings, settings],
   );
 
-  // 复制语音识别服务:克隆配置(新 id、「原名 (N)」)。
+  // Duplicate ASR provider (new id, 'Name (N)').
   const copyProviderById = React.useCallback(async (targetId: string) => {
     const target = providers.find((provider) => provider.id === targetId);
     if (!target) return;
@@ -522,13 +522,13 @@ export function AsrSection({
     toast.success(t("settings:speech.copied", { name: next.name }));
   }, [providers, saveProvider, t]);
 
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。
+  // Delete from list row menu by target id.
   const removeProviderById = React.useCallback(async (targetId: string) => {
     const target = providers.find((provider) => provider.id === targetId);
     if (!target) return;
-    // R8-1:破坏性删除必须确认(与供应商/助手/MCP 删除同规)
+    // R8-1: confirm destructive delete
     if (!(await confirmDialog({ title: t("settings:speech.asr_delete_confirm", { name: String(target.name ?? "") }), danger: true }))) return;
-    // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序,复审 F1)
+    // Discard dirty edits and await in-flight save if deleting the currently edited item (F1).
     const removingActive = draft?.id === targetId;
     if (removingActive) await autosave.discard();
     await api.delete(`settings/asr-provider/${encodeURIComponent(targetId)}`);
@@ -541,7 +541,7 @@ export function AsrSection({
           ? (asrProviders[0]?.id ?? null)
           : settings.selectedASRProviderId,
     });
-    // 删的是当前编辑行:选中下一个;删的是别的行:选中保持不动。
+    // If deleting the selected row, select the next one; otherwise keep selection.
     if (removingActive) setSelectedId(asrProviders[0]?.id ?? "");
   }, [draft?.id, onSettings, providers, settings, t, autosave]);
 

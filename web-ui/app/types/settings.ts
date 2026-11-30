@@ -1,9 +1,9 @@
-// R8-4:Settings 顶层单源 —— 权威声明在 pc-server/foundation/types/settings(state.json 序列化
-// 格式)。服务端对安卓契约透传域(mcpServers / searchServices / quickMessages / assistantTags /
-// modeInjections / lorebooks 等)故意存 JsonValue 不建模(备份往返不丢未知字段);前端在这些域
-// 需要 UI 视图形状。因此本文件 = 服务端 Settings 的全部顶层键(Omit 基座,服务端新增字段自动
-// 对前端可见)+ 下方 VIEW-REFINED 清单里显式列出的视图细化。两端同形的类型一律 type-only
-// re-export,不再手写镜像。视图细化字段的增删属契约变更,必须两端同评审。
+// R8-4: Single source of truth for top-level Settings in pc-server/foundation/types/settings.
+// Server stores Android pass-through domains as JsonValue; this file re-exports matching types
+// and applies UI view refinements listed in VIEW-REFINED below.
+
+
+
 import type {
   AsrProvider,
   Model as ServerModel,
@@ -11,7 +11,7 @@ import type {
 } from "@server/foundation/types";
 import type { Settings as ServerSettings } from "@server/foundation/types/settings";
 
-// 两端同形:直接单源 re-export(权威在 pc-server/foundation/types)。
+// Identical on both sides: direct type-only re-export from pc-server/foundation/types.
 export type {
   AssistantMemoryGroup,
   MemoryEntry,
@@ -27,8 +27,8 @@ export type {
 
 /**
  * Display settings — user nickname, avatar, theme, fonts and other purely visual preferences.
- * 服务端存 Record<string, JsonValue>(安卓透传 + PC-only 字段剥离逻辑见 pcOnlyDisplayFields),
- * 这里是前端视图形状。
+ * Server stores Record<string, JsonValue> (Android pass-through + pcOnlyDisplayFields stripping);
+ * this is the frontend view shape.
  */
 export interface DisplaySetting {
   userNickname: string;
@@ -47,31 +47,31 @@ export interface DisplaySetting {
   enableAutoScroll: boolean;
   fontSizeRatio: number;
   /**
-   * 界面字号缩放比例(作用于 <html> 根字号,所有 rem 等比变化)。PC-only。
-   * null / 未设置 = 不缩放(根字号保持浏览器默认 16px)。范围建议 0.85–1.20。
-   * 已在 pc-server 的 pcOnlyDisplayFields 清单里,导出备份时会被剥离,Android 不可见。
+   * UI font scale factor (applied to <html> root font-size, scaling all rem units). PC-only.
+   * null / unset = no scaling (16px default). Recommended range 0.85-1.20.
+   * Stripped on backup export via pcOnlyDisplayFields; invisible to Android.
    */
   uiFontSize?: number | null;
   uiFontFamily?: string;
   chatFontFamily?: string;
   uiFontFamilyCss?: string;
   chatFontFamilyCss?: string;
-  // 中英文分别设置(Word 式):中文栏可选,为空则中文走英文字体的 fallback 链。
-  // 字段透传字符串,后端 normalize 不需感知;老数据无这些字段 = 不分开,行为同前。
+  // Separate Latin/CJK font fields: CJK is optional (falls back to Latin chain when empty).
+  // Stored as pass-through strings; older data without them behaves identically.
   uiFontFamilyCjk?: string;
   uiFontFamilyCjkCss?: string;
   chatFontFamilyCjk?: string;
   chatFontFamilyCjkCss?: string;
   pasteLongTextAsFile: boolean;
   pasteLongTextThreshold: number;
-  /** 朗读过滤:只读引号内台词(跳过旁白/动作)。byte-match Android displaySetting。 */
+  /** TTS filter: read quoted dialogue only (skip narration/actions). Byte-matches Android displaySetting. */
   ttsOnlyReadQuoted?: boolean;
-  /** 朗读过滤:跳过中英文括号内的注释/语气说明。byte-match Android displaySetting。 */
+  /** TTS filter: skip parenthetical notes/tone cues. Byte-matches Android displaySetting. */
   ttsOnlyReadOutsideBrackets?: boolean;
   /** User-resizable chat input min-height in px (null = default). PC-only. */
   chatInputHeight?: number | null;
-  /** 专题8:UI 主题与语言的权威存储(原在 localStorage,按 origin 隔离,改端口即丢)。
-   *  PC-only,已在 pc-server pcOnlyDisplayFields 剥离清单,导出安卓不可见。 */
+  /** Topic 8: authoritative storage for UI theme and language (previously in origin-scoped localStorage).
+   *  PC-only; stripped on Android backup export via pcOnlyDisplayFields. */
   themeMode?: "light" | "dark" | "system";
   colorTheme?: string;
   userThemes?: { id: string; name: string; css: { light: string; dark: string } }[];
@@ -134,8 +134,8 @@ export interface AssistantProfile {
   modeInjectionIds?: string[];
   lorebookIds?: string[];
   allowConversationSystemPrompt?: boolean;
-  // 专题9:独立对话提示词注入(对齐安卓 Assistant.allowConversationPromptInjection)。
-  // 开启后 modeInjectionIds/lorebookIds 的生效来源改为会话上的同名字段。
+  // Topic 9: per-conversation prompt injection (aligns with Android Assistant.allowConversationPromptInjection).
+  // When enabled, modeInjectionIds/lorebookIds are read from the conversation instead.
   allowConversationPromptInjection?: boolean;
   name: string;
   systemPrompt?: string;
@@ -169,11 +169,11 @@ export interface McpServerConfig {
   [key: string]: unknown;
 }
 
-// 单源自服务端 Model.type("CHAT" | "IMAGE" | "EMBEDDING")。
+// Single source from server Model.type ("CHAT" | "IMAGE" | "EMBEDDING").
 export type ModelType = ServerModel["type"];
 // PC keeps the wider Modality list (AUDIO/VIDEO/DOCUMENT) for forward-compat with providers
 // that already accept those — Android only has TEXT/IMAGE today but we don't want PC to ship
-// narrower than the upstream API allows. 服务端存 string[](透传),此联合是前端视图收窄。
+// narrower than the upstream API allows. Server stores string[]; this union narrows it for the UI.
 export type ModelModality = "TEXT" | "IMAGE" | "AUDIO" | "VIDEO" | "DOCUMENT";
 export type ModelAbility = "TOOL" | "REASONING";
 
@@ -236,7 +236,7 @@ export interface ProviderModel {
   /**
    * `true` for models added via the manual "+" dialog. Used to decide whether to lock the
    * `modelId` field in the edit dialog: manually-added models keep editable IDs (the user
-   * owns them); models that came from `获取模型列表` have their ID locked because the value
+   * owns them); models fetched from the provider list have their ID locked because the value
    * is sent verbatim to the upstream API and editing it would silently break request routing.
    *
    * Existing/back-compat models (no flag) are treated as fetched → locked.
@@ -252,27 +252,27 @@ export interface ProviderProfile {
   models: ProviderModel[];
   promptCaching?: boolean;
   promptCacheTtl?: "5m" | "1h";
-  /** OpenAI providers only — 请求附带 prompt_cache_key=会话ID 提高官方端缓存命中(专题12),默认关。 */
+  /** OpenAI providers only — send prompt_cache_key=conversationId to improve cache hit rate (Topic 12). Off by default. */
   promptCacheKey?: boolean;
-  /** OpenAI providers only — 是否在历史回放里把 reasoning_content 回传给上游（默认开启）。对齐安卓 e63d017。 */
+  /** OpenAI providers only — whether to send reasoning_content back in history replay (default on). Aligns with Android e63d017. */
   includeHistoryReasoning?: boolean;
-  /** Google providers only — 走 Interactions API(POST /interactions,无状态 step 回传;
-   *  thought/function_call 签名保真续轮)。默认关 = generateContent。对齐安卓 2cd62ad2。 */
+  /** Google providers only — use Interactions API (POST /interactions, stateless step replay with
+   *  thought/function_call signature fidelity). Default off = generateContent. Aligns with Android 2cd62ad2. */
   useInteractionsApi?: boolean;
-  /** 供应商级自定义请求头(对齐安卓 ProviderSetting.customHeaders,#1952):对该供应商全部
-   *  请求生效,优先级最低——助手/模型层同名头覆盖。条目 {name,value} 与安卓一致。 */
+  /** Provider-level custom headers (aligns with Android ProviderSetting.customHeaders, #1952): applied to all
+   *  requests at lowest priority (overridden by assistant/model headers). Entries are {name, value}. */
   customHeaders?: CustomHeader[];
-  /** 订阅制登录:缺省 "apiKey";"oauth" 时凭证在服务端,前端只见 oauthStatus 安全视图。 */
+  /** Auth mode: defaults to "apiKey"; when "oauth", credentials stay on server and frontend sees oauthStatus. */
   authMode?: "apiKey" | "oauth";
-  /** 订阅登录状态(stripAuthSecrets 剥 credential 后的安全视图,永不含 token)。
-   *  未登录的订阅行也带视图(signedIn:false):登录卡要首登前就能挂「仅工作区/合规」提示。 */
+  /** OAuth sign-in status (sanitized view after stripAuthSecrets, never contains tokens).
+   *  Also present when signedIn: false so login cards can display workspace-only/compliance notices beforehand. */
   oauthStatus?: {
     signedIn: boolean;
     flow: string;
     signedInAt: number;
     expiresAt?: number;
     accountId?: string;
-    /** false = 仅工作区(Claude Pro/Max):不进聊天模型选择器,登录卡挂合规提示。 */
+    /** false = workspace-only (Claude Pro/Max): excluded from chat model picker, shows compliance notice. */
     chatCapable?: boolean;
   };
   [key: string]: unknown;
@@ -284,16 +284,16 @@ export interface SearchServiceOption {
   [key: string]: unknown;
 }
 
-// ASR/TTS provider:字段单源自服务端 AsrProvider/TtsProvider(两端同形);交集保留
-// index signature 供未来字段透传(前端整对象回传,不感知新字段)。
+// ASR/TTS provider: re-exported from server AsrProvider/TtsProvider with index signature for pass-through.
+
 export type AsrProviderType = AsrProvider["type"];
 export type AsrProviderProfile = AsrProvider & { [key: string]: unknown };
 export type TtsProviderType = TtsProvider["type"];
 export type TtsProviderProfile = TtsProvider & { [key: string]: unknown };
 
 /**
- * 应用内快捷键的 action 标识。和后端 defaultSettings().keybindings 的 key 一一对应,
- * 改动需同步后端 + 前端默认表(DEFAULT_KEYBINDINGS in lib/hotkeys.ts)。
+ * In-app hotkey action IDs. Must match keys in server defaultSettings().keybindings
+ * and frontend DEFAULT_KEYBINDINGS in lib/hotkeys.ts.
  */
 export type KeybindingAction =
   | "newConversation"
@@ -305,15 +305,15 @@ export type KeybindingAction =
   | "openImageGeneration"
   | "zoomInOut";
 
-/** 单条快捷键绑定。keys 为 token 数组(如 ["Ctrl","N"]);zoomInOut 例外无 keys(滚轮固定)。 */
+/** Single keybinding. keys is a token array (e.g. ["Ctrl","N"]); zoomInOut omits keys (scroll wheel). */
 export interface KeybindingEntry {
   keys?: string[];
   enabled: boolean;
 }
 
 /**
- * VIEW-REFINED 清单:这些顶层键在服务端是透传存储形状(JsonValue[] / Record<string, JsonValue>
- * / 严格存储实体),前端换成 UI 视图形状。新增视图细化时在此登记并在下方 Settings 里声明。
+ * VIEW-REFINED list: top-level keys stored as pass-through JsonValue on server
+ * and refined to UI view shapes here.
  */
 type ViewRefinedKey =
   | "displaySetting"
@@ -332,12 +332,12 @@ type ViewRefinedKey =
 /**
  * Global app settings. The backend pushes the full object via the `/api/events` channel
  * (settings event) whenever any field changes, and the SPA mirrors it into the Zustand
- * settings slice. 顶层键以服务端 Settings 为准(normalizeState 保证全字段在场,故无可选);
- * 仅 ViewRefinedKey 列出的字段替换为前端视图形状。
+ * settings slice. Top-level keys follow server Settings (normalizeState guarantees all fields present);
+ * only ViewRefinedKey entries are replaced with frontend view shapes.
  */
 export interface Settings extends Omit<ServerSettings, ViewRefinedKey> {
   displaySetting: DisplaySetting;
-  /** 应用内快捷键绑定。PC-only(备份导出时后端剥离,Android 不可见)。 */
+  /** In-app keybindings. PC-only (stripped on backup export, invisible to Android). */
   keybindings: Partial<Record<KeybindingAction, KeybindingEntry>>;
   providers: ProviderProfile[];
   assistants: AssistantProfile[];

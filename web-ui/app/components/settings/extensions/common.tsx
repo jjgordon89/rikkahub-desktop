@@ -1,5 +1,5 @@
-// components/settings/extensions/common.tsx — 拓展四页共用件:列表/详情外壳、「作用于助手」
-// 绑定(选择器 + 开关)、settings 拉取小工具。
+// components/settings/extensions/common.tsx — Shared components for extension settings pages
+// (list/detail shell, target-assistant selector/toggle, and settings helpers).
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -22,10 +22,8 @@ import {
 export type SectionProps = { settings: Settings; onSettings: (settings: Settings) => void };
 
 /**
- * 技能 / 提示词注入 / 快捷消息模板 三页的「作用于助手」:三页共享同一选择(模块级 store),
- * 未手动选过时跟随当前对话助手,直接推导不回写(无闪烁)。
- * issue #49(1.5.0):异常数据(Docker 卷手改 state、导入损坏备份、跨版本错配)可能让助手
- * 列表为空,渲染期裸解引用会把整页放大成错误边界白屏——空则返回 null,由调用方渲染空态。
+ * Shared target-assistant selection across Skills, Prompt Injections, and Quick Messages.
+ * Defaults to the current chat assistant without writing back; returns null if the assistant list is empty.
  */
 export function useBindingAssistant(settings: Settings): AssistantProfile | null {
   const stored = useExtensionBindingStore((state) => state.assistantId);
@@ -38,8 +36,7 @@ export function useBindingAssistant(settings: Settings): AssistantProfile | null
   );
 }
 
-/** 「作用于助手」选择器:一颗紧凑的 ghost 胶囊下拉(「作用于助手:<名> ▾」),品牌色字示意可点但不抢眼。
- *  整行工具栏(注入页)与左栏列表头(技能/快捷消息页,stretch 撑满栏宽)共用。 */
+/** Compact ghost-pill dropdown for selecting the target assistant. */
 export function BindingAssistantSelect({
   settings,
   assistant,
@@ -82,7 +79,7 @@ export function BindingAssistantSelect({
   );
 }
 
-/** 提示词注入页的整行工具栏:分段切换器(模式注入/世界书)与「作用于助手」同排。 */
+/** Full-width toolbar for Prompt Injections: segmented switcher + target-assistant selector. */
 export function BindingAssistantToolbar({
   settings,
   assistant,
@@ -109,7 +106,7 @@ export function NoAssistantsState() {
   );
 }
 
-/** 详情页头右侧的带标签开关(条目「启用」、「对此助手启用」):标签可点击切换。 */
+/** Labeled switch in detail headers (clickable label toggles the switch). */
 export function LabeledSwitch({
   label,
   checked,
@@ -132,7 +129,7 @@ export function LabeledSwitch({
   );
 }
 
-/** 「对此助手启用」:绑定到当前「作用于助手」,与条目自身的「启用」区分开。 */
+/** "Enable for this assistant" toggle bound to the selected target assistant. */
 export function BindingSwitch({
   checked,
   onCheckedChange,
@@ -159,7 +156,7 @@ export async function pullSettings(onSettings: (settings: Settings) => void) {
   return next;
 }
 
-/** 卡片展开/收起指示。 */
+/** Card expand/collapse chevron indicator. */
 export function ExpandChevron({ expanded }: { expanded: boolean }) {
   return (
     <ChevronDown
@@ -193,19 +190,19 @@ export function EditorShell({
   onMove?: (from: number, to: number) => void | Promise<void>;
   titleOf: (item: Record<string, unknown>) => string;
   renderItem?: (item: Record<string, unknown>) => React.ReactNode;
-  /** 单一新增动作;与 createMenu 二选一。 */
+  /** Single create action (mutually exclusive with createMenu). */
   onCreate?: () => void | Promise<void>;
-  /** 新增有多个来源/类型时:点开为下拉菜单。 */
+  /** Dropdown menu when creating supports multiple sources/types. */
   createMenu?: readonly SettingsAddMenuItem[];
-  /** 左栏列表头部(「新增」钮与列表之间):技能/快捷消息页的「作用于助手」选择器。 */
+  /** Header above the left list (e.g. target-assistant selector). */
   listHeader?: React.ReactNode;
-  /** 提供则每行带右键/悬停「⋯」操作菜单;按该行条目返回动作列表(删除自带确认与落库)。 */
+  /** Optional per-row context/hover "..." menu actions. */
   rowMenuOf?: (item: Record<string, unknown>) => readonly SettingsRowAction[] | undefined;
   children: React.ReactNode;
 }) {
   const { t } = useTranslation();
   return (
-    // scroll:左列表/右详情两栏各自独立滚动(窄容器堆叠时自动退回整页滚动,见 SettingsSplit)。
+    // Independent scrolling for left list and right detail panes (stacks on narrow viewports).
     <SettingsSplit
       scroll
       list={

@@ -1,4 +1,4 @@
-// components/settings/speech-fields.tsx — 按 speech-catalog 的字段声明渲染语音服务配置项。
+// components/settings/speech-fields.tsx — Renders speech service config fields from speech-catalog declarations.
 
 import { useTranslation } from "react-i18next";
 import { Input } from "~/components/ui/input";
@@ -8,7 +8,7 @@ import { Textarea } from "~/components/ui/textarea";
 import { PasswordInput, SettingsField, SettingsRows, SettingsSwitchRow } from "~/components/settings/shared";
 import type { SpeechField, SpeechFieldSection, SpeechOption } from "~/components/settings/speech-catalog";
 
-// Radix Select 保留空串值,「自动/空」与「自定义」经哨兵往返,存储层仍是干净的值。
+// Radix Select reserves empty string; "auto/empty" and "custom" round-trip via sentinels while storage stays clean.
 const EMPTY_SENTINEL = "__empty__";
 const CUSTOM_SENTINEL = "__custom__";
 
@@ -82,7 +82,7 @@ function FieldControl({ field, draft, onPatch }: { field: SpeechField; draft: Dr
           <div className="flex gap-2">
             <Select
               value={isPreset ? text : CUSTOM_SENTINEL}
-              // 从预设切到「自定义」时清空,提示用户填入;已在自定义态再选一次不动现值。
+              // Clear value when switching from a preset to Custom; keep existing value if already Custom.
               onValueChange={(value) => {
                 if (value !== CUSTOM_SENTINEL) onPatch({ [field.key]: value });
                 else if (isPreset) onPatch({ [field.key]: "" });
@@ -143,7 +143,7 @@ function FieldControl({ field, draft, onPatch }: { field: SpeechField; draft: Dr
       );
     }
     case "switch":
-      // 单个开关按行式渲染,与页内其它开关同一视觉。
+      // Render single boolean as a standard switch row matching other toggles on the page.
       return (
         <SettingsRows>
           <SettingsSwitchRow
@@ -157,7 +157,7 @@ function FieldControl({ field, draft, onPatch }: { field: SpeechField; draft: Dr
   }
 }
 
-/** 渲染某一分区(基础 / 高级)的全部字段,纵向统一节奏。 */
+/** Render all fields for a section (basic / advanced) with uniform vertical spacing. */
 export function SpeechFields({
   fields,
   section,

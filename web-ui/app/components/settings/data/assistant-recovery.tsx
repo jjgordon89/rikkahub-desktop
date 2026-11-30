@@ -1,7 +1,5 @@
-// components/settings/data/assistant-recovery.tsx — 数据恢复卡:找回引用已删助手的会话。
-// 会话列表/搜索全部按当前助手过滤,删掉助手后其会话在所有视图里隐身(数据仍在库中)。
-// 挂载即扫描:有缺失才渲染卡片(健康用户零噪);恢复=为缺失 id 建占位助手,会话即刻可见。
-// 助手的其他配置(人设/模型)无法从会话记录重建,恢复后由用户接手编辑。
+// components/settings/data/assistant-recovery.tsx — Data recovery card for conversations referencing deleted assistants.
+// Scans on mount and only renders when missing assistants exist; recovery creates placeholder assistants so conversations become visible again.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -19,7 +17,7 @@ interface MissingAssistant {
 
 export function AssistantRecoveryCard() {
   const { t } = useTranslation();
-  // null=扫描中(undefined 语义留给"还没发起");[] 扫完无缺失 → 不渲染。
+  // null = scanning; [] = scan complete with nothing missing -> render nothing.
   const [missing, setMissing] = React.useState<MissingAssistant[] | null>(null);
   const [recovering, setRecovering] = React.useState(false);
 
@@ -27,7 +25,7 @@ export function AssistantRecoveryCard() {
     api
       .get<{ missing: MissingAssistant[] }>("data/assistant-recovery")
       .then((res) => setMissing(res.missing))
-      .catch(() => setMissing([])); // 查询失败按无缺失处理:恢复入口是兜底,不常驻报错
+      .catch(() => setMissing([])); // Treat query failure as none missing: recovery is a fallback, avoid persistent errors
   }, []);
 
   React.useEffect(() => {

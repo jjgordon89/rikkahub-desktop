@@ -7,11 +7,10 @@ import { copyTextToClipboard } from "~/lib/clipboard";
 import { cn } from "~/lib/utils";
 import type { UIMessageAnnotation } from "~/types";
 
-// 域1-3/13-3(对齐 Android ErrorCard):模型调用失败的呈现唯一入口。错误详情只来自
-// model_call_error 注解的 message 字段(正文零污染),卡片持久挂在失败消息下方——
-// 桌面端不照抄 APP 的 5 秒浮动卡,但信息要素等价:标题 + 完整错误 + 复制 + 设置跳转。
+// Model call error card (aligned with Android ErrorCard): renders model_call_error
+// annotation details persistently below the failed message with copy and settings link.
 
-/** 错误详情超过该长度时折叠为预览,点击展开全文。 */
+/** Collapse error details to a preview beyond this length; click to expand. */
 const ERROR_PREVIEW_LENGTH = 200;
 
 export function ModelCallErrorCard({
@@ -19,7 +18,7 @@ export function ModelCallErrorCard({
   settingsSearch,
 }: {
   annotations: UIMessageAnnotation[] | undefined;
-  /** 设置深链查询串(定位到出错模型所属的供应商)。 */
+  /** Settings deep-link query string pointing to the failing model's provider. */
   settingsSearch: string;
 }) {
   const { t } = useTranslation("message");
@@ -50,7 +49,7 @@ export function ModelCallErrorCard({
       if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
     } catch {
-      // 剪贴板不可用(权限拒绝等)时保持卡片其余交互可用
+      // Keep card interactive when clipboard access is unavailable
     }
   };
 

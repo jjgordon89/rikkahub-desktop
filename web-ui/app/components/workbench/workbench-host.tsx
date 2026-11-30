@@ -192,7 +192,7 @@ const PANEL_RENDERERS: Record<string, WorkbenchPanelRenderer> = {
   "code-preview": {
     render: (panel) => <CodePreviewPanel panel={panel} />,
   },
-  // 工作区文件面板(M3-5,§4.4)
+  // Workspace files panel
   "workspace-files": {
     render: (panel) => <WorkspaceFilesPanel workspaceId={readStringField(panel.payload, "workspaceId")} />,
   },

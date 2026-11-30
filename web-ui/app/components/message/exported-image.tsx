@@ -31,17 +31,14 @@ import type {
 export interface ExportedImageProps {
   title: string;
   messages: MessageDto[];
-  /** 思考段落去留(false=图片里完全没有思考)。 */
+  /** Whether to include reasoning blocks (false omits them completely). */
   includeReasoning: boolean;
-  /** 思考卡片形态:true=展开全文,false=只渲染折叠头(图标+标题+秒数)。 */
+  /** Reasoning card display: true = expanded text, false = collapsed header only. */
   expandReasoning: boolean;
 }
 
-// 导出图根要承接的 :root CSS 变量名。运行时从 documentElement 的 computed style 读取,
-// 把"当前主题(明暗 + 主题色)"原样搬到导出图根上。这样子树里所有 var(--xxx) 都与应用
-// 所见一致 —— 表格边框/斑马纹、blockquote 引用线、citation 徽章背景、代码块边框等,
-// 不再因写死浅色变量(HSL 通道值与 app.css 的 oklch 直接值格式不匹配)而失效;并且天然
-// 跟随用户当前选中的主题色与明暗模式,导出图就是用户在应用里看到的样子。
+// :root CSS variables copied from documentElement computed style onto the export root
+// so exported images match the user's active theme (light/dark + accent color).
 const THEME_VAR_NAMES = [
   "--background",
   "--foreground",
@@ -73,7 +70,7 @@ function readThemeVars(): Record<string, string> {
   return vars;
 }
 
-// app logo(Vite public 目录, 构建后是 /app-icon.png)。导出图头部右侧的品牌标识。
+// App logo from Vite public dir (/app-icon.png) shown in the export header.
 const APP_ICON_SRC = "/app-icon.png";
 
 function findModel(
@@ -111,9 +108,8 @@ function isExportable(part: UIMessagePart): boolean {
   }
 }
 
-// reasoning 时长(秒)。导出是静态快照,无"此刻还在跑"可言:finishedAt 缺失(孤儿
-// 思考卡)时长未知,返回 null 而不是拿导出时刻当终点——那会把等待渲染的时间算成
-// 思考时长。
+// Reasoning duration in seconds. Export is a static snapshot: if finishedAt is missing
+// (orphan card), return null rather than using export time.
 function reasoningSeconds(createdAt?: string, finishedAt?: string | null): number | null {
   const start = createdAt ? Date.parse(createdAt) : NaN;
   if (Number.isNaN(start)) return null;
@@ -141,10 +137,9 @@ function ToolIcon({ toolName }: { toolName: string }) {
   }
 }
 
-// 工具卡片的简短标签:与主界面 ToolStepPart 同源语义,但导出图只展示标题不展开参数/结果,
-// 保持长图紧凑。search_web 带上 query,其它只显示本地化工具名。
+// Compact tool card label for exported images (title only, no expanded args/results).
 function toolCardLabel(tool: ToolPart, t: (k: string, p?: Record<string, unknown>) => string): string {
-  // 工作区工具(M2-3):导出图必须有可读形态——$ 命令 / 路径 + diff 摘要(§9.8)。
+  // Workspace tools: readable summary ($ command / path + diff summary).
   const workspaceLabel = workspaceToolExportLabel(tool, t as never);
   if (workspaceLabel) return workspaceLabel;
   switch (tool.toolName) {
@@ -185,7 +180,7 @@ export const ExportedImage = React.forwardRef<HTMLDivElement, ExportedImageProps
     const providers = useSettingsStore((state) => state.settings?.providers);
     const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
     const { t } = useTranslation("message");
-    // 挂载时读一次当前主题变量。分享对话框是模态的,用户不会同时切主题,单次读取足够。
+    // Read theme variables once on mount (share dialog is modal, theme won't change while open).
     const themeVars = React.useMemo(() => readThemeVars(), []);
 
     const userName =
@@ -204,10 +199,8 @@ export const ExportedImage = React.forwardRef<HTMLDivElement, ExportedImageProps
           ...themeVars,
           width: 960,
           boxSizing: "border-box",
-          // 顶部带极淡 muted 渐变过渡到 background —— 纯色会显得空洞。用 color-mix 让
-          // 浅色/暗色主题都自然:muted 在浅色是浅灰、暗色是深灰,混入 background 即得
-          // 略亮于背景的顶部色调,过渡后回归纯 background。color-mix(in oklch) 在
-          // Chromium 111+ 支持,WebView2 与现代浏览器均覆盖。
+          // Subtle top muted gradient fading into background via color-mix(in oklch)
+          // so both light and dark themes look natural.
           background:
             "linear-gradient(180deg, color-mix(in oklch, var(--muted) 45%, var(--background)) 0%, var(--background) 280px)",
           color: "var(--foreground)",
@@ -217,7 +210,7 @@ export const ExportedImage = React.forwardRef<HTMLDivElement, ExportedImageProps
           lineHeight: 1.75,
         }}
       >
-        {/* 头部:标题 + 导出时间 + app logo */}
+        {/* Header: title + export time + app logo */}
         <header
           style={{
             display: "flex",
@@ -258,7 +251,7 @@ export const ExportedImage = React.forwardRef<HTMLDivElement, ExportedImageProps
           />
         </header>
 
-        {/* 消息列表 */}
+        {/* Message list */}
         <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
           {messages.map((message, idx) => (
             <ExportedMessage
@@ -277,7 +270,7 @@ export const ExportedImage = React.forwardRef<HTMLDivElement, ExportedImageProps
           ))}
         </div>
 
-        {/* 水印 */}
+        {/* Watermark */}
         <div
           style={{
             marginTop: 24,
@@ -321,12 +314,11 @@ function ExportedMessage({
   userAvatar,
   t,
 }: ExportedMessageProps) {
-  // 思考段落去留在过滤层收口(对齐安卓 options.includeReasoning 的 filterNot):
-  // include=false 时推理 part 整体不进渲染,expand 只影响保留下来卡片的形态。
+  // Filter out reasoning parts when includeReasoning is false; expandReasoning only affects kept cards.
   const parts = message.parts
     .filter(isExportable)
     .filter((part) => includeReasoning || part.type !== "reasoning");
-  // 助手在"紧跟用户提问"时显示模型名(对齐 APP showModelIcon 逻辑),连续多条助手回复只在第一条带名。
+  // Show model name on the first assistant reply following a user message (matches Android showModelIcon).
   const showModelHeader = !isUser && (!prevMessage || prevMessage.role === "USER");
   const modelName = getModelDisplayName(model?.displayName, model?.modelId) || t("chat_message.md_role_assistant");
 
@@ -348,7 +340,7 @@ function ExportedMessage({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-      {/* 头像 + 名字行 */}
+      {/* Avatar + name row */}
       {isUser ? (
         <div
           style={{
@@ -372,7 +364,7 @@ function ExportedMessage({
         </div>
       ) : null}
 
-      {/* 内容 */}
+      {/* Content */}
       <div
         style={{
           display: "flex",
@@ -517,9 +509,7 @@ function ReasoningCard({
 }: {
   reasoning: string;
   seconds: number | null;
-  /** false=折叠头形态:保留"深度思考·N秒"行(图片里思考存在过的痕迹),不带正文。
-   *  对齐安卓 ExportedReasoningStep(expanded=false)——「包含思考开/展开思考关」
-   *  渲染的就是这个形态,两档开关各有真实输出。 */
+  /** false = collapsed header only (keeps "Thought for Ns" indicator without body). */
   expanded: boolean;
   t: (k: string, p?: Record<string, unknown>) => string;
 }) {

@@ -37,11 +37,9 @@ import { cn } from "~/lib/utils";
 import api from "~/services/api";
 import { useWorkspaceStore } from "~/stores/workspace-store";
 
-// 文件面板(M3-5,方案 §4.4):Workbench 面板类型 "workspace-files"。
-// 懒加载文件树 + 单击预览(文本/图片) + 右键(重命名/删除/在资源管理器中显示)
-// + 顶部工作区路径面包屑 + 拖文件进聊天输入框(dataTransfer text/plain = 相对路径,
-// textarea 原生接受 text/plain drop,无需输入框侧改造)。
-// 数据 100% 即取即用,不持久化;boundary 校验在服务端,前端只做展示。
+// Workspace files panel (Workbench panel type "workspace-files"): lazy file tree, click preview,
+// context menu (rename/delete/reveal), path breadcrumb, and drag-to-chat-input (text/plain relative path).
+// Data is fetched on demand; path boundary checks are enforced on the server.
 
 interface FileEntry {
   name: string;
@@ -55,8 +53,7 @@ type FilePreview =
   | { kind: "image"; dataUrl: string; size: number }
   | { kind: "binary"; size: number };
 
-// AGENTS.md 编辑入口(P4,方案 §3.3):读写"pi 实际加载的项目上下文文件"
-// (AGENTS.md/CLAUDE.md 候选,后端裁定);无则以默认模板引导创建。
+// AGENTS.md editor entry: reads/writes the project context file resolved by the backend (or creates from template).
 interface AgentsFileState {
   fileName: string;
   exists: boolean;
@@ -79,13 +76,13 @@ const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i;
 export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
   const { t } = useTranslation();
   const workspace = useWorkspaceStore((state) => state.workspaces.find((item) => item.id === workspaceId));
-  // 目录 → 子条目;undefined=未加载。version 用于强刷(重命名/删除后重载受影响目录)。
+  // dir -> entries (undefined = not loaded); version forces reload after rename/delete.
   const [children, setChildren] = React.useState<Record<string, FileEntry[] | undefined>>({});
   const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set([""]));
   const [preview, setPreview] = React.useState<{ path: string; data: FilePreview | null } | null>(null);
   const [renameTarget, setRenameTarget] = React.useState<{ path: string; name: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<{ path: string; isDir: boolean } | null>(null);
-  // null=关闭;{data:null}=加载中。draft 独立受控,取消不落盘。
+  // null = closed; {data:null} = loading. draft is controlled separately so cancel discards edits.
   const [agentsDialog, setAgentsDialog] = React.useState<{ data: AgentsFileState | null } | null>(null);
   const [agentsDraft, setAgentsDraft] = React.useState("");
   const [agentsSaving, setAgentsSaving] = React.useState(false);
@@ -193,7 +190,7 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
       await api.put(`workspaces/${workspaceId}/agents-file`, { content: agentsDraft });
       toast.success(t("workbench.files.agents_saved"));
       setAgentsDialog(null);
-      if (wasNew) void loadDir(""); // 新建文件后根目录列表出现 AGENTS.md
+      if (wasNew) void loadDir(""); // reload root so newly created AGENTS.md appears
     } catch (err) {
       toast.error(extractErrorMessage(err, t("workbench.files.failed")));
     } finally {
@@ -224,7 +221,7 @@ export function WorkspaceFilesPanel({ workspaceId }: { workspaceId: string }) {
                 type="button"
                 draggable
                 onDragStart={(event) => {
-                  // 拖进聊天输入框=引用相对路径(textarea 原生插入 text/plain)
+                  // Dragging into chat input inserts the relative path via native text/plain drop
                   event.dataTransfer.setData("text/plain", entryPath);
                   event.dataTransfer.effectAllowed = "copy";
                 }}

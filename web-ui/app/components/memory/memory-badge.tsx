@@ -23,28 +23,28 @@ import api from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
 import { toast } from "sonner";
 
-/** 待确认记忆徽章 + 确认弹窗。挂载在输入框卡片右上角(/api/events 通道 memory 事件推送的 snapshot)。
+/** Pending memory badge + confirmation dialog (mounted top-right of input card, driven by /api/events memory snapshot).
  *
- *  交互模型(多选 + 批量作用于选中项,避免"全有或全无"的粗糙):
- *  - 每条卡片左侧有 checkbox,顶部批量区有"全选/取消全选"快捷
- *  - 顶部三个批量按钮(顺序与单条一致:全局-助手-丢弃)仅对选中项生效;
- *    selected 为空时按钮 disabled —— 强制用户显式选择,防误操作
- *  - 单条卡片同样三个按钮,只作用于该条
- *  - 任何"丢弃"操作(单条或批量)执行前都弹全局确认框二次确认(不可逆)
- *  - 保存为助手记忆时,若来源助手已被删除,按钮 disabled + tooltip
- *  - 处理成功后该条从 SSE 推送的 snapshot 中自然消失;selected 会被 useEffect 清理 */
+ *  Interaction model (multi-select + batch actions on selected items):
+ *  - Per-card checkbox + select-all/deselect-all toggle at top
+ *  - Three batch buttons (Global / Assistant / Discard, matching per-card order) act on selected items;
+ *    disabled when selection is empty to prevent accidental bulk actions
+ *  - Per-card buttons act on that item only
+ *  - Any discard action (single or batch) requires confirmation dialog (irreversible)
+ *  - Save-to-assistant is disabled with tooltip if source assistant was deleted
+ *  - Processed items disappear via SSE snapshot; useEffect prunes stale IDs from selected */
 export function MemoryBadge() {
   const { t } = useTranslation("message");
   const snapshot = useMemoryStore((s) => s.snapshot);
   const assistants = useSettingsStore((s) => s.settings?.assistants) ?? [];
 
   const [isOpen, setIsOpen] = useState(false);
-  // null=无操作;pendingId=正在处理的单条;"batch"=批量操作中。按钮据此 disabled + 显示 spinner。
+  // null=idle; pendingId=processing single item; "batch"=batch in progress. Drives disabled + spinner.
   const [saving, setSaving] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
-  // pending 列表变化时(某条被处理后消失、新提议入队),清理 selected 里已不存在的 id,避免残留。
-  // 引用相等检查(size 不变则返回 prev)避免不必要的重渲染。
+  // Prune removed IDs from selected when pending list updates; return prev if size unchanged.
+  
   React.useEffect(() => {
     if (!snapshot) return;
     const ids = new Set(snapshot.pending.map((p) => p.pendingId));
@@ -76,8 +76,8 @@ export function MemoryBadge() {
 
   const assistantExists = (assistantId: string) => assistants.some((a) => a.id === assistantId);
 
-  // 单条处理。content 取 textarea 当前值(用户可能编辑过),fallback 到原 content。
-  // discard 前二次确认(不可逆)。处理成功后从 selected 移除(防止后续批量重复处理)。
+  // Single-item action: uses edited textarea content with fallback to original; confirms discard and prunes from selected.
+  
   const handleSave = async (
     pendingId: string,
     action: "global" | "assistant" | "discard",
@@ -102,7 +102,7 @@ export function MemoryBadge() {
     }
   };
 
-  // 批量处理选中项。discard 前二次确认(带选中数)。成功后关弹窗 + 清空 selected。
+  // Batch action on selected items: confirms discard with count; closes dialog and clears selection on success.
   const handleBatchSave = async (action: "global" | "assistant" | "discard") => {
     if (selected.size === 0) return;
     if (action === "discard" && !(await confirmDialog({ title: t("memory.discard_confirm", { n: selected.size }), danger: true }))) return;
@@ -123,8 +123,8 @@ export function MemoryBadge() {
     }
   };
 
-  // 批量按钮文案/状态,顺序统一为 全局-助手-丢弃(与单条一致)。
-  // variant=secondary 与单条 default 区分,提示用户"这是批量操作"。
+  // Batch button labels/states in Global / Assistant / Discard order; secondary variant distinguishes batch from single.
+  
   const batchDisabled = selected.size === 0 || saving === "batch";
   const renderBatchButton = (
     action: "global" | "assistant" | "discard",
@@ -160,7 +160,7 @@ export function MemoryBadge() {
             >
               <Brain className="h-3 w-3 shrink-0" />
               <span>{snapshot.pendingCount}</span>
-              {/* 提示文字与数字之间用细分隔点视觉分层,数字粗、文字略淡,整体呈消息提醒胶囊。 */}
+              {/* Visual separator dot between label and bold count for notification pill styling. */}
               <span className="w-px h-3 bg-primary-foreground/30" />
               <span className="font-normal opacity-90 whitespace-nowrap">
                 {t("memory.pending_inline")}
@@ -182,8 +182,8 @@ export function MemoryBadge() {
             </DialogDescription>
           </DialogHeader>
 
-          {/* 批量操作区:独立带底色容器 + "批量处理" 标题,与下方单条卡片视觉分层。
-              选中数实时显示,顺序 全局-助手-丢弃 与单条一致。 */}
+          {/* Batch action bar: distinct surface above individual cards with live selection count
+              and Global / Assistant / Discard button order. */}
           <div className="rounded-lg border bg-muted/30 p-3 space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="text-xs font-medium text-muted-foreground">

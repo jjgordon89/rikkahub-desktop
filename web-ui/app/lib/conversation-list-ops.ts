@@ -1,9 +1,9 @@
-// 会话列表纯操作(FE-P1-3:从 hooks/use-conversation-list.ts 原样迁出以便单测)。
-// 排序/合并/刷新三个操作决定列表 UI 的最终呈现顺序与分页刷新语义,
-// 行为契约见测试 conversation-list-ops.test.ts。
+// Pure conversation list operations (FE-P1-3: extracted from hooks/use-conversation-list.ts for testing).
+// Defines sorting, pagination merge, and head-refresh semantics.
+// Behavior contract in conversation-list-ops.test.ts.
 import type { ConversationListDto } from "~/types";
 
-/** 置顶优先,同置顶按 updateAt 降序。不修改入参数组。 */
+/** Pinned first, then by updateAt descending. Does not mutate input array. */
 export function sortConversationList(items: ConversationListDto[]): ConversationListDto[] {
   return [...items].sort((left, right) => {
     if (left.isPinned !== right.isPinned) {
@@ -13,7 +13,7 @@ export function sortConversationList(items: ConversationListDto[]): Conversation
   });
 }
 
-/** 按 id 覆盖合并(incoming 优先),再整体排序。分页加载更多时使用。 */
+/** Merge by id (incoming wins), then sort. Used for paginated load-more. */
 export function mergeConversationList(
   base: ConversationListDto[],
   incoming: ConversationListDto[],
@@ -25,7 +25,7 @@ export function mergeConversationList(
   return sortConversationList(Array.from(conversationById.values()));
 }
 
-/** 刷新前 replaceCount 条:incoming 整体替换头部,尾部保留但剔除与 incoming 重复的 id。 */
+/** Refresh first replaceCount items: incoming replaces head, tail is kept minus duplicate IDs. */
 export function refreshConversationList(
   previous: ConversationListDto[],
   incoming: ConversationListDto[],

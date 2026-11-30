@@ -18,13 +18,10 @@ import { CHAT_CONTAINER } from "~/stores/container-tabs-store";
 import { useWorkspaceStore } from "~/stores/workspace-store";
 import type { WorkspaceDto } from "~/types";
 
-// 权限档位下拉(工作区 M2-3):输入框旁,映射到按工具粒度的审批矩阵,
-// workspace 级持久化(PATCH workspaces/:id),可随时切换。仅工作区容器内显示。
-// 三档语义(与 pc-server/workspace/approval.ts 一致,2026-08-01 改版):
-// - confirm_each 询问批准:write/edit/bash 均审批;read 免审
-// - balanced 默认权限(新建默认,并记住上次选择):区内写免审,仅危险命令/区外写入审批
-// - full_access 完全访问:全部免审,读写不限于区内、无路径黑名单(2026-08-23 起
-//   系统目录/pc-data 也可写;恒生效的只剩体积闸门与 Windows 保留设备名阻断)
+// Workspace permission level picker (persisted per workspace via PATCH workspaces/:id):
+// - confirm_each: require approval for write/edit/bash (read auto-approved)
+// - balanced (default): in-workspace writes auto-approved; dangerous commands & external writes require approval
+// - full_access: all operations auto-approved without path restrictions
 
 type Preset = WorkspaceDto["permissionPreset"];
 
@@ -70,9 +67,7 @@ export function WorkspacePermissionPicker({ className }: { className?: string })
           type="button"
           variant="ghost"
           size="sm"
-          // 权限模式胶囊:pill-bg 底 + 品牌色文字(skill-pill 类提供 hover 加深)。
-          // 窄容器(分栏)下收起文字与箭头,只留盾牌图标——档位靠图形区分(ShieldAlert/
-          // Shield/ShieldCheck),信息不丢;文字标签在窄栏里会把工具条挤到元素重叠。
+          // Permission pill: hides text/chevron in narrow split containers, keeping the shield icon.
           className={cn(
             "skill-pill h-8 shrink gap-1.5 whitespace-nowrap rounded-full bg-[var(--ds-pill-bg)] px-2.5 !text-[var(--ds-brand-primary)] @max-2xl/composer:size-8 @max-2xl/composer:gap-0 @max-2xl/composer:px-0",
             className,

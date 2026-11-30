@@ -22,7 +22,7 @@ import { confirmDialog } from "~/stores/confirm-store";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "~/components/ui/dialog";
 import { GlobalAgentsCard } from "~/components/memory/global-agents-card";
 
-// 新增一条记忆:单行输入,Enter 或「添加」提交(输入法组字中的 Enter 不算)。
+// Add memory: single-line input, submit on Enter (ignoring IME composition) or Add button.
 function MemoryAddInput({ value, onChange, onSubmit, className }: {
   value: string;
   onChange: (value: string) => void;
@@ -52,7 +52,7 @@ function MemoryAddInput({ value, onChange, onSubmit, className }: {
   );
 }
 
-// 单条记忆:展示 + 行内编辑/删除。变更后后端 broadcast memory SSE,store 自动刷新(无需回调)。
+// Single memory item: display + inline edit/delete. Backend broadcasts memory SSE to auto-refresh store.
 function MemoryItem({ entry, scope, assistantId }: {
   entry: MemoryEntry;
   scope: "global" | "assistant";
@@ -71,7 +71,7 @@ function MemoryItem({ entry, scope, assistantId }: {
     setEditing(false);
   };
   const remove = async () => {
-    // R8-1:破坏性删除必须确认(记忆无回收站,删了就没了)
+    // R8-1: Confirm destructive delete (no recycle bin for memories)
     if (!(await confirmDialog({ title: t("settings:memory.delete_confirm"), danger: true }))) return;
     const path = scope === "global"
       ? `memory/global/${entry.id}`
@@ -152,7 +152,7 @@ export function MemorySection({
     setNewByAssistant((m) => ({ ...m, [assistantId]: "" }));
   };
 
-  // 助手 enableMemory 开关:更新助手配置(POST settings/assistant/detail 触发 settings SSE)
+  // Assistant enableMemory toggle: updates assistant config (POST settings/assistant/detail triggers settings SSE)
   const setAssistantMemory = async (assistantId: string, enabled: boolean) => {
     const assistants = settings.assistants.map((a) => (a.id === assistantId ? { ...a, enableMemory: enabled } : a));
     onSettings({ ...settings, assistants });
@@ -160,8 +160,8 @@ export function MemorySection({
     if (updated) await api.post("settings/assistant/detail", updated);
   };
 
-  // 批量编辑(高级用户直接编辑原始 JSON,§9.3)。实时 JSON.parse 校验;提交前二次确认;
-  // 后端带 schema 校验 + .bak 备份,失败可从 .bak 恢复。
+  // Bulk edit (raw JSON for power users). Live JSON.parse validation + confirmation;
+  // backend validates schema and keeps a .bak backup.
   const [batchTarget, setBatchTarget] = React.useState<"global" | "assistant" | null>(null);
   const [batchText, setBatchText] = React.useState("");
   const [batchError, setBatchError] = React.useState<string | null>(null);
@@ -196,7 +196,7 @@ export function MemorySection({
       <div className="p-4 text-muted-foreground">{t("common:conversation_sidebar.loading")}</div>
     );
   }
-  // U4:助手名搜索过滤(助手多时快速定位)
+  // U4: Filter assistants by name
   const filteredAssistants = settings.assistants.filter((a) =>
     (a.name || "").toLowerCase().includes(assistantQuery.trim().toLowerCase()),
   );
@@ -302,7 +302,7 @@ export function MemorySection({
               {t("settings:memory.search_no_match")}
             </div>
           ) : null}
-          {/* 孤儿记忆:assistant_memory.json 里有但 settings.assistants 已删除的(M4 保留,可编辑/删除) */}
+          {/* Orphan memories: present in assistant_memory.json for deleted assistants (editable/deletable) */}
           {snapshot.assistantMemories
             .filter((g) => !settings.assistants.some((a) => a.id === g.assistantId))
             .map((g) => (
@@ -321,7 +321,7 @@ export function MemorySection({
       </SettingsGroup>
       </SettingsStack>
 
-      {/* 批量编辑对话框(高级用户直接编辑原始 JSON,实时校验 + 二次确认)*/}
+      {/* Bulk edit dialog (raw JSON with live validation + confirmation) */}
       <Dialog open={batchTarget !== null} onOpenChange={(o) => !o && setBatchTarget(null)}>
         <DialogContent className="max-w-2xl">
           <DialogHeader>

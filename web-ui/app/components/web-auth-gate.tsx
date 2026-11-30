@@ -15,8 +15,7 @@ export function WebAuthGate() {
   const [error, setError] = React.useState<string | null>(null);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
 
-  // R6-3:401 事件按请求数分发不去重。弹窗已开时(用户可能正在输密码),后台请求再触发
-  // 的 401 只需保持弹窗,不得重置字段——否则正在输入的密码被当场清空。
+  // Multiple 401s can fire concurrently; if the gate is already open, do not reset the password input.
   const openRef = React.useRef(false);
   openRef.current = open;
   React.useEffect(() => {
@@ -60,9 +59,7 @@ export function WebAuthGate() {
   if (!open) return null;
 
   return (
-    // 不透明背景(此前 bg-black/45 半透明):settings/会话列表本地镜像落地后,未认证
-    // 首帧背后可能已画出上次会话标题/昵称,半透明遮罩会把它们透给未解锁的访客。
-    // 登录墙用实心背景是标准做法,同时消除"内容隐约可见"的廉价感。
+    // Solid opaque backdrop so cached titles/profile behind the login wall are never visible before auth.
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-background p-4">
       <Card className="w-full max-w-sm">
         <CardHeader>

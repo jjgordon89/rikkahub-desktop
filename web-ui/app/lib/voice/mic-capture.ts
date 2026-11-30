@@ -1,9 +1,9 @@
-// lib/voice/mic-capture.ts — 麦克风采集 + PCM16 编码(语音听写与语音模式共用单一实现)
+// lib/voice/mic-capture.ts — Microphone capture + PCM16 encoding (shared by dictation and voice mode)
 //
-// 职责:getUserMedia → AudioContext → (ScriptProcessor)采样 → 重采样到目标采样率 → PCM16 →
-// 按固定帧大小切片 → onFrame(ArrayBuffer)。不含网络(调用方把帧送进自己的 WebSocket)。
+// Pipeline: getUserMedia -> AudioContext -> ScriptProcessor -> resample -> PCM16 -> fixed-size frames -> onFrame.
+// Network-agnostic (caller sends frames over its own WebSocket).
 //
-// 抽取自 chat-input 的内联 ASR 采集逻辑,两处共用避免重复实现漂移。
+// Extracted from chat-input's inline ASR capture logic so both paths share one implementation.
 
 const FRAME_SIZE = 4096;
 
@@ -33,22 +33,20 @@ function floatToPcm16(input: Float32Array): ArrayBuffer {
 }
 
 export interface MicCaptureHandle {
-  /** 停止采集并释放全部资源(关 AudioContext、停麦克风轨)。幂等。 */
+  /** Stop capture and release all resources (close AudioContext, stop mic tracks). Idempotent. */
   stop: () => void;
 }
 
 /**
- * 启动麦克风采集。targetSampleRate 依 provider(openai_realtime 24k / 其他 16k)。
- * onFrame 回调每个 PCM16 帧(ArrayBuffer);返回清理句柄。
- * 抛错 = 拿不到麦克风(权限被拒/无设备),由调用方提示。
+ * Start microphone capture. targetSampleRate depends on provider (24k for openai_realtime, 16k otherwise).
+ * Invokes onFrame with each PCM16 ArrayBuffer; returns cleanup handle. Throws if mic is unavailable.
  */
 export async function startMicCapture(
   targetSampleRate: number,
   onFrame: (frame: ArrayBuffer) => void,
 ): Promise<MicCaptureHandle> {
-  // 能力探测(P2,issue #55/#56 同源):getUserMedia 只在安全上下文(HTTPS/localhost)可用。
-  // Docker 裸 IP(http://<host>:8080)等非安全上下文下 navigator.mediaDevices 是 undefined,
-  // 裸调会抛浏览器黑话 TypeError。这里先探测、抛带码错误,让调用方给出人话提示而非崩。
+  // Capability check: getUserMedia requires a secure context (HTTPS/localhost). On plain HTTP IP
+  // (e.g. Docker), navigator.mediaDevices is undefined; throw a coded error so callers show a friendly message.
   if (typeof navigator === "undefined" || typeof navigator.mediaDevices?.getUserMedia !== "function") {
     throw new Error("mic_insecure_context");
   }

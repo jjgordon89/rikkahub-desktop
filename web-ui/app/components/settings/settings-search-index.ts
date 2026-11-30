@@ -1,34 +1,29 @@
-// 设置页搜索的索引与打分。纯数据 + 纯函数,不 import 组件/React 运行时(与 settings-nav 同款),
-// 测试可直接注入 t 跑打分。
+// Settings search index and scoring. Pure data + pure functions, no React/component imports so tests can inject t directly.
 //
-// 粒度 = 全覆盖:每个页面一条(由 SETTINGS_NAV 推导,加页自动进索引)+ 每一个静态设置行
-// (SettingsRow / SettingsSwitchRow / SettingsField / SettingsGroup 的标题,以及表驱动渲染的
-// 开关、快捷键动作、场景模型、按钮式设置项)。tests/settings-search-index.test.ts 扫描设置组件
-// 源码,新增设置行忘了登记即红(纯说明 / 列表子实体字段在测试的 NOT_SEARCHABLE 里逐条说明)。
-// 不进索引:用户自己的数据(供应商 / 助手 / 服务名称等)、按服务类型由目录动态生成的字段
-// (语音服务的配置项)。
+// Granularity = full coverage: one entry per page (derived from SETTINGS_NAV) + every static setting row.
+// tests/settings-search-index.test.ts scans component source to enforce registration (exclusions live in NOT_SEARCHABLE).
+// Excluded: user data (providers, assistants, etc.) and catalog-driven dynamic fields (speech service fields).
 //
-// 定位:选中后壳层跳页,再在页面里按标题文字找到对应行滚动 + 闪烁(settings-search.tsx)。
-// 标题与页面同源复用同一个 i18n key,所以改文案不会让定位漂移。用户搜了就是带着目的来的:
-// 条目在页内分段标签(tabKey)下则先切过去,在「高级设置」折叠区里(advanced)则替他展开。
-// 列表/详情页(供应商 / 助手…)的行作用于当前选中项的详情,不负责切换选中项。
+// Navigation: selecting a result opens the page, then scrolls to and highlights the row by title (settings-search.tsx).
+// Shares the same i18n key as the page so copy changes never break lookup; switches tabKey or expands advanced sections as needed.
+// Rows on list/detail pages (providers/assistants) target the currently selected item's detail pane.
 import { SETTINGS_NAV, settingsSubItems, type SettingsPageKey, type SettingsTabId } from "./settings-nav";
 
 export interface SettingsSearchEntry {
   readonly section: SettingsTabId;
-  /** 有二级的一级必填,且必须属于该一级(测试锁)。 */
+  /** Required for sections with subsections; must belong to that section (enforced by tests). */
   readonly sub?: string;
-  /** 标题的 i18n key(复用页面里同一个 key)。与 label 二选一。 */
+  /** Title i18n key (reuses the page's key). Mutually exclusive with label. */
   readonly titleKey?: string;
-  /** 不翻译的专有名词标题(Base URL / API Key / SKILL.md),页面里也是字面量。 */
+  /** Untranslated proper-noun title (Base URL / API Key / SKILL.md), literal on the page too. */
   readonly label?: string;
-  /** 逗号分隔的同义词(`settings:nav_search.keywords.<名>`):只补用户会搜、标题里却没有的词。 */
+  /** Comma-separated synonyms (`settings:nav_search.keywords.<name>`): terms users search that aren't in the title. */
   readonly keywordsKey?: string;
-  /** 位于该页「高级设置」折叠区内:面包屑加后缀,定位时未展开则先展开。 */
+  /** Inside the page's collapsible Advanced section: appends breadcrumb suffix and auto-expands on jump. */
   readonly advanced?: boolean;
-  /** 位于页内分段标签(SegmentedTabs)之下:该标签文字的 i18n key,定位前先切到它。 */
+  /** Under an in-page SegmentedTabs tab: i18n key of the tab label to switch to before locating. */
   readonly tabKey?: string;
-  /** 页面级条目:定位即页面本身,不找行。 */
+  /** Page-level entry: navigates to the page itself without scrolling to a row. */
   readonly page?: boolean;
 }
 
@@ -45,7 +40,7 @@ function keywordsKey(name: string | undefined): string | undefined {
   return name ? `settings:nav_search.keywords.${name}` : undefined;
 }
 
-/** 普通设置行:titleKey 省略 `settings:` 前缀。 */
+/** Standard setting row: titleKey omits the `settings:` prefix. */
 function row(page: SettingsPageKey, titleKey: string, options: RowOptions = {}): SettingsSearchEntry {
   return {
     ...locate(page),
@@ -60,7 +55,7 @@ function literal(page: SettingsPageKey, label: string, options: RowOptions = {})
   return { ...locate(page), label, keywordsKey: keywordsKey(options.keywords), advanced: options.advanced };
 }
 
-/** 页面级条目的同义词(页键 → keywords 名)。 */
+/** Synonyms for page-level entries (page key -> keywords name). */
 const PAGE_KEYWORDS: Partial<Record<SettingsPageKey, string>> = {
   assistants: "assistants",
   "models/providers": "providers",
@@ -102,7 +97,7 @@ const MODE_TAB = "settings:mcp.tab.mode";
 const LOREBOOK_TAB = "settings:mcp.tab.lorebook";
 
 const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
-  // 通用
+  // General
   row("general/profile", "general.avatar"),
   row("general/profile", "general.nickname", { keywords: "nickname" }),
   row("general/app", "general.display_title"),
@@ -117,7 +112,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("general/app", "general.tray_title"),
   row("general/app", "general.minimize_to_tray", { keywords: "tray" }),
 
-  // 助手
+  // Assistants
   row("assistants", "assistants.basic_title"),
   row("assistants", "assistants.system_prompt", { keywords: "system_prompt" }),
   row("assistants", "assistants.switches_title"),
@@ -144,7 +139,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("assistants", "assistants.headers", ADV),
   row("assistants", "assistants.bodies", ADV),
 
-  // 模型 › 供应商
+  // Models > Providers
   row("models/providers", "providers.connection_title"),
   row("models/providers", "providers.type"),
   literal("models/providers", "Base URL", { keywords: "base_url" }),
@@ -166,7 +161,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("models/providers", "providers.balance_api_path", ADV),
   row("models/providers", "providers.balance_result_path", ADV),
 
-  // 模型 › 场景模型
+  // Models > Default Models
   row("models/scenes", "models.feature.chat.title"),
   row("models/scenes", "models.feature.optimize.title"),
   row("models/scenes", "models.feature.fast.title", { keywords: "fast_model" }),
@@ -175,7 +170,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("models/scenes", "models.feature.ocr.title"),
   row("models/scenes", "models.feature.image.title"),
 
-  // 网络
+  // Network
   row("network/search", "search.type"),
   literal("network/search", "API Key", { keywords: "api_key" }),
   row("network/search", "search.field.engines"),
@@ -198,7 +193,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("network/port", "proxy.ua_title", { keywords: "user_agent" }),
   row("network/port", "proxy.ua_label"),
 
-  // 拓展
+  // Extensions
   row("extensions/mcp", "mcp.connection_title"),
   row("extensions/mcp", "mcp.transport"),
   row("extensions/mcp", "mcp.server.url"),
@@ -245,7 +240,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   literal("extensions/browser", "CDP Headless Web Driver"),
   literal("extensions/browser", "Agent Browser Tools"),
 
-  // 个性化
+  // Appearance
   row("personalization/appearance", "general.font_title"),
   row("personalization/appearance", "general.ui_font"),
   row("personalization/appearance", "general.chat_font"),
@@ -260,20 +255,20 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("personalization/shortcuts", "hotkeys.actions.openImageGeneration"),
   row("personalization/shortcuts", "hotkeys.actions.zoomInOut"),
 
-  // 语音
+  // Speech
   row("speech/tts", "speech.read_filter_title"),
   row("speech/tts", "speech.only_read_quoted"),
   row("speech/tts", "speech.skip_brackets"),
   row("speech/tts", "speech.test", { keywords: "tts_test" }),
 
-  // 记忆
+  // Memory
   row("memory", "memory.write_strategy_title"),
   row("memory", "memory.global_agents_title", { keywords: "global_agents" }),
   row("memory", "memory.global_title"),
   row("memory", "memory.global_enable"),
   row("memory", "memory.assistant_title"),
 
-  // 数据管理
+  // Data
   row("data/backup", "data.backup_title"),
   row("data/backup", "data.export_backup"),
   row("data/backup", "data.import_backup", { keywords: "import_backup" }),
@@ -291,7 +286,7 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("data/backup", "data.s3.path_style"),
   row("data/server", "data.web_password_title", { keywords: "web_password" }),
 
-  // 统计日志 / 关于
+  // Stats & Logs / About
   row("stats/usage", "stats.heatmap"),
   row("stats/usage", "stats.model_usage"),
   row("stats/usage", "stats.request_groups"),
@@ -305,9 +300,9 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [...PAGE_EN
 
 export interface SettingsSearchResult {
   readonly entry: SettingsSearchEntry;
-  /** 结果行与页面定位共用的标题文字。 */
+  /** Title text shared by result rows and page lookup. */
   readonly title: string;
-  /** 「一级 › 二级」;行条目另加「· 高级设置」。页面级二级条目只到一级,无二级的一级页为空串。 */
+  /** "Section > Subsection"; row entries append "· Advanced". Empty for top-level pages without subsections. */
   readonly breadcrumb: string;
   readonly score: number;
 }
@@ -317,7 +312,7 @@ export function settingsSearchTitle(entry: SettingsSearchEntry, t: Translate): s
 }
 
 function breadcrumbOf(entry: SettingsSearchEntry, t: Translate): string {
-  // 无二级的一级页面:标题就是一级名,再写一遍面包屑是噪音。
+  // Top-level page without subsections: title already equals section name, so breadcrumb is redundant.
   if (entry.page && !entry.sub) return "";
   const nav = SETTINGS_NAV.find((item) => item.id === entry.section)!;
   const parts = [t(nav.labelKey)];
@@ -330,8 +325,8 @@ function breadcrumbOf(entry: SettingsSearchEntry, t: Translate): string {
 }
 
 /**
- * 打分:标题全等 4 > 标题前缀 3 > 标题包含 2 > 面包屑包含 1 > 同义词包含 0.5;0 分不出现。
- * 同分保持索引表顺序(页面条目在前,行按页面内顺序)。空查询返回空。
+ * Scoring: exact title 4 > title prefix 3 > title substring 2 > breadcrumb 1 > keyword 0.5; 0 omitted.
+ * Ties preserve index order (pages first, then rows in page order). Empty query returns [].
  */
 export function searchSettings(query: string, t: Translate): SettingsSearchResult[] {
   const q = query.trim().toLocaleLowerCase();
@@ -355,6 +350,6 @@ export function searchSettings(query: string, t: Translate): SettingsSearchResul
     }
     if (score > 0) scored.push({ entry, title, breadcrumb, score });
   }
-  // Array.prototype.sort 稳定:同分维持表内顺序。
+  // Array.prototype.sort is stable: ties preserve index order.
   return scored.sort((a, b) => b.score - a.score);
 }

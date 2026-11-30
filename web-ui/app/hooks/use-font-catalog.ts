@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "~/services/api";
 import type { FontCatalog } from "~/types/font";
 
-// 字体目录查询。staleTime=Infinity:字体增删频率极低,上传/删除后由调用方显式 invalidate。
+// Font catalog query (staleTime=Infinity; callers explicitly invalidate after upload/delete).
 export const FONT_CATALOG_QUERY_KEY = ["fonts", "catalog"] as const;
 
 export function useFontCatalog() {

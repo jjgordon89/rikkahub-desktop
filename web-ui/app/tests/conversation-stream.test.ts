@@ -1,5 +1,5 @@
-// conversation-stream 行为契约(专题1 D 族):引用计数生命周期 + 元数据桥闸门。
-// 通过测试注入缝驱动脚本化传输,不 mock 全局模块(防污染同进程其它测试文件)。
+// conversation-stream behavior contract (Topic 1 Group D): ref-counted lifecycle + metadata bridge gate.
+// Drives scripted transport via test injection seam without mocking global modules (avoids polluting other tests).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { ApiError, type sse } from "~/services/api";
@@ -46,8 +46,8 @@ function conversation(id: string, overrides: Partial<ConversationDto> = {}): Con
     id,
     assistantId: "a1",
     systemPrompt: null,
-    title: `标题-${id}`,
-    messages: [node(`${id}-n1`, "内容")],
+    title: `Title-${id}`,
+    messages: [node(`${id}-n1`, "hi")],
     chatSuggestions: [],
     isPinned: false,
     createAt: 1,
@@ -90,26 +90,26 @@ afterEach(() => {
   resetConversationStreamForTest();
 });
 
-describe("shouldBroadcastConversationSummary(元数据桥闸门)", () => {
+describe("shouldBroadcastConversationSummary (metadata bridge gate)", () => {
   const base = conversation("a", { isGenerating: true });
 
-  test("无前值(首个快照)必广播", () => {
+  test("always broadcasts when no previous value (first snapshot)", () => {
     expect(shouldBroadcastConversationSummary(null, base)).toBe(true);
   });
 
-  test("纯内容增量(仅 messages/updateAt 变)不广播 —— 侧边栏 30Hz 重排的根治点", () => {
-    const next = { ...base, messages: [node("a-n1", "更长的流式内容")], updateAt: 999 };
+  test("does not broadcast content-only deltas (only messages/updateAt changed) — prevents 30Hz sidebar reflow", () => {
+    const next = { ...base, messages: [node("a-n1", "longer streaming content")], updateAt: 999 };
     expect(shouldBroadcastConversationSummary(base, next)).toBe(false);
   });
 
-  test("title / isPinned / isGenerating 任一变化即广播", () => {
-    expect(shouldBroadcastConversationSummary(base, { ...base, title: "新标题" })).toBe(true);
+  test("broadcasts when title, isPinned, or isGenerating changes", () => {
+    expect(shouldBroadcastConversationSummary(base, { ...base, title: "New Title" })).toBe(true);
     expect(shouldBroadcastConversationSummary(base, { ...base, isPinned: true })).toBe(true);
     expect(shouldBroadcastConversationSummary(base, { ...base, isGenerating: false })).toBe(true);
   });
 });
 
-describe("快照协商(专题2 I-1)", () => {
+describe("snapshot negotiation (Topic 2 I-1)", () => {
   const snapshotFrame = (updateAt: number, token: string) => ({
     type: "snapshot" as const,
     seq: 1,
@@ -118,19 +118,19 @@ describe("快照协商(专题2 I-1)", () => {
     negotiationToken: token,
   });
 
-  test("首次订阅不带令牌;缓存命中后重开流回传令牌", async () => {
+  test("first subscribe omits token; reopening after cache hit sends token", async () => {
     const release = acquireConversationStream("a");
     expect(streams[0]!.url).toBe("conversations/a/stream");
     streams[0]!.emit("snapshot", snapshotFrame(100, "100:abc"));
     release();
-    await wait(80); // 关流,缓存与令牌保留
+    await wait(80); // Close stream; cache and token remain
 
     acquireConversationStream("a");
     expect(streams).toHaveLength(2);
     expect(streams[1]!.url).toBe("conversations/a/stream?token=100%3Aabc");
   });
 
-  test("snapshot_meta 命中:缓存 detail 原样保留,订阅态结束", async () => {
+  test("snapshot_meta hit: keeps cached detail intact and clears subscribing state", async () => {
     const release = acquireConversationStream("a");
     streams[0]!.emit("snapshot", snapshotFrame(100, "100:abc"));
     const cached = entries()["a"]!.detail;
@@ -149,12 +149,12 @@ describe("快照协商(专题2 I-1)", () => {
       serverTime: Date.now(),
     });
     expect(entries()["a"]!.subscribing).toBe(false);
-    expect(entries()["a"]!.detail).toBe(cached!); // 未整树替换
+    expect(entries()["a"]!.detail).toBe(cached!); // Tree not replaced
   });
 
-  test("增量帧推进 updateAt 后令牌作废(不再回传陈旧令牌)", async () => {
+  test("delta advancing updateAt invalidates token (no stale token sent)", async () => {
     const release = acquireConversationStream("a");
-    setConversationStreamAttention("a"); // 贴底观看:增量逐帧落地
+    setConversationStreamAttention("a"); // At bottom: deltas apply frame-by-frame
     streams[0]!.emit("snapshot", snapshotFrame(100, "100:abc"));
     streams[0]!.emit("text_delta", {
       type: "text_delta",
@@ -162,7 +162,7 @@ describe("快照协商(专题2 I-1)", () => {
       conversationId: "a",
       nodeId: "a-n1",
       messageId: "a-n1-m",
-      deltas: [{ partIndex: 0, baseLen: 2, text: "增长" }],
+      deltas: [{ partIndex: 0, baseLen: 2, text: "++" }],
       updateAt: 150,
       isGenerating: true,
       serverTime: Date.now(),
@@ -171,10 +171,10 @@ describe("快照协商(专题2 I-1)", () => {
     await wait(80);
 
     acquireConversationStream("a");
-    expect(streams[1]!.url).toBe("conversations/a/stream"); // 无 ?token=
+    expect(streams[1]!.url).toBe("conversations/a/stream"); // No ?token=
   });
 
-  test("resync 重启不带令牌(分叉后必须拿全量)", async () => {
+  test("resync restart omits token (must fetch full snapshot after divergence)", async () => {
     acquireConversationStream("a");
     setConversationStreamAttention("a");
     streams[0]!.emit("snapshot", snapshotFrame(100, "100:abc"));
@@ -184,7 +184,7 @@ describe("快照协商(专题2 I-1)", () => {
       conversationId: "a",
       nodeId: "a-n1",
       messageId: "a-n1-m",
-      deltas: [{ partIndex: 0, baseLen: 99, text: "空洞" }],
+      deltas: [{ partIndex: 0, baseLen: 99, text: "gap" }],
       updateAt: 150,
       isGenerating: true,
       serverTime: Date.now(),
@@ -195,8 +195,8 @@ describe("快照协商(专题2 I-1)", () => {
   });
 });
 
-describe("引用计数生命周期", () => {
-  test("同会话两次 acquire 共享一条流;全部 release 后延迟关断", async () => {
+describe("ref-counted lifecycle", () => {
+  test("two acquires on same conversation share one stream; delayed close after all released", async () => {
     const release1 = acquireConversationStream("a");
     const release2 = acquireConversationStream("a");
     expect(streams).toHaveLength(1);
@@ -211,7 +211,7 @@ describe("引用计数生命周期", () => {
     expect(streams[0]!.signal?.aborted).toBe(true);
   });
 
-  test("StrictMode 双挂载(release 后立即 re-acquire)不断连", async () => {
+  test("StrictMode double-mount (immediate re-acquire after release) does not disconnect", async () => {
     const release1 = acquireConversationStream("a");
     release1();
     const release2 = acquireConversationStream("a");
@@ -223,7 +223,7 @@ describe("引用计数生命周期", () => {
     expect(streams[0]!.signal?.aborted).toBe(true);
   });
 
-  test("release 幂等:同一句柄重复调用不重复扣减", async () => {
+  test("release is idempotent: repeated calls on same handle do not double-decrement", async () => {
     const release1 = acquireConversationStream("a");
     const release2 = acquireConversationStream("a");
     release1();
@@ -235,7 +235,7 @@ describe("引用计数生命周期", () => {
     expect(streams[0]!.signal?.aborted).toBe(true);
   });
 
-  test("关断后 entry 回归 LRU(可被淘汰),订阅期间置 subscribing", async () => {
+  test("entry returns to LRU (evictable) after close; subscribing is set while active", async () => {
     const release = acquireConversationStream("a");
     expect(entries()["a"]!.subscribing).toBe(true);
     streams[0]!.emit("snapshot", {
@@ -247,13 +247,13 @@ describe("引用计数生命周期", () => {
     expect(entries()["a"]!.subscribing).toBe(false);
     release();
     await wait(80);
-    // entry 仍作为缓存保留(切回零加载态),只是不再豁免淘汰
+    // entry remains cached (zero-loading switch back), just no longer exempt from eviction
     expect(entries()["a"]!.detail).not.toBeNull();
   });
 });
 
-describe("流事件语义", () => {
-  test("快照落地并广播;纯内容 node_update 不再广播", () => {
+describe("stream event semantics", () => {
+  test("snapshot applies and broadcasts; content-only node_update does not broadcast", () => {
     const updates: ConversationSummaryUpdate[] = [];
     const off = onConversationSummaryChange((update) => updates.push(update));
     acquireConversationStream("a");
@@ -267,7 +267,7 @@ describe("流事件语义", () => {
     expect(updates).toHaveLength(1);
     expect(updates[0]!.isGenerating).toBe(true);
 
-    // 流式 chunk:isGenerating 维持 true,仅内容与 updateAt 变 —— 不广播
+    // Streaming chunk: isGenerating stays true, only content and updateAt change — no broadcast
     streams[0]!.emit("node_update", {
       type: "node_update",
     stamp: "s1",
@@ -275,7 +275,7 @@ describe("流事件语义", () => {
       conversationId: "a",
       nodeId: "a-n1",
       nodeIndex: 0,
-      node: node("a-n1", "更新后"),
+      node: node("a-n1", "updated"),
       updateAt: 200,
       isGenerating: true,
       serverTime: Date.now(),
@@ -283,7 +283,7 @@ describe("流事件语义", () => {
     expect(updates).toHaveLength(1);
     expect(entries()["a"]!.detail!.updateAt).toBe(200);
 
-    // 生成结束帧:isGenerating 跳变 —— 广播并携带最新 updateAt
+    // Generation finished frame: isGenerating flips — broadcasts with latest updateAt
     streams[0]!.emit("node_update", {
       type: "node_update",
     stamp: "s1",
@@ -291,7 +291,7 @@ describe("流事件语义", () => {
       conversationId: "a",
       nodeId: "a-n1",
       nodeIndex: 0,
-      node: node("a-n1", "最终"),
+      node: node("a-n1", "final"),
       updateAt: 300,
       isGenerating: false,
       serverTime: Date.now(),
@@ -302,7 +302,7 @@ describe("流事件语义", () => {
     off();
   });
 
-  test("快照前收到 node_update(no_detail)→ 重启流拿全量", async () => {
+  test("node_update before snapshot (no_detail) -> restarts stream for full snapshot", async () => {
     acquireConversationStream("a");
     streams[0]!.emit("node_update", {
       type: "node_update",
@@ -311,18 +311,18 @@ describe("流事件语义", () => {
       conversationId: "a",
       nodeId: "a-n1",
       nodeIndex: 0,
-      node: node("a-n1", "增量先到"),
+      node: node("a-n1", "delta-first"),
       updateAt: 200,
       isGenerating: true,
       serverTime: Date.now(),
     });
-    await wait(10); // queueMicrotask 后重启
+    await wait(10); // Restarts after queueMicrotask
     expect(streams).toHaveLength(2);
     expect(streams[0]!.signal?.aborted).toBe(true);
     expect(streams[1]!.signal?.aborted).toBe(false);
   });
 
-  test("text_delta 增量落地:文本追加、不广播摘要(专题2 H-b)", () => {
+  test("text_delta applies: appends text without broadcasting summary (Topic 2 H-b)", () => {
     const updates: ConversationSummaryUpdate[] = [];
     const off = onConversationSummaryChange((update) => updates.push(update));
     acquireConversationStream("a");
@@ -341,19 +341,19 @@ describe("流事件语义", () => {
       conversationId: "a",
       nodeId: "a-n1",
       messageId: "a-n1-m",
-      deltas: [{ partIndex: 0, baseLen: 2, text: "继续增长" }],
+      deltas: [{ partIndex: 0, baseLen: 2, text: " more" }],
       updateAt: 200,
       isGenerating: true,
       serverTime: Date.now(),
     });
     const parts = entries()["a"]!.detail!.messages[0]!.messages[0]!.parts;
-    expect(parts).toEqual([{ type: "text", text: "内容继续增长" }]);
+    expect(parts).toEqual([{ type: "text", text: "hi more" }]);
     expect(entries()["a"]!.detail!.updateAt).toBe(200);
-    expect(updates).toHaveLength(1); // 纯内容增量不打到侧边栏
+    expect(updates).toHaveLength(1); // Content-only deltas do not hit sidebar
     off();
   });
 
-  test("text_delta 分叉(baseLen 失配)→ 重启流拿全量快照", async () => {
+  test("text_delta divergence (baseLen mismatch) -> restarts stream for full snapshot", async () => {
     acquireConversationStream("a");
     setConversationStreamAttention("a");
     streams[0]!.emit("snapshot", {
@@ -368,7 +368,7 @@ describe("流事件语义", () => {
       conversationId: "a",
       nodeId: "a-n1",
       messageId: "a-n1-m",
-      deltas: [{ partIndex: 0, baseLen: 99, text: "空洞" }],
+      deltas: [{ partIndex: 0, baseLen: 99, text: "gap" }],
       updateAt: 200,
       isGenerating: true,
       serverTime: Date.now(),
@@ -376,12 +376,12 @@ describe("流事件语义", () => {
     await wait(10);
     expect(streams).toHaveLength(2);
     expect(streams[0]!.signal?.aborted).toBe(true);
-    // 本地内容未被污染(resync 不落地任何增量)
+    // Local content is not polluted (resync applies no deltas)
     const parts = entries()["a"]!.detail!.messages[0]!.messages[0]!.parts;
-    expect(parts).toEqual([{ type: "text", text: "内容" }]);
+    expect(parts).toEqual([{ type: "text", text: "hi" }]);
   });
 
-  test("快照前收到 text_delta(no_detail)→ 重启流", async () => {
+  test("text_delta before snapshot (no_detail) -> restarts stream", async () => {
     acquireConversationStream("a");
     setConversationStreamAttention("a");
     streams[0]!.emit("text_delta", {
@@ -399,7 +399,7 @@ describe("流事件语义", () => {
     expect(streams).toHaveLength(2);
     expect(streams[0]!.signal?.aborted).toBe(true);
   });
-  test("404 按'暂无会话'处理(无错误);其余致命 4xx 进错误态", () => {
+  test("404 treated as 'no conversation' (no error); other fatal 4xx enter error state", () => {
     acquireConversationStream("a");
     streams[0]!.fail(new ApiError("not found", 404));
     expect(entries()["a"]!.subscribing).toBe(false);
@@ -411,7 +411,7 @@ describe("流事件语义", () => {
     expect(entries()["b"]!.error).toBe("bad request");
   });
 
-  test("重启后旧连接的迟到帧被丢弃", async () => {
+  test("late frames from old connection are dropped after restart", async () => {
     acquireConversationStream("a");
     const first = streams[0]!;
     first.emit("node_update", {
@@ -421,24 +421,24 @@ describe("流事件语义", () => {
       conversationId: "a",
       nodeId: "a-n1",
       nodeIndex: 0,
-      node: node("a-n1", "触发重启"),
+      node: node("a-n1", "trigger-restart"),
       updateAt: 200,
       isGenerating: true,
       serverTime: Date.now(),
     });
     await wait(10);
-    // 旧连接再吐一帧快照:必须被丢弃(controller 已换代)
+    // Old connection emits another snapshot: must be dropped (controller rotated)
     first.emit("snapshot", {
       type: "snapshot",
       seq: 2,
-      conversation: conversation("a", { title: "迟到快照" }),
+      conversation: conversation("a", { title: "Late Snapshot" }),
       serverTime: Date.now(),
     });
     expect(entries()["a"]?.detail ?? null).toBeNull();
   });
 });
 
-describe("流式增量的注意力节奏(滚离底部/后台会话攒批)", () => {
+describe("streaming delta attention pacing (batching when scrolled away / backgrounded)", () => {
   const delta = (seq: number, baseLen: number, textDelta: string) => ({
     type: "text_delta" as const,
     seq,
@@ -462,27 +462,27 @@ describe("流式增量的注意力节奏(滚离底部/后台会话攒批)", () =
   const text = () =>
     (entries()["a"]!.detail!.messages[0]!.messages[0]!.parts[0] as { text: string }).text;
 
-  test("无人贴底:增量不逐帧落地,定时器到点按序一次性补齐", async () => {
+  test("no one at bottom: deltas are batched and flushed in order on timer", async () => {
     openWithSnapshot();
     streams[0]!.emit("text_delta", delta(2, 2, "AA"));
     streams[0]!.emit("text_delta", delta(3, 4, "BB"));
-    expect(text()).toBe("内容"); // 攒批中,未落地
+    expect(text()).toBe("hi"); // Batching, not yet applied
     await wait(320);
-    expect(text()).toBe("内容AABB");
-    expect(streams).toHaveLength(1); // 按序应用,无分叉重启
+    expect(text()).toBe("hiAABB");
+    expect(streams).toHaveLength(1); // Applied in order, no divergence restart
   });
 
-  test("回到贴底立即补齐攒批;贴底期间恢复逐帧", () => {
+  test("returning to bottom flushes batch immediately; resumes frame-by-frame while at bottom", () => {
     openWithSnapshot();
     streams[0]!.emit("text_delta", delta(2, 2, "AA"));
-    expect(text()).toBe("内容");
+    expect(text()).toBe("hi");
     setConversationStreamAttention("a");
-    expect(text()).toBe("内容AA"); // 上报注意力即补齐
+    expect(text()).toBe("hiAA"); // Flushed on attention
     streams[0]!.emit("text_delta", delta(3, 4, "BB"));
-    expect(text()).toBe("内容AABB"); // 逐帧
+    expect(text()).toBe("hiAABB"); // Frame-by-frame
   });
 
-  test("node_update 落地前先补齐攒批(保序,不误判分叉)", async () => {
+  test("flushes batch before applying node_update (preserves order, avoids false divergence)", async () => {
     openWithSnapshot();
     streams[0]!.emit("text_delta", delta(2, 2, "AA"));
     streams[0]!.emit("node_update", {
@@ -492,35 +492,35 @@ describe("流式增量的注意力节奏(滚离底部/后台会话攒批)", () =
       conversationId: "a",
       nodeId: "a-n1",
       nodeIndex: 0,
-      node: node("a-n1", "权威内容"),
+      node: node("a-n1", "authoritative"),
       updateAt: 300,
       isGenerating: true,
       serverTime: Date.now(),
     });
-    expect(text()).toBe("权威内容");
-    await wait(320); // 定时器到点也没有残留攒批可再落
-    expect(text()).toBe("权威内容");
+    expect(text()).toBe("authoritative");
+    await wait(320); // No leftover batch to flush when timer fires
+    expect(text()).toBe("authoritative");
     expect(streams).toHaveLength(1);
   });
 });
 
-describe("窗口化翻页与全量确保(专题2 I-2)", () => {
+describe("windowed pagination and full-detail ensure (Topic 2 I-2)", () => {
   function windowedSnapshot(): ConversationDto {
     return conversation("a", {
-      messages: [node("n2", "二")],
+      messages: [node("n2", "two")],
       nodesOffset: 2,
       nodeStamps: ["s0", "s1", "s2"],
     });
   }
 
-  test("loadOlderConversationNodes:拉紧邻分片拼接;已到头不再请求", async () => {
+  test("loadOlderConversationNodes: fetches adjacent slice and prepends; stops at start", async () => {
     const pageCalls: Array<{ before: number; beforeId: string }> = [];
     installConversationStreamTestSeam({
       transport: fakeTransport,
       fetchConversationNodesPage: (_id, before, beforeId) => {
         pageCalls.push({ before, beforeId });
         return Promise.resolve({
-          nodes: [node("n0", "零"), node("n1", "一")],
+          nodes: [node("n0", "zero"), node("n1", "one")],
           stamps: ["s0", "s1"],
           offset: 0,
           updateAt: 100,
@@ -537,10 +537,10 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
     expect(detail.messages.map((n) => n.id)).toEqual(["n0", "n1", "n2"]);
 
     await loadOlderConversationNodes("a");
-    expect(pageCalls).toHaveLength(1); // offset=0 到头,不再请求
+    expect(pageCalls).toHaveLength(1); // Reached offset=0, no further requests
   });
 
-  test("分片 409(快照后结构漂移)→ 重开流拿新快照自愈", async () => {
+  test("slice 409 (structural drift after snapshot) -> reopens stream for fresh snapshot", async () => {
     installConversationStreamTestSeam({
       transport: fakeTransport,
       fetchConversationNodesPage: () => Promise.reject(new ApiError("Node window out of sync", 409)),
@@ -549,11 +549,11 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
     streams[0]!.emit("snapshot", { type: "snapshot", seq: 1, conversation: windowedSnapshot(), serverTime: Date.now() } as ConversationStreamEvent);
     expect(streams).toHaveLength(1);
     await loadOlderConversationNodes("a");
-    expect(streams).toHaveLength(2); // 重开(旧连接中止,新连接建立)
+    expect(streams).toHaveLength(2); // Reopened (old aborted, new connected)
     expect(streams[0]!.signal?.aborted).toBe(true);
   });
 
-  test("ensureFullConversationDetail:窗口化经 REST 展开为全量;已全量零请求直返", async () => {
+  test("ensureFullConversationDetail: expands windowed via REST; returns cached immediately if full", async () => {
     let fullCalls = 0;
     installConversationStreamTestSeam({
       transport: fakeTransport,
@@ -561,7 +561,7 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
         fullCalls += 1;
         return Promise.resolve(
           conversation("a", {
-            messages: [node("n0", "零"), node("n1", "一"), node("n2", "二")],
+            messages: [node("n0", "zero"), node("n1", "one"), node("n2", "two")],
             nodesOffset: 0,
             nodeStamps: ["s0", "s1", "s2"],
           }),
@@ -577,11 +577,11 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
     expect(full?.nodesOffset).toBe(0);
 
     const again = await ensureFullConversationDetail("a");
-    expect(fullCalls).toBe(1); // 已全量:直接返回缓存
+    expect(fullCalls).toBe(1); // Already full: returned from cache
     expect(again).toBe(entries()["a"]!.detail!);
   });
 
-  test("ensureFullConversationDetail:拉取失败返回 null(调用方必须放弃截断数据)", async () => {
+  test("ensureFullConversationDetail: returns null on fetch failure (caller must not use truncated data)", async () => {
     installConversationStreamTestSeam({
       transport: fakeTransport,
       fetchConversationSnapshot: () => Promise.reject(new ApiError("boom", 500)),
@@ -591,19 +591,19 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
     expect(await ensureFullConversationDetail("a")).toBeNull();
   });
 
-  // A2 回归(复查):生成期间 SSE 每帧推进本地 updateAt,全量 REST 快照必被 R7-3
-  // 单调守卫判陈旧拒收——旧实现导出/分享在生成中稳定失败。历史前缀不随生成变化,
-  // 守卫拒收后应从全量快照切前缀按分片语义拼接,保留(更新的)本地窗口。
-  test("ensureFullConversationDetail:本地比全量快照新(生成中)→ 拼前缀成功,本地窗口保留", async () => {
+  // A2 regression: during generation SSE advances local updateAt every frame, so the full REST snapshot
+  // is rejected as stale by the R7-3 monotonic guard — previously export/share always failed mid-generation.
+  // History prefix does not change during generation, so stitch the prefix from the full snapshot while keeping the newer local window.
+  test("ensureFullConversationDetail: local newer than full snapshot (generating) -> stitches prefix, keeps local window", async () => {
     installConversationStreamTestSeam({
       transport: fakeTransport,
       fetchConversationSnapshot: () =>
         Promise.resolve(
           conversation("a", {
-            messages: [node("n0", "零"), node("n1", "一"), node("n2", "二(陈旧)")],
+            messages: [node("n0", "zero"), node("n1", "one"), node("n2", "two (stale)")],
             nodesOffset: 0,
             nodeStamps: ["s0", "s1", "s2-old"],
-            updateAt: 100, // 早于本地 200 → 单调守卫拒收整体
+            updateAt: 100, // Earlier than local 200 -> monotonic guard rejects whole snapshot
           }),
         ),
     });
@@ -612,7 +612,7 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
       type: "snapshot",
       seq: 1,
       conversation: conversation("a", {
-        messages: [node("n2", "二(生成中,较新)")],
+        messages: [node("n2", "two (generating, newer)")],
         nodesOffset: 2,
         nodeStamps: ["s0", "s1", "s2"],
         updateAt: 200,
@@ -624,18 +624,18 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
     expect(full).not.toBeNull();
     expect(full!.nodesOffset).toBe(0);
     expect(full!.messages.map((n) => n.id)).toEqual(["n0", "n1", "n2"]);
-    // 本地窗口(更新的生成中内容)保留,不被陈旧全量覆盖
-    expect(full!.messages[2]!.messages[0]!.parts).toEqual([{ type: "text", text: "二(生成中,较新)" }]);
+    // Local window (newer generating content) is preserved, not overwritten by stale full snapshot
+    expect(full!.messages[2]!.messages[0]!.parts).toEqual([{ type: "text", text: "two (generating, newer)" }]);
     expect(full!.updateAt).toBe(200);
   });
 
-  test("ensureFullConversationDetail:缝合点 id 对不上(窗口结构漂移)→ 返回 null 不硬拼", async () => {
+  test("ensureFullConversationDetail: seam id mismatch (window drift) -> returns null without forcing stitch", async () => {
     installConversationStreamTestSeam({
       transport: fakeTransport,
       fetchConversationSnapshot: () =>
         Promise.resolve(
           conversation("a", {
-            messages: [node("n0", "零"), node("n1", "一"), node("nX", "结构已变")],
+            messages: [node("n0", "zero"), node("n1", "one"), node("nX", "structure changed")],
             nodesOffset: 0,
             nodeStamps: ["s0", "s1", "sX"],
             updateAt: 100,
@@ -647,7 +647,7 @@ describe("窗口化翻页与全量确保(专题2 I-2)", () => {
       type: "snapshot",
       seq: 1,
       conversation: conversation("a", {
-        messages: [node("n2", "二")],
+        messages: [node("n2", "two")],
         nodesOffset: 2,
         nodeStamps: ["s0", "s1", "s2"],
         updateAt: 200,

@@ -19,7 +19,7 @@ function OcrStatus({ metadata }: { metadata?: Record<string, unknown> | null }) 
     return (
       <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
         <LoaderCircle className="size-3 animate-spin" />
-        <span>正在 OCR 识别图片...</span>
+        <span>Recognizing text in image (OCR)...</span>
       </div>
     );
   }
@@ -27,7 +27,7 @@ function OcrStatus({ metadata }: { metadata?: Record<string, unknown> | null }) 
     return (
       <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
         <CheckCircle2 className="size-3 text-success" />
-        <span>OCR 已完成</span>
+        <span>OCR complete</span>
       </div>
     );
   }
@@ -35,7 +35,7 @@ function OcrStatus({ metadata }: { metadata?: Record<string, unknown> | null }) 
     return (
       <div className="mt-1 flex items-center gap-1.5 text-xs text-destructive">
         <TriangleAlert className="size-3" />
-        <span>OCR 识别失败</span>
+        <span>OCR failed</span>
       </div>
     );
   }
@@ -44,7 +44,7 @@ function OcrStatus({ metadata }: { metadata?: Record<string, unknown> | null }) 
 
 async function downloadImage(url: string) {
   const response = await fetch(url);
-  if (!response.ok) throw new Error(`下载图片失败：${response.status}`);
+  if (!response.ok) throw new Error(`Failed to download image: ${response.status}`);
   const blob = await response.blob();
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -89,7 +89,7 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
               : "hidden"
           }
           onClick={() => setPreviewOpen(true)}
-          aria-label="预览图片"
+          aria-label="Preview image"
         >
           <img
             src={imageUrl}
@@ -113,18 +113,18 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
       </div>
       <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
         <DialogContent className="max-h-[92vh] max-w-[92vw] border-0 bg-background/95 p-0 shadow-2xl">
-          <DialogTitle className="sr-only">图片预览</DialogTitle>
+          <DialogTitle className="sr-only">Image preview</DialogTitle>
           <div className="flex items-center justify-end gap-2 border-b px-3 py-2">
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
-              aria-label="下载图片"
-              title="下载图片"
+              aria-label="Download image"
+              title="Download image"
               onClick={() => {
                 void downloadImage(imageUrl).catch((downloadError) => {
                   toast.error(
-                    downloadError instanceof Error ? downloadError.message : "下载图片失败",
+                    downloadError instanceof Error ? downloadError.message : "Failed to download image",
                   );
                 });
               }}
@@ -135,8 +135,8 @@ export function ImagePart({ url, metadata }: ImagePartProps) {
               type="button"
               variant="ghost"
               size="icon-sm"
-              aria-label="关闭预览"
-              title="关闭预览"
+              aria-label="Close preview"
+              title="Close preview"
               onClick={() => setPreviewOpen(false)}
             >
               <X className="size-4" />

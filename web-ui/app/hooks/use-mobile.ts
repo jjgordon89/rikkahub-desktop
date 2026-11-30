@@ -1,7 +1,7 @@
 import * as React from "react";
 
 const MOBILE_BREAKPOINT = 768;
-// 与 Tailwind 的 md 断点同值(48rem;媒体查询里的 rem 按浏览器初始字号算,不受 UI 缩放影响)。
+// Matches Tailwind's md breakpoint (48rem; rem in media queries uses browser root font size, unaffected by UI zoom).
 const DESKTOP_QUERY = `(min-width: ${MOBILE_BREAKPOINT}px)`;
 
 export function useIsMobile() {
@@ -20,7 +20,7 @@ export function useIsMobile() {
   return !!isMobile;
 }
 
-/** 非 React 场景(点击处理器、全局快捷键)的即时判定。 */
+/** Synchronous check for non-React contexts (click handlers, global shortcuts). */
 export function isDesktopViewport(): boolean {
   return typeof window === "undefined" || window.matchMedia(DESKTOP_QUERY).matches;
 }
@@ -32,8 +32,8 @@ function subscribeDesktop(onChange: () => void) {
 }
 
 /**
- * md 及以上为 true。与 useIsMobile 不同,首帧即为真值(useSyncExternalStore 同步读),
- * 用于"渲染哪一棵组件树"这类不能先错一帧再纠正的分叉。
+ * True at md and above. Unlike useIsMobile, returns the true value on the first frame
+ * (via useSyncExternalStore), suitable for branching which component tree to render.
  */
 export function useIsDesktop(): boolean {
   return React.useSyncExternalStore(subscribeDesktop, isDesktopViewport, () => true);

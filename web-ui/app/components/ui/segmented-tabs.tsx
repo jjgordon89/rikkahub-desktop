@@ -1,8 +1,7 @@
-// 胶囊分段控件:底槽 + 滑块。两个兄弟原语共用同一套外观与滑块测量,只在交互语义上分家——
-//  · SegmentedTabs:导航语义(role=tablist)。切换无副作用,方向键"移动即选中"。
-//  · SegmentedControl:表单值语义(role=radiogroup)。切换可能有代价(换算、提示、置脏),
-//    方向键只移动焦点,Space/Enter/点击才提交。
-// 尺寸一律用 rem:界面字号靠改根字号实现,px 字面量不随缩放,比例会失调。
+// Pill segmented controls sharing track + sliding indicator, differing in keyboard semantics:
+//  - SegmentedTabs (role=tablist): arrow keys immediately select.
+//  - SegmentedControl (role=radiogroup): arrow keys move focus; Space/Enter/click commits.
+// All dimensions use rem so they scale with root uiFontSize.
 import * as React from "react";
 
 import { cn } from "~/lib/utils";
@@ -12,9 +11,8 @@ export interface SegmentedItem<T extends string> {
   label: React.ReactNode;
   disabled?: boolean;
   /**
-   * 把该项的按钮包一层(仅 SegmentedControl 生效),典型用法是 `<DropdownMenuTrigger asChild>`,
-   * 让一个分段同时是下拉菜单的触发器。按钮的 ref/事件经 asChild 合并,滑块测量不受影响。
-   * 包裹后点击不再直接提交该项:提交交给包裹者(菜单里选定才算数,点开又关掉不改值)。
+   * Wrap this item button (SegmentedControl only), e.g. with `<DropdownMenuTrigger asChild>`.
+   * Clicking delegates commit to the wrapper instead of immediately selecting.
    */
   wrap?: (button: React.ReactElement) => React.ReactNode;
 }
@@ -39,8 +37,7 @@ interface Indicator {
 }
 
 /**
- * 量选中项的位置画滑块。首帧不动画(否则从 0 滑入);之后切换走过渡;容器尺寸变化
- * (字号缩放、语言切换)只重量不动画。
+ * Measure the active item to position the sliding thumb (no animation on mount or resize).
  */
 function useSegmentIndicator(selectedIndex: number) {
   const containerRef = React.useRef<HTMLDivElement>(null);
@@ -131,7 +128,7 @@ function itemClassName(size: SegmentedSize, stretch: boolean, selected: boolean)
   );
 }
 
-/** 从 from 起按方向找下一个可用项(循环);全部禁用时返回 from。 */
+/** Find the next enabled item wrapping around; returns `from` if all are disabled. */
 function stepIndex<T extends string>(items: readonly SegmentedItem<T>[], from: number, key: string): number | null {
   const count = items.length;
   if (count === 0) return null;
@@ -161,13 +158,13 @@ interface SegmentedBaseProps<T extends string> {
   value: T | null;
   onChange: (value: T) => void;
   size?: SegmentedSize;
-  /** 撑满父容器宽度,各项等分。 */
+  /** Stretch to fill parent width with equal-width items. */
   stretch?: boolean;
   className?: string;
   "aria-label"?: string;
 }
 
-/** 导航用的分段标签(二级标签栏、页内板块切换)。方向键移动即选中。 */
+/** Navigation segmented tabs (role=tablist); arrow keys select immediately. */
 export function SegmentedTabs<T extends string>({
   items,
   value,
@@ -178,7 +175,7 @@ export function SegmentedTabs<T extends string>({
   controls,
   ...aria
 }: SegmentedBaseProps<T> & {
-  /** 受本组标签控制的内容区 id(其上应标 role="tabpanel"),写进选中项的 aria-controls。 */
+  /** ID of the controlled tabpanel element (set as aria-controls on the active tab). */
   controls?: string;
 }) {
   const selectedIndex = items.findIndex((item) => item.value === value);
@@ -230,7 +227,7 @@ export function SegmentedTabs<T extends string>({
   );
 }
 
-/** 表单值用的分段单选。方向键只移焦点,Space/Enter/点击才提交——提交有代价时不会一键连环触发。 */
+/** Form-value segmented control (role=radiogroup); arrow keys move focus, Space/Enter/click commits. */
 export function SegmentedControl<T extends string>({
   items,
   value,
@@ -243,7 +240,7 @@ export function SegmentedControl<T extends string>({
 }: SegmentedBaseProps<T> & { disabled?: boolean }) {
   const selectedIndex = items.findIndex((item) => item.value === value);
   const { containerRef, itemRefs, indicator } = useSegmentIndicator(selectedIndex);
-  // 焦点所在项(roving tabindex);离开整组即复位,Tab 回来时落在选中项上。
+  // Roving tabindex focus; resets when leaving the group so Tab lands on the selected item.
   const [focusIndex, setFocusIndex] = React.useState<number | null>(null);
   const tabStop = focusIndex ?? (selectedIndex >= 0 ? selectedIndex : 0);
 

@@ -1,10 +1,11 @@
-// components/settings/shared.tsx — 设置页各页共用的小组件与工具
+// components/settings/shared.tsx — Shared components and utilities across settings pages
 //
-// 版式纪律(无卡片行式):页面内容直接铺在面板底上,用「分组标题 + 行 + 分隔线 + 间距」
-// 组织层次,不再用 `rounded border bg-card` 盒子去「分组」。判断一个带边框的容器该不该
-// 留,问一句:它是在「分组」还是在「装载」?
-//   - 分组的拆:改用 SettingsGroup / SettingsRows / SettingsRow,别再手写 flex justify-between。
-//   - 装载的留:代码/JSON/日志预览、警示条、虚线空状态、可点击的列表项卡——内容需要边界才读得清。
+// Layout discipline (cardless row style): lay content directly on the panel background,
+// organizing hierarchy with section headers + rows + dividers + spacing instead of wrapping
+// groups in `rounded border bg-card` boxes. To decide whether a bordered container stays,
+// ask: is it grouping or framing content?
+//   - Grouping: dismantle and use SettingsGroup / SettingsRows / SettingsRow instead of hand-rolled flex justify-between.
+//   - Framing: keep for code/JSON/log previews, alert banners, dashed empty states, clickable list cards — content that needs boundaries for legibility.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -87,10 +88,12 @@ export function PasswordInput({
 }
 
 /**
- * 「高级设置」触发器:必须挂在常显位置——常显分组标题行右侧(SettingsGroup 的 action 槽),
- * 或页尾独立一节的标题行。展开/收起时自身位置不动——不会把被点的位置换成别的控件。
- * 受控:一个状态可同时控制页面上不相邻的多段(controls 列出它们的 id)。attention:收起时
- * 高级区里有非默认或需要注意的配置,旁边亮一个小圆点,避免默认折叠把用户自己的配置藏起来。
+ * Advanced settings toggle trigger: must live in a persistently visible spot — either the
+ * right side of a visible group header (SettingsGroup action slot) or the header row of a
+ * standalone footer section. Its own position never shifts on expand/collapse.
+ * Controlled: one state can govern multiple non-adjacent sections (listed in `controls`).
+ * `attention`: shows a small dot when collapsed if the advanced area has non-default or
+ * noteworthy settings, so collapsing by default does not hide user configuration.
  */
 export function SettingsAdvancedToggle({
   open,
@@ -115,7 +118,7 @@ export function SettingsAdvancedToggle({
       aria-controls={controls.join(" ")}
       title={showDot ? t("settings:common.advanced_attention") : undefined}
       className={cn(
-        // ghost 胶囊 + 品牌色字:可点击的信号,但不是实底按钮,不抢眼;与分组小标题(secondary 色)区分开。
+        // Ghost pill + brand-colored text: signals clickability without the visual weight of a solid button, distinct from secondary group subheadings.
         "inline-flex h-7 items-center gap-1 rounded-[var(--ds-radius-pill)] px-2.5 text-xs font-medium text-[var(--ds-brand-primary)] outline-none transition-colors duration-(--ds-duration-fast) ease-(--ds-ease-swift) hover:bg-[var(--ds-on-surface)] focus-visible:ring-2 focus-visible:ring-ring/50",
         className,
       )}
@@ -135,8 +138,8 @@ export function SettingsAdvancedToggle({
 }
 
 /**
- * 「高级设置」展开出的一段内容:收起时整段不渲染(放在 SettingsRows 里也不会留下多余分隔线),
- * 展开时淡入(多段同时出现,不做高度动画)。
+ * Expandable advanced settings section: unmounted when collapsed (leaves no stray dividers
+ * inside SettingsRows), fades in on expand (multiple sections appear together without height animation).
  */
 export function SettingsAdvancedRegion({
   id,
@@ -164,9 +167,10 @@ export function SettingsAdvancedRegion({
 }
 
 /**
- * 行内可编辑文字(昵称、详情页标题):平时是文字 + 旁边一颗低调的「修改」,点文字或「修改」原位
- * 换成输入框;Enter / 失焦提交,Esc 撤销。显式提交(而非逐键自动保存)——编辑中的值是本地状态,
- * 不会被设置回环覆盖。提交空串时由 allowEmpty 决定是否接受(不接受则撤销)。
+ * Inline editable text (display name, detail page title): renders as text + a subtle edit
+ * button; clicking either swaps in an input in place. Enter/blur commits, Esc cancels.
+ * Explicit commit (not per-keystroke autosave) keeps in-progress edits in local state so
+ * settings round-trips cannot overwrite them. Empty commit behavior is controlled by `allowEmpty`.
  */
 export function InlineEditText({
   value,
@@ -179,19 +183,19 @@ export function InlineEditText({
 }: {
   value: string;
   onCommit: (next: string) => void | Promise<void>;
-  /** 值为空时显示的文字(如类型默认名),也作为输入框 placeholder。 */
+  /** Fallback text shown when empty (e.g. default type name), also used as input placeholder. */
   placeholder?: string;
   ariaLabel: string;
   allowEmpty?: boolean;
-  /** 文字的字号/字重(详情标题 text-base font-semibold,行内值 text-sm)。 */
+  /** Text size/weight (detail title: text-base font-semibold; inline value: text-sm). */
   className?: string;
-  /** 输入框宽度(默认 w-60)。 */
+  /** Input width (default w-60). */
   inputClassName?: string;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = React.useState(false);
   const [text, setText] = React.useState(value);
-  // Esc 撤销后输入框随即卸载会触发 blur;用 ref 标记让这次 blur 不提交。
+  // Esc unmounts the input immediately, firing blur; use a ref flag to skip committing on that blur.
   const cancelledRef = React.useRef(false);
 
   const start = () => {
@@ -224,7 +228,7 @@ export function InlineEditText({
             event.preventDefault();
             finish();
           } else if (event.key === "Escape") {
-            // 只撤销编辑,不让 Esc 冒泡关掉整个设置模态。
+            // Only cancel editing; do not let Esc bubble up and close the settings modal.
             event.preventDefault();
             event.stopPropagation();
             cancelledRef.current = true;
@@ -263,15 +267,15 @@ export function InlineEditText({
   );
 }
 
-/** 页面内容的纵向骨架:各 SettingsGroup 之间统一节奏。详情页首行是名称/头像的标题行,
- *  分组间距过宽会让正文显得离标题很远(1.5rem:标题行与首个分组也走同一节奏)。 */
+/** Vertical page content skeleton: uniform rhythm between SettingsGroups. Detail pages
+ *  start with a name/avatar header row; 1.5rem keeps header-to-first-group spacing consistent. */
 export function SettingsStack({ children, className }: { children: React.ReactNode; className?: string }) {
   return <div className={cn("space-y-6", className)}>{children}</div>;
 }
 
 /**
- * 空状态:虚线框 + 居中灰字。sm 用于字段内的小列表(预设消息、请求头…),md 用于整栏/整页。
- * 各页不再各写一份 `border-dashed p-?`。
+ * Empty state: dashed border + centered muted text. `sm` for small inline lists (preset
+ * messages, headers, etc.); `md` for full panes/pages. Replaces ad-hoc `border-dashed p-?`.
  */
 export function SettingsEmpty({
   size = "sm",
@@ -299,8 +303,9 @@ export function SettingsEmpty({
 }
 
 /**
- * 页尾的「高级设置」一节:触发器就是这一节的标题行(常显),内容收起时整段不渲染。
- * open/onOpenChange 由调用方持有——切换列表条目时不收起、离开页面(重挂载)才复位。
+ * Footer Advanced Settings section: the trigger is the always-visible section header row;
+ * body unmounts when collapsed. `open`/`onOpenChange` are owned by the caller so switching
+ * list items keeps it open and leaving the page (remount) resets it.
  */
 export function SettingsAdvancedSection({
   open,
@@ -316,7 +321,7 @@ export function SettingsAdvancedSection({
   children: React.ReactNode;
 }) {
   const id = React.useId();
-  // 页尾独立一节:上方一条细线把它立成段落分界,而不是飘在字段后面的一行小字。
+  // Standalone footer section: top hairline establishes a clear boundary rather than floating text.
   return (
     <section className={cn("border-t border-[var(--ds-divider)] pt-3", className)}>
       <SettingsAdvancedToggle
@@ -341,8 +346,8 @@ export interface SettingsAddMenuItem {
 }
 
 /**
- * 列表/详情页左栏顶部的「新增」:整宽描边按钮。传 items 时点开是一个下拉菜单(选类型或
- * 选来源),不传则直接触发 onClick。各页一律用它,不再各写一遍按钮 + Select。
+ * Full-width outlined Add button at the top of the list/detail left pane. Opens a dropdown
+ * menu when `items` is provided (pick type/source), or invokes `onClick` directly otherwise.
  */
 export function SettingsListAddButton({
   label,
@@ -358,8 +363,8 @@ export function SettingsListAddButton({
   disabled?: boolean;
 }) {
   const leading = icon ?? <Plus className="size-4" />;
-  // 选中某项后焦点归该动作所有(打开对话框、弹文件选择框):菜单关闭动画结束时 Radix 默认把
-  // 焦点还给触发按钮,会把刚打开的对话框里的焦点抢走,故此时不归还。
+  // After selecting an item, focus belongs to the triggered action (dialog, file picker).
+  // Prevent Radix from restoring focus to the trigger button on close and stealing focus.
   const pickedRef = React.useRef(false);
   if (!items) {
     return (
@@ -403,17 +408,18 @@ export function SettingsListAddButton({
   );
 }
 
-/** 键值对的一行。 */
+/** A single key-value row. */
 export interface SettingsKeyValue {
   key: string;
   value: string;
 }
 
 /**
- * 可增删的键值列表(请求头等):一行一条「名称 | 值 | 删除」,标题行右侧「添加」。
- * 只管形状为 {key,value} 的视图数据,持久化形状由调用方在读写边界换算。
- * keySuggestions:可选的常用名建议表(请求头场景)。名称输入框右侧出现下拉箭头,
- * 点开按已输入内容过滤(无匹配展示全部),选中即整体替换——不自动补全拦截键击。
+ * Editable key-value list (headers, etc.): one row per entry (key | value | delete) with an
+ * Add action on the right of the header. Manages `{key, value}` view data only; callers
+ * convert to/from persisted shapes at read/write boundaries.
+ * `keySuggestions`: optional common key suggestions (for HTTP headers) shown via a dropdown
+ * arrow on the key input; filters by current input (falls back to all) and replaces on select.
  */
 const COMMON_HEADER_NAMES = [
   "User-Agent",
@@ -474,7 +480,7 @@ export function SettingsKeyValueList({
   valuePlaceholder: string;
   emptyText: string;
   removeLabel: string;
-  /** true 时名称框带常用请求头建议下拉(对齐 APP PropertyEditor 的 SelectTextField)。 */
+  /** When true, key input includes a common HTTP header suggestions dropdown (matches Android PropertyEditor SelectTextField). */
   keySuggestions?: boolean;
 }) {
   const { t } = useTranslation();
@@ -536,9 +542,9 @@ export function SettingsKeyValueList({
 }
 
 /**
- * 一组设置:小号分组标题(+ 可选说明、右侧动作)+ 内容。取代"一组设置包进一张卡"——
- * 层次靠标题与间距,而非边框。内容是 SettingsRows 时行自带上下留白;是纵向字段时
- * 用 `fields` 让字段之间与标题之下拉开同样的节奏。
+ * Settings group: small section title (+ optional description & trailing action) + content.
+ * Replaces card-wrapped groups with typographic hierarchy and spacing. Use `fields` for
+ * vertical form fields so spacing matches SettingsRows.
  */
 export function SettingsGroup({
   title,
@@ -550,9 +556,9 @@ export function SettingsGroup({
 }: {
   title?: React.ReactNode;
   description?: React.ReactNode;
-  /** 标题行右侧的次要动作(如「全部恢复默认」)。 */
+  /** Secondary action on the right of the header row (e.g. Reset all to defaults). */
   action?: React.ReactNode;
-  /** 内容是 SettingsField 等纵向字段(而非行列表)。 */
+  /** Content consists of vertical fields like SettingsField (rather than SettingsRows). */
   fields?: boolean;
   children: React.ReactNode;
   className?: string;
@@ -578,14 +584,14 @@ export function SettingsGroup({
   );
 }
 
-/** 行列表:相邻行之间一条 --ds-divider 细线(条件渲染为 null 的行不占线)。 */
+/** Row list: --ds-divider hairline between adjacent rows (null-rendered rows add no divider). */
 export function SettingsRows({ children, className }: { children: React.ReactNode; className?: string }) {
   return <div className={cn("divide-y divide-[var(--ds-divider)]", className)}>{children}</div>;
 }
 
 /**
- * 设置行:左标题(+说明)、右控件;children 是挂在行下方的附属内容(如展开的子表单)。
- * 各页一律用它,不再各写一遍 flex justify-between。
+ * Settings row: title (+ description) on the left, control on the right; `children` renders
+ * auxiliary content below the row (e.g. expanded sub-form).
  */
 export function SettingsRow({
   label,
@@ -598,13 +604,13 @@ export function SettingsRow({
   label: React.ReactNode;
   description?: React.ReactNode;
   control?: React.ReactNode;
-  /** 标题点击聚焦/切换的目标控件 id(开关行由 SettingsSwitchRow 自动接好)。 */
+  /** Target control id focused/toggled when clicking the title (wired automatically by SettingsSwitchRow). */
   htmlFor?: string;
   children?: React.ReactNode;
   className?: string;
 }) {
   const Label = htmlFor ? "label" : "div";
-  // flex-wrap:窄屏整页里宽控件(下拉框)放不下时整体折到标题下方,而不是把标题挤成一列字。
+  // flex-wrap: on narrow viewports, wrap wide controls (selects) below the title instead of squishing the title.
   return (
     <div data-settings-item="" className={cn("py-3", className)}>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -627,7 +633,7 @@ export function SettingsRow({
   );
 }
 
-/** 开关行:标题可点击切换(label↔switch 经 useId 绑定)。 */
+/** Switch row: clicking the title toggles the switch (label <-> switch bound via useId). */
 export function SettingsSwitchRow({
   label,
   description,
@@ -657,9 +663,9 @@ export function SettingsSwitchRow({
 }
 
 /**
- * 纵向表单字段:标题在上、控件在下、提示在控件下方。description 是标题下方的说明(先读后填),
- * hint 是控件下方的补充。trailing 挂在标题行右侧(如数值读数、「恢复默认」「添加」)。
- * htmlFor 指向控件 id 时标题可点击聚焦。
+ * Vertical form field: label on top, control below, hint underneath. `description` appears
+ * under the label (read before filling), `hint` appears under the control. `trailing` sits
+ * on the right of the label row (readout, reset, add). Clicking label focuses `htmlFor`.
  */
 export function SettingsField({
   label,
@@ -699,22 +705,17 @@ export function SettingsField({
 }
 
 /**
- * 列表/详情双栏(助手、供应商、搜索、语音、拓展)。断点按**自身宽度**(容器查询)而非视口:
- * 同一页在模态里与整页里可用宽度不同,视口断点会在模态里过早或过晚换栏。
- * 两栏之间是一条竖分隔线,不再是两张并排的卡。
+ * Master-detail two-column layout (assistants, providers, search, speech, extensions).
+ * Uses container queries (`@container`) rather than viewport breakpoints so modal and
+ * full-page shells split cleanly based on available width, separated by a vertical hairline.
  *
- * `scroll`:双栏各自独立滚动——鼠标在哪栏就只滚哪栏(overscroll-contain:栏内滚到头
- * 即止,不带动宿主)。前提:宿主是停靠页容器(settings-registry 的 SETTINGS_DOCKED_PAGES
- * 声明,两套外壳都是「定高 flex 列」,height:100% 才解析得到确定值)。两处类放法有讲究:
- * 根上用**普通** h-full(容器查询变体在 container 元素自己身上是死代码——@container 查询
- * 的是祖先容器,本组件正是断点容器,祖先没有容器则变体永不激活);@2xl: 变体全部下沉到
- * grid 层(grid 不是容器,查询容器=本组件根,断点语义与栏内类一致)。页面把 Split 包进
- * fragment 也无妨(h-full 在每个流内子项上各自解析,Dialog 走 portal 不占位)。Split 外
- * 还有整页级兄弟内容的页面(语音朗读页的「朗读过滤」)别开——兄弟内容与栏内滚动两套滚
- * 轴打架。堆叠形态(@2xl 以下)自动退回宿主整页滚动:窄栏里再塞根栏内滚动条只会裁内容。
- * 栏内滚动条不显示(滚轮仍有效)——双栏各自一根细条与宿主滚动观感重复,而堆叠形态下
- * 滚动权本就归宿主,栏内隐藏类不该在窄屏生效,故挂在无条件类位(无 @2xl: 前缀也无妨,
- * 堆叠时栏内 overflow 类本身不生效,隐藏滚动条无处生效)。
+ * `scroll`: independent scrolling per pane (`overscroll-contain` prevents chaining to host).
+ * Requires a docked-page host (declared in `SETTINGS_DOCKED_PAGES`, fixed-height flex column
+ * so `height: 100%` resolves). Keep plain `h-full` on the root container and push `@2xl:`
+ * variants down to the grid child (container queries match ancestor containers, not self).
+ * Do not enable on pages with page-level sibling content outside the split (e.g. speech
+ * filter section). Below `@2xl`, falls back to host scrolling. Pane scrollbars are hidden
+ * visually while remaining wheel-scrollable.
  */
 export function SettingsSplit({
   list,
@@ -723,7 +724,7 @@ export function SettingsSplit({
 }: {
   list: React.ReactNode;
   children: React.ReactNode;
-  /** 见上方注释:仅当本组件独占页面主区时开启。 */
+  /** See comment above: enable only when this component owns the entire main area. */
   scroll?: boolean;
 }) {
   return (
@@ -758,8 +759,9 @@ export function SettingsSplit({
 }
 
 /**
- * 详情栏收尾行:左侧自动保存状态,右侧收尾动作。不画分隔线——删除已进列表行「⋯」菜单、
- * 自动保存 idle 态不渲染,多数时候这一行是空的,常驻细线会在页尾留下一条孤线。
+ * Detail pane footer row: autosave status on the left, trailing actions on the right.
+ * No top divider — delete lives in the row menu and idle autosave renders nothing, so a
+ * permanent divider would leave an orphan line at the bottom.
  */
 export function SettingsDetailFooter({ status, children }: { status?: React.ReactNode; children?: React.ReactNode }) {
   return (
@@ -771,9 +773,9 @@ export function SettingsDetailFooter({ status, children }: { status?: React.Reac
 }
 
 /**
- * 详情栏的标题行:名称(+说明)+ 右侧动作。替代各详情卡顶部的手写 flex 头。
- * 传 onTitleCommit 则标题就地可改(取代紧跟在下面、把同一个名字再写一遍的「名称」输入框):
- * title 此时是原始名称串,titlePlaceholder 是空名时显示的兜底(类型默认名)。leading 放图标/头像。
+ * Detail pane header row: title (+ description) + trailing actions. Passing `onTitleCommit`
+ * makes the title inline-editable (`title` is the raw string, `titlePlaceholder` is the
+ * empty fallback). `leading` holds an icon or avatar.
  */
 export function SettingsDetailHeader({
   title,
@@ -790,7 +792,7 @@ export function SettingsDetailHeader({
   leading?: React.ReactNode;
   onTitleCommit?: (next: string) => void;
   titlePlaceholder?: string;
-  /** 可编辑标题的无障碍名(「名称」)。 */
+  /** Accessible label for the editable title (e.g. "Name"). */
   titleLabel?: string;
 }) {
   return (
@@ -830,13 +832,13 @@ export interface SettingsRowAction {
   onSelect: () => void | Promise<void>;
 }
 
-/** 菜单项文案是组件态(label 经 i18n 需 hook),工厂只包行为,文案元素在此单源。 */
+/** Menu item labels use i18n hooks, so factories wrap behavior and reference these components. */
 function RowActionLabel({ i18nKey }: { i18nKey: string }) {
   const { t } = useTranslation();
   return <>{t(i18nKey)}</>;
 }
 
-/** 常用菜单项工厂:六页的「复制」「删除」共用同一组 icon/文案,新页零拼装。 */
+/** Common menu item factories: shared Duplicate/Delete icons and labels across settings pages. */
 export function copyRowAction(onCopy: () => void | Promise<void>): SettingsRowAction {
   return {
     key: "copy",
@@ -857,20 +859,19 @@ export function deleteRowAction(onDelete: () => void | Promise<void>): SettingsR
 }
 
 /**
- * 设置列表的一行(可排序 + 选择 + 右键/悬停「⋯」操作菜单)。
+ * Settings list row (sortable + selectable + right-click / hover "..." action menu).
  *
- * 条目操作收口到行上,详情页不再放操作键——对齐主页会话列表的交互心智:
- *   - 右键任意一行 → 打开该行的操作菜单;
- *   - 悬停/聚焦某行 → 行尾浮现「⋯」钮,点开同一个菜单。
- * 两者打开的是**同一个受控 DropdownMenu**,材质沿用 ds-menu。actions 给「复制」「删除」
- * 等(删除项标 destructive 并由各页自带确认);删除排在最后,破坏性操作垫底。
+ * Item actions live on the row rather than the detail pane, matching the conversation list:
+ *   - Right-click any row -> opens the row's action menu;
+ *   - Hover/focus a row -> reveals the trailing "..." button opening the same menu.
+ * Both drive the same controlled DropdownMenu (`ds-menu`). Destructive actions go last.
  *
- * `badge` 是行尾的常驻徽标(如供应商的「订阅」):常态显示徽标,悬停/聚焦/菜单打开时
- * 让位给「⋯」钮——同位互换,不并排抢位。动作按本行 id 触发(而非详情草稿),确认
- * 对话框与防复活时序由调用方的 onSelect 实现;disabled 时整条不弹菜单。
+ * `badge` is a persistent trailing badge (e.g. "Subscription") that swaps in-place with
+ * the "..." button on hover/focus/menu-open. Actions act on the row's own id; confirmation
+ * dialogs and anti-resurrection sequencing are handled by `onSelect`.
  *
- * 排序:拖拽把手(GripVertical)经 startRowDrag(drag-reorder.ts)驱动,移动中兄弟行
- * 平滑挤开(预览重排 + transition),松手才提交 onMove——见该文件的交互说明。
+ * Reordering: GripVertical drag handle driven by `startRowDrag` (drag-reorder.ts), committing
+ * `onMove` on drop.
  */
 export function SettingsListRow({
   id,
@@ -888,9 +889,9 @@ export function SettingsListRow({
   children: React.ReactNode;
   onSelect?: () => void;
   onMove?: (from: number, to: number) => void;
-  /** 菜单项列表;空/缺省则整行无菜单(无「⋯」钮、右键不弹)。 */
+  /** Menu actions; if empty/omitted, the row has no "..." button or context menu. */
   actions?: readonly SettingsRowAction[];
-  /** 行尾常驻徽标(与「⋯」同位互换);不供操作菜单时也可单独用作纯展示徽标。 */
+  /** Persistent trailing badge (swaps with "..."); can also be used standalone without a menu. */
   badge?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -900,21 +901,20 @@ export function SettingsListRow({
   const menuItems = actions?.filter((action) => action != null) ?? [];
   const showTrigger = menuItems.length > 0;
   const runAction = (action: SettingsRowAction) => {
-    // 菜单先关,动作(可能自带确认对话框)再执行,避免菜单与对话框焦点叠压。
+    // Close menu before running action (which may open a dialog) to avoid focus collisions.
     setMenuOpen(false);
     void action.onSelect();
   };
 
-  // 徽标↔「⋯」互换的显隐:菜单打开态靠行根的 data-menu 标志兜底——徽标与「⋯」各自包了
-  // span、不是兄弟,跨元素 peer 够不着;状态挂在共同祖先上,菜单开着时「⋯」不缩回、徽标让位。
+  // Badge <-> "..." visibility swap: menu-open state is tracked via `data-menu` on the row
+  // root because the badge and "..." are wrapped in separate spans (not siblings for `peer`).
   return (
     <DropdownMenu
       open={menuOpen}
       onOpenChange={(open) => {
         setMenuOpen(open);
-        // 菜单关闭时 Radix 把焦点还给「⋯」触发钮:若该焦点是鼠标点按留下的(:focus 而非
-        // :focus-visible),行根的 :focus-visible-within 命中会让「⋯」在菜单已关后仍滞留常显。
-        // 主动 blur 收回焦点——键盘用户(:focus-visible)不受影响,仍保有焦点可见性。
+        // When the menu closes, Radix restores focus to the "..." trigger. Blur mouse-originated
+        // focus so the button does not stay stuck visible; keyboard `:focus-visible` is unaffected.
         if (!open && triggerRef.current?.matches(":focus")) {
           triggerRef.current.blur();
         }
@@ -926,9 +926,8 @@ export function SettingsListRow({
           event.preventDefault();
           setMenuOpen(true);
         }}
-        // group/settings-row:行尾的徽标↔「⋯」互换、悬停显隐都以它为作用域。
-        // data-menu:菜单打开态挂在这个共同祖先上,徽标与「⋯」都按它显隐——它俩不是兄弟
-        // (各包了 span),跨元素 peer 选择器够不着,菜单开着徽标不会隐、会重叠。
+        // group/settings-row scopes hover/swap visibility; data-menu on this shared ancestor
+        // coordinates badge and "..." visibility while the menu is open.
         data-menu={menuOpen ? "open" : undefined}
         className={[
           "group/settings-row flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm transition",
@@ -937,8 +936,8 @@ export function SettingsListRow({
         data-sort-id={id}
       >
         {canMove ? (
-          // 拖拽把手:起拖判定/挤动动画全在 drag-reorder.ts;touch-action 关掉默认手势,
-          // 触屏也能拖。把手自身不触发行选中(点一下只是点了一下)。
+          // Drag handle: threshold/shift animation lives in drag-reorder.ts; touch-action disables
+          // default gestures for touch dragging. Clicking the handle does not select the row.
           <span
             data-drag-handle=""
             onPointerDown={(event) => startRowDrag(event, (from, to) => onMove?.(from, to))}
@@ -952,18 +951,17 @@ export function SettingsListRow({
           {children}
         </button>
 
-        {/* 行尾槽:常驻徽标与「⋯」触发钮同位(grid 叠放),悬停/聚焦/菜单打开时互换。
-            「⋯」后渲染,叠在上层(网格同位后出者压先出者),保证始终可点——不被徽标挡住。 */}
+        {/* Trailing slot: badge and "..." trigger share one grid cell and swap on hover/focus/menu-open.
+            "..." renders second so it sits on top and stays clickable. */}
         {badge != null || showTrigger ? (
           <span className="relative ml-auto grid shrink-0 place-items-center">
             {badge != null ? (
               <span
                 className={cn(
-                  // 徽标纯展示,永不参与命中:opacity<1 自成 stacking context,绘制在普通流之上
-                  // (CSS 绘制顺序),让位中的徽标(视觉已隐)会盖住同格的「⋯」拦截点击——
-                  // 不加 pointer-events-none 时订阅行的「⋯」点不到就是它。
+                  // Badge is purely presentational: opacity < 1 creates a stacking context that would
+                  // otherwise intercept clicks meant for the "..." button underneath.
                   "col-start-1 row-start-1 inline-flex items-center transition-opacity pointer-events-none",
-                  // 有删除钮时:常态让位给「⋯」(悬停/键盘聚焦),打开态靠行根的数据标志(见下)。
+                  // When menu actions exist, yield to "..." on hover/keyboard-focus or when data-menu is set.
                   showTrigger && "group-focus-visible-within/settings-row:opacity-0 group-hover/settings-row:opacity-0 group-data-[menu=open]/settings-row:opacity-0",
                 )}
               >
@@ -980,10 +978,8 @@ export function SettingsListRow({
                   onClick={(event) => event.stopPropagation()}
                   className={cn(
                     "col-start-1 row-start-1 inline-flex size-6 items-center justify-center rounded-[var(--ds-radius-sm)] text-[var(--ds-text-secondary)] outline-none transition-opacity hover:bg-[var(--ds-on-surface)] hover:text-[var(--ds-text-primary)] focus-visible:ring-2 focus-visible:ring-ring/50",
-                    // 悬停/键盘聚焦/菜单打开时浮现。用 focus-visible-within(非 focus-within):只认键盘
-                    // 焦点——鼠标点按「⋯」留下的 :focus 不该让「⋯」常显,否则菜单关闭焦点还原后滞留。
-                    // 菜单打开走行根的 data-menu(标志在共同祖先上,不依赖跨元素 peer——徽标与「⋯」
-                    // 各自包了 span、非兄弟,peer 够不着)。
+                    // Show on hover, keyboard focus (`focus-visible-within`, not `focus-within`, so mouse
+                    // clicks do not pin it open after menu close), or while `data-menu` is active.
                     "opacity-0 group-focus-visible-within/settings-row:opacity-100 group-hover/settings-row:opacity-100 group-data-[menu=open]/settings-row:opacity-100",
                   )}
                 >

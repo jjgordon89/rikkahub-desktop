@@ -3,17 +3,15 @@ import { useTranslation } from "react-i18next";
 
 import { cn } from "~/lib/utils";
 
-// Diff 视图(工作区 M2-3,方案 §4.3):渲染 edit 工具 details.diff 的展示型 diff。
-// 该 diff 由服务端执行时算好(pi generateDiffString 格式:`+12 行内容`/`-12 行内容`/
-// ` 12 上下文`/`    ...` 跳行标记),前端纯展示零计算(§4.5 有界渲染纪律)。
-// 增/删行用极低饱和的绿/红底色(oklch 低 chroma,亮暗主题下都不刺眼),行号沟槽,
-// 超过 collapseThreshold 行折叠中间(展开也只是显示预算好的行,无新计算)。
+// Diff view (Workspace M2-3): renders precomputed details.diff from the edit tool
+// (pi generateDiffString format: `+12 added` / `-12 removed` / ` 12 context` / `    ...` skip marker).
+// Pure display with low-chroma green/red backgrounds, line-number gutter, and middle collapse above threshold.
 
 export interface DiffLine {
   sign: "+" | "-" | " ";
   lineNo: string;
   text: string;
-  /** 跳行标记(` ... `),渲染为省略行。 */
+  /** Skip marker (` ... `), rendered as an ellipsis row. */
   ellipsis?: boolean;
 }
 
@@ -22,7 +20,7 @@ export interface DiffStats {
   removed: number;
 }
 
-/** 解析展示型 diff(格式见文件头注释)。逐行独立解析,不合格的行按上下文兜底,永不抛错。 */
+/** Parse display diff line-by-line; malformed lines fall back to context, never throws. */
 export function parseDiffLines(diff: string): DiffLine[] {
   if (!diff) return [];
   return diff.split("\n").map((line) => {
@@ -35,7 +33,7 @@ export function parseDiffLines(diff: string): DiffLine[] {
   });
 }
 
-/** +N/-M 统计(与安卓 parseDiffStats 同语义,驱动卡片头徽标)。 */
+/** +N/-M line stats for the card header badge. */
 export function parseDiffStats(diff: string): DiffStats {
   let added = 0;
   let removed = 0;
@@ -47,7 +45,7 @@ export function parseDiffStats(diff: string): DiffStats {
 }
 
 const COLLAPSE_THRESHOLD = 20;
-/** 折叠态首尾各保留的行数。 */
+/** Number of head/tail lines kept visible when collapsed. */
 const COLLAPSE_EDGE = 8;
 
 export function DiffView({ diff, className }: { diff: string; className?: string }) {

@@ -1,4 +1,4 @@
-// components/settings/data/s3.tsx — 备份与恢复 › S3:连接配置(防抖自动保存)+ 远端备份操作。
+// components/settings/data/s3.tsx — Backup & Restore > S3: connection config (debounced autosave) + remote backup actions.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -26,7 +26,7 @@ export function S3BackupCard({ config, chatUnsyncable }: { config: S3Config; cha
   );
 
   React.useEffect(() => {
-    // 同 WebDAV:编辑中不让 settings 回环覆盖草稿。
+    // Same as WebDAV: do not let settings round-trips overwrite draft while editing.
     if (s3Autosave.isDirty()) return;
     setS3Draft(config);
   }, [
@@ -96,7 +96,7 @@ export function S3BackupCard({ config, chatUnsyncable }: { config: S3Config; cha
         />
       </SettingsField>
     </div>
-    {/* 配置项放正文:标题行 action 槽只留状态,开关挤在那里难发现。 */}
+    {/* Place config controls in body; keep header action slot for status only. */}
     <SettingsRows className="mt-2">
       <SettingsSwitchRow
         label={t("settings:data.s3.path_style")}

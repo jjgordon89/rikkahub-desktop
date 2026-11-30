@@ -1,22 +1,17 @@
-// lib/workspace-tool-model.ts — 工作区工具 part 的纯数据模型(无 React/无 UI 依赖)。
-//
-// 从 workspace-tool-part.tsx 抽出:消息分组(lib/message-grouping.ts)需要在渲染前
-// 判定"动作是否失败",不能反向依赖组件模块;纯函数落此也让 bun test 可直测。
-// 渲染 100% 由 part 数据驱动(input/output/metadata.workspace),无前端私有状态——
-// 备份互通的两个方向都不降级:PC 存 pi 原样;安卓导入的 workspace_* 四个别名
-// toolName 在此注册,同样原生渲染。
+// lib/workspace-tool-model.ts — Pure data model for workspace tool parts (no React/UI dependencies).
+// Shared by message-grouping.ts and workspace-tool-part.tsx; supports both native pi names and Android workspace_* aliases.
 
 import type { ToolPart } from "~/types";
 
 export type WorkspaceToolKind = "read" | "write" | "edit" | "bash";
 
 const KIND_BY_TOOL_NAME: Record<string, WorkspaceToolKind> = {
-  // pi 原名(PC 原生)
+  // native pi names (PC)
   read: "read",
   write: "write",
   edit: "edit",
   bash: "bash",
-  // 安卓别名(备份导入,§9.1B)
+  // Android aliases (from backup import)
   workspace_read_file: "read",
   workspace_write_file: "write",
   workspace_edit_file: "edit",
@@ -27,13 +22,13 @@ export function workspaceToolKind(toolName: string): WorkspaceToolKind | null {
   return KIND_BY_TOOL_NAME[toolName] ?? null;
 }
 
-/** write/edit/bash 是"改变世界"的动作;read 是只读侦察,恒留思维链折叠组。 */
+/** write/edit/bash mutate state; read is read-only reconnaissance and stays in ChainOfThought. */
 export function isWorkspaceActionTool(toolName: string): boolean {
   const kind = workspaceToolKind(toolName);
   return kind !== null && kind !== "read";
 }
 
-// ===== part 数据抽取(全部防御式:安卓导入的 args 键名可能有别) =====
+// ===== Part data extraction (defensive for Android-imported arg keys) =====
 
 export function parseArgs(input: string): Record<string, unknown> {
   try {
@@ -54,7 +49,7 @@ export function numField(args: Record<string, unknown>, key: string): number | u
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-/** M1 契约:结构化 details 挂首个 text 输出条目的 metadata.workspace.details。 */
+/** Structured details live on the first text output item's metadata.workspace.details. */
 export function workspaceDetails(tool: ToolPart): Record<string, unknown> | null {
   for (const entry of tool.output) {
     if (!entry || typeof entry !== "object") continue;
@@ -86,16 +81,15 @@ export function outputError(tool: ToolPart): string | null {
   return null;
 }
 
-/** bash 结构化退出码(details.exitCode);未终局或非 bash 输出为 null。 */
+/** Structured bash exit code (details.exitCode); null if pending or non-bash. */
 export function workspaceExitCode(tool: ToolPart): number | null {
   const details = workspaceDetails(tool);
   const value = details?.exitCode;
   return typeof value === "number" ? value : null;
 }
 
-/** 动作终局失败判定的唯一真源:被拒/错误载荷/bash 非零退出。
- *  刻意不碰 outputText(可能是数百 KB 终端输出)——分组层每个流式 delta 都要
- *  对全部 part 重算,本函数必须保持 O(output条数) 的字段访问,零解析零拼接。 */
+/** Single source of truth for terminal action failure: rejected, error payload, or non-zero bash exit.
+ *  Avoids touching outputText so per-delta grouping stays O(output items) with zero parsing. */
 function terminalFailure(tool: ToolPart, kind: WorkspaceToolKind): boolean {
   if (tool.approvalState.type === "denied") return true;
   if (tool.output.length === 0) return false;
@@ -107,16 +101,15 @@ function terminalFailure(tool: ToolPart, kind: WorkspaceToolKind): boolean {
   return false;
 }
 
-/** 消息分组用:失败的工作区动作(write/edit/bash)抽出思维链成独立卡。
- *  语义(抽屉合并方案,用户 2026-09-05 拍板):抽出=需要用户注意(待审批/失败),
- *  例行成功的动作与思维链同折叠;read 恒不抽出。 */
+/** Extract failed workspace actions (write/edit/bash) out of ChainOfThought into standalone cards;
+ *  routine successes stay collapsed, and read is never extracted. */
 export function isFailedWorkspaceAction(tool: ToolPart): boolean {
   const kind = workspaceToolKind(tool.toolName);
   if (kind === null || kind === "read") return false;
   return terminalFailure(tool, kind);
 }
 
-// ===== 动作卡/动作步骤共用的视图模型 =====
+// ===== Shared view model for action cards and steps =====
 
 export interface WorkspaceActionModel {
   kind: WorkspaceToolKind;
@@ -126,10 +119,10 @@ export interface WorkspaceActionModel {
   error: string | null;
   denied: boolean;
   deniedReason: string;
-  /** 是否已有终局结果(bash 以结构化 exitCode 到位为准,其余以任何输出到位为准)。 */
+  /** Whether a terminal result has arrived (exitCode for bash; any output otherwise). */
   finished: boolean;
   exitCode: number | null;
-  /** 终局失败(被拒/错误/非零退出);与 isFailedWorkspaceAction 同源。 */
+  /** Terminal failure (rejected/error/non-zero exit); matches isFailedWorkspaceAction. */
   failed: boolean;
 }
 

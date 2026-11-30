@@ -1,6 +1,5 @@
-// 拓展三页(技能 / 提示词注入 / 快捷消息模板)共用的「作用于助手」选择。只在内存。
-// null = 跟随当前对话助手(settings.assistantId);只有用户在下拉里手动选了才写入。每次打开设置
-// 都复位为 null:用户从输入框的拓展选择器点「管理」进来时,要管理的正是当前助手。
+// Shared in-memory target-assistant selection for Extensions pages (Skills / Prompt Injection / Quick Phrases).
+// null = follow active conversation assistant (settings.assistantId); resets to null whenever settings opens.
 import { create } from "zustand";
 
 interface ExtensionBindingState {

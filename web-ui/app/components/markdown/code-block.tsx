@@ -25,9 +25,9 @@ import { isDesktopShell } from "~/lib/external-link";
 import { openCodePreviewFile } from "~/services/api";
 import { cn } from "~/lib/utils";
 
-// 高亮的绝对上限只作为病态输入的保险丝。常规长代码不再"一刀切放弃高亮":静态块走
-// 空闲分片渐进高亮(每片 ~8KB,主线程无长任务),流式块走行级增量分词(每帧只重算
-// 尾行)——两条路径成本都与总长解耦,任意正常长度都能最终全彩。
+// Hard highlight ceiling is only a fuse for pathological input. Normal long code uses idle chunked
+// progressive highlighting (~8KB/chunk) for static blocks and line-level incremental tokenization
+// for streaming blocks, decoupling per-frame cost from total length.
 const MAX_SHIKI_CODE_LENGTH = 200_000;
 const HIGHLIGHT_CHUNK_CHARS = 8_000;
 const SHIKI_CACHE_LIMIT = 200;
@@ -122,8 +122,8 @@ function resolveShikiLanguage(language: string): BundledLanguage | null {
   return normalized as BundledLanguage;
 }
 
-// NUL 分隔符(语言名/代码文本中都不可能出现)。用 fromCharCode 构造而非 U+0000
-// 字面量:后者在部分编辑工具链下会被还原成真实 NUL 字节,把本源文件变成二进制。
+// NUL separator (cannot appear in lang/code). Built with fromCharCode instead of a literal U+0000
+// to prevent editors from turning this source file into binary.
 const TOKENS_CACHE_KEY_SEPARATOR = String.fromCharCode(0);
 
 function getTokensCacheKey(code: string, language: BundledLanguage): string {
@@ -152,17 +152,17 @@ function writeTokensToCache(cacheKey: string, tokenized: TokenizedCode): void {
   tokensCache.set(cacheKey, tokenized);
 }
 
-// 空闲期高亮调度:打开会话时若干代码块同帧挂载,同步全量分词会把 ~15-40ms/块的
-// Shiki(oniguruma wasm)串成一个数百毫秒的主线程长任务,压在首开关键路径上
-// (性能探针实测 ~180-230ms)。改为空闲期逐块执行:一个空闲片只处理一个代码块,
-// 高亮完成前按原文渲染(行数/等宽字体不变 → 高度不变,无布局跳动)。
+// Idle highlight scheduler: defer synchronous Shiki tokenization when many code blocks mount at once
+// to avoid blocking the main thread on conversation open. Each idle slice processes one block;
+// plain text renders with identical line count/monospace metrics so there is no layout shift.
+
 const pendingHighlightJobs: Array<() => void> = [];
 let highlightDrainScheduled = false;
 
 function drainOneHighlightJob(): void {
   const job = pendingHighlightJobs.shift();
-  // B1(专题1/2复查):job 抛错也必须重调度/复位,否则 highlightDrainScheduled 永久卡 true,
-  // 后续所有代码块只入队不消费,全局高亮静默失效。单个坏任务不得拖垮队列。
+  // B1: always reschedule/reset even if a job throws, so highlightDrainScheduled never gets stuck true.
+  
   try {
     job?.();
   } finally {
@@ -278,9 +278,9 @@ function highlightCode(
     .then((highlighter) => {
       resolvedHighlighters.set(language, highlighter);
 
-      // 装载完成后的分词同样进空闲队列:多个代码块等同一高亮器时,promise 回调
-      // 会在同一次微任务清空里连续执行,等于把 N 次分词又串成一个长任务。
-      // 空闲片内先查缓存(同内容多次订阅只分词一次)。
+      // Queue post-load tokenization on the idle scheduler too so multiple waiting blocks don't bunch up
+      // in one microtask flush. Check cache first inside the idle slice.
+      
       scheduleIdleHighlight(() => {
         const tokenized =
           readTokensFromCache(tokensCacheKey) ??
@@ -357,13 +357,13 @@ function TokenSpan({ token }: { token: ThemedToken }) {
   );
 }
 
-// 1.5.0 内测 bug3(思维链含代码块时流式极卡)根修之一:行级 memo。
-// H-a 的增量分词器已让"分词"成本与代码总长解耦(已完成行的 token 数组引用稳定,
-// 每帧只新建尾行),但旧渲染层 addKeysToTokens 每帧把所有行/token 重新包装成新对象,
-// React 仍要逐帧协调整个代码块的全部 span(几百行 × 每行若干 token)——代码越长
-// 每帧越贵,吃掉了增量分词攒下的全部预算。改为直接以行 token 数组为 prop 的 memo
-// 组件:引用相等即跳过,每帧真正协调的只有正在生长的尾行。行号用索引作 key 与
-// 语义一致(增量路径行只追加;全量重分词时引用全变,自然整体重画)。
+// Fix 1 for 1.5.0 bug3 (streaming lag with code blocks in reasoning): line-level memo.
+// Incremental tokenization stabilizes completed line token arrays, so memoizing per-line by
+// reference ensures React only reconciles the growing tail line each frame.
+
+
+
+
 const CodeLine = React.memo(function CodeLine({
   line,
   showLineNumbers,
@@ -447,11 +447,11 @@ function CodeBlockContainer({
   );
 }
 
-// 无外壳高亮代码体:只渲染 shiki 高亮(字体/配色与正文代码块同源),不带头部
-// 语言条/动作钮/卡片外观——整卡 CodeBlock 是正文组件,工具卡/抽屉等紧凑场景
-// 复用此体。布局契约双轨:className 给包裹容器(限高/滚动/外距),preClassName
-// 给 <pre> 本体(字号/内边距)——markdown.css 的 .code-block-content pre 是
-// 非分层 CSS,preClassName 覆盖字号/内边距必须带 ! 前缀才压得过。
+// Chromeless highlighted code body (shared by compact tool cards/drawers): Shiki highlight only.
+// className styles the wrapper (max-height/scroll/margin); preClassName styles <pre> (font-size/padding;
+// needs ! prefix to override unlayered .code-block-content pre in markdown.css).
+
+
 function CodeBlockContent({
   code,
   language,
@@ -467,10 +467,10 @@ function CodeBlockContent({
   className?: string;
   preClassName?: string;
 }) {
-  // bug3 根修之二:原文渲染路径(超长代码保险丝、高亮器装载期、渐进高亮的未上色尾部)
-  // 的行数组按内容复用上一帧引用。旧实现每帧对全文重建所有行 → CodeLine 的引用 memo
-  // 全部失效,超长代码块流式时仍是逐帧全量协调。复用后未变化的行引用稳定,与高亮
-  // 路径享受同一条"每帧只协调尾行"的通道。(ref 在 useMemo 内更新:幂等,双调无害。)
+  // Fix 2 for bug3: reuse previous frame's line array references on the plain-text fallback path
+  // so CodeLine memo stays effective during streaming before highlighting finishes.
+  
+  
   const rawLinesRef = React.useRef<{ source: string[]; lines: ThemedToken[][] }>({
     source: [],
     lines: [],
@@ -490,22 +490,22 @@ function CodeBlockContent({
   }, [code]);
   const shouldHighlight = Boolean(language) && code.length <= MAX_SHIKI_CODE_LENGTH;
 
-  // H-a(专题2):行级增量分词器,组件实例级。流式中的代码块每帧增长,全文缓存键
-  // (lang+全文)永不命中,旧路径等于每帧全量重分词(12KB tsx 实测 ~40ms,单高亮一项
-  // 超掉 33ms 帧预算)。增量器只重算未完成的尾行(实测 ~0.02ms),已完成行只分词一次。
+  // H-a (Topic 2): per-instance line-level incremental tokenizer; only re-tokenizes the unfinished
+  // tail line during streaming (~0.02ms vs ~40ms full re-tokenize).
+  
   const tokenizerRef = React.useRef<{
     language: BundledLanguage;
     tokenizer: StreamingTokenizer;
   } | null>(null);
   const lastResultRef = React.useRef<{ cacheKey: string; result: TokenizedCode } | null>(null);
 
-  // 同步高亮入口:全文缓存 → 增量分词器 → null(该语言高亮器尚未装载,走异步订阅)。
+  // Sync highlight entry: full-text cache -> incremental tokenizer -> null (highlighter not loaded yet).
   const highlightSync = React.useCallback(
     (codeText: string, lang: BundledLanguage): TokenizedCode | null => {
       const cacheKey = getTokensCacheKey(codeText, lang);
       const cached = readTokensFromCache(cacheKey);
       if (cached) {
-        // 命中全文缓存(静态块/Virtuoso 重挂载):无需增量器,也无需卸载时回写。
+        // Full-text cache hit (static block / Virtuoso remount): skip incremental tokenizer and unmount writeback.
         tokenizerRef.current = null;
         lastResultRef.current = null;
         return cached;
@@ -524,8 +524,8 @@ function CodeBlockContent({
         tokenizerRef.current = entry;
       }
       const { result, wasFullTokenize } = entry.tokenizer.tokenize(codeText);
-      // 只在"从零全量"时写全文缓存(静态块行为与旧实现一致)。增量帧不写——旧实现
-      // 每帧写一条中间态条目,一次流式就把 200 条缓存全部挤掉(缓存污染)。
+      // Only write full-text cache on full from-scratch tokenization; skip intermediate streaming frames to avoid cache pollution.
+      
       if (wasFullTokenize) writeTokensToCache(cacheKey, result);
       lastResultRef.current = { cacheKey, result };
       return result;
@@ -538,8 +538,8 @@ function CodeBlockContent({
       return rawTokens;
     }
 
-    // 挂载首帧只读全文缓存(切回会话零闪烁);cache miss 不同步分词——由下方
-    // effect 的空闲期调度完成,避免打开会话时多个代码块同帧串成长任务。
+    // First mount frame only reads full-text cache (zero flicker on switch); cache misses are deferred
+    // to the idle scheduler in the effect below.
     return readTokensFromCache(getTokensCacheKey(code, language)) ?? rawTokens;
   });
 
@@ -549,8 +549,8 @@ function CodeBlockContent({
       return;
     }
 
-    // 流式增量路径:实例级分词器已存在(该块正在逐帧增长),同步只重算尾行,
-    // 逐帧高亮语义不变。
+    // Streaming incremental path: instance tokenizer already exists, synchronously re-tokenize tail line only.
+    
     if (tokenizerRef.current?.language === language) {
       const sync = highlightSync(code, language);
       if (sync) {
@@ -567,10 +567,10 @@ function CodeBlockContent({
       }
     }
 
-    // cache miss:分词推迟到空闲期,且大代码分片渐进——每个空闲片只喂一段前缀
-    // (行边界对齐,~8KB)给增量分词器,已上色行立即可见、未处理尾部保持原文行。
-    // 主线程不再出现整块分词长任务,任意长度代码都能最终全彩(取代旧的 12K 一刀
-    // 切放弃高亮,也消灭了流式中途"彩色突然消失"的降级闪烁)。
+    // Cache miss: defer tokenization to idle slices, feeding ~8KB line-aligned chunks progressively
+    // so colored lines appear immediately while the remaining tail stays plain text.
+    
+    
     let cancelled = false;
     const tokensCacheKey = getTokensCacheKey(code, language);
     const onHighlighted = (result: TokenizedCode) => {
@@ -583,7 +583,7 @@ function CodeBlockContent({
       scheduleIdleHighlight(() => {
         if (cancelled) return;
         if (!resolvedHighlighters.get(language)) {
-          // 高亮器未装载:走装载+订阅路径(装载完成后的分词依旧在空闲片里执行)。
+          // Highlighter not loaded: load & subscribe (post-load tokenization still runs in idle slice).
           const nextTokenized = highlightCode(code, language, onHighlighted);
           if (nextTokenized) {
             setTokenized(nextTokenized);
@@ -601,8 +601,8 @@ function CodeBlockContent({
           setTokenized(sync);
           return;
         }
-        // 前缀以 \n 结尾:sync.tokens 的最后一项是空的"未完成行",丢弃它,
-        // 用原文行补齐尾部,得到"上半彩色、下半原文"的渐进帧。
+        // Prefix ends with \n: drop the trailing empty unfinished line from sync.tokens and pad with plain tail lines.
+        
         const doneLines = sync.tokens.length - 1;
         setTokenized({
           bg: sync.bg,
@@ -624,7 +624,7 @@ function CodeBlockContent({
     };
   }, [code, language, rawTokens, shouldHighlight, highlightSync]);
 
-  // 卸载时把最终 token 写回全文缓存:Virtuoso 滚动导致的卸载/重挂载零成本恢复高亮。
+  // Write final tokens to full-text cache on unmount for zero-cost restore after Virtuoso remount.
   React.useEffect(
     () => () => {
       const last = lastResultRef.current;
@@ -653,7 +653,7 @@ function CodeBlockContent({
   );
 }
 
-// —— 头部动作按钮:纯图标、无文字(产品稿),悬停出 tooltip(title),操作成功短暂变对勾。——
+// -- Header action buttons: icon-only with tooltip, brief checkmark on success --
 
 type CodeBlockActionButtonProps = ComponentProps<typeof Button>;
 
@@ -713,8 +713,8 @@ function CodeBlockOpenButton({ className, ...props }: CodeBlockActionButtonProps
 
     try {
       if (isDesktopShell()) {
-        // 桌面壳:WebView2 吞掉 window.open(blob:),blob URL 也只在页面内有效。
-        // 由后端把代码落盘为临时文件并用系统默认程序打开(.html → 默认浏览器)。
+        // Desktop shell: WebView2 blocks window.open(blob:); backend writes a temp file and opens it with OS default app.
+        
         await openCodePreviewFile(code, language);
       } else {
         const normalized = language.trim().toLowerCase();
@@ -820,8 +820,8 @@ function CodeBlockDownloadButton({ className, ...props }: CodeBlockActionButtonP
   );
 }
 
-// 预览/源码分段开关(产品稿右上角的胶囊切换)。生成中禁用:流式内容逐字增长,
-// iframe 预览会疯狂重载。
+// Preview/Source segmented toggle. Disabled while streaming to avoid constant iframe reloads.
+
 function CodeBlockModeSwitch({
   mode,
   disabled,
@@ -864,18 +864,18 @@ function CodeBlockModeSwitch({
   );
 }
 
-// Markdown 预览懒加载。必须是模块级单例:若在组件内 React.lazy,每个实例/每次
-// 重挂载都是新的组件类型,Suspense 会重复走 fallback(预览闪加载态)。
+// Lazy-loaded Markdown preview. Must be module-level singleton to avoid Suspense fallback flicker on remount.
+
 const LazyMarkdown = React.lazy(() => import("./markdown"));
 
-// 源码/预览共享同一固定块高(产品稿:无论内容多长,块最多这么大,内部滚动)。
-// 两个字面量必须保持一致:body 是上限,iframe 撑满它。
+// Source and preview share the same max block height (internal scroll). Keep both literals in sync.
+
 const CODE_BLOCK_BODY_MAX_HEIGHT_CLASS = "max-h-[420px]";
 const CODE_BLOCK_PREVIEW_IFRAME_HEIGHT_CLASS = "h-[420px]";
 
-/** 高亮代码体(无头部/按钮/卡片外壳),供正文之外的紧凑场景(工具卡/抽屉)复用:
- *  字体与配色与正文代码块同源。布局双轨:className→包裹容器(限高/滚动),
- *  preClassName→<pre> 本体(字号/内边距,须 ! 前缀,见 CodeBlockContent 注)。 */
+/** Chromeless highlighted code body for compact contexts (tool cards/drawers);
+ *  shares font/theme with CodeBlock. className styles wrapper; preClassName styles <pre> (needs ! prefix). */
+
 export function HighlightedCode({
   code,
   language,
@@ -901,7 +901,7 @@ export function HighlightedCode({
   );
 }
 
-/** 正文代码块:卡片外壳+头部语言条+动作钮+高亮体(产品稿形态),消息正文专用。 */
+/** Message body code block: card shell + language header + action buttons + highlighted body. */
 export function CodeBlock({
   className,
   code,
@@ -921,10 +921,10 @@ export function CodeBlock({
     [code, displayLanguage],
   );
 
-  // 生成中必须看源码(流式输出逐字增长,iframe/Markdown 预览会疯狂抖动/重载);
-  // 可预览的块在非生成态默认直接呈现效果(产品语义:预览是完成态的常态)。初始值
-  // 派生而非仅靠转换监听:citation/annotations 变化会让上游 components 换引用、
-  // 本组件在生成结束瞬间被重挂载,新实例观察不到 isAnimating 的 true→false。
+  // Show source while streaming (avoid iframe/Markdown reload thrash); default to preview when complete.
+  // Derived initially rather than only via transition effect in case remount misses isAnimating true->false.
+  
+  
   const [mode, setMode] = React.useState<"source" | "preview">(() =>
     !isAnimating && canPreview ? "preview" : "source",
   );
@@ -940,9 +940,9 @@ export function CodeBlock({
 
   const [collapsed, setCollapsed] = React.useState(false);
 
-  // 流式贴底:和主对话一样,生成中的代码块内部滚动跟住最新输出。用户向上滚动即
-  // 暂停跟随,滚回底部自动恢复(程序性 setScrollTop 触发的 scroll 事件会把 pinned
-  // 重新算回 true,语义自洽)。
+  // Pin scroll to bottom while streaming; pause if user scrolls up, resume when scrolled back to bottom.
+  
+  
   const bodyRef = React.useRef<HTMLDivElement>(null);
   const pinnedRef = React.useRef(true);
   const handleBodyScroll = React.useCallback(() => {
@@ -959,9 +959,9 @@ export function CodeBlock({
       if (pinnedRef.current) el.scrollTop = el.scrollHeight;
     };
     pin();
-    // 贴底时机必须跟着"内容实际长高"走:token 上色/新行插入发生在子组件自己的
-    // effect 里,晚于本组件对 code 变化的感知一帧。ResizeObserver 在布局完成后
-    // 回调,scrollHeight 已是最终值,不会永远差一截。
+    // Follow actual content growth via ResizeObserver so scrollHeight reflects post-layout height.
+    
+    
     const observer = new ResizeObserver(pin);
     for (const child of el.children) observer.observe(child);
     return () => observer.disconnect();
@@ -1034,7 +1034,7 @@ export function CodeBlock({
             />
             <span className="code-block-language truncate">{displayLanguage}</span>
           </button>
-          {/* code-block-actions:导出截图过滤器(share-export-dialog)按此类名排除交互按钮 */}
+          {/* code-block-actions: excluded by share-export-dialog screenshot filter */}
           <div className="code-block-actions flex shrink-0 items-center gap-0.5">
             <CodeBlockCopyButton />
             <CodeBlockOpenButton />

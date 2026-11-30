@@ -1,40 +1,33 @@
-// hooks/use-autosave-draft.ts — 草稿防抖自动保存的统一实现(R8-2)。
+// hooks/use-autosave-draft.ts — Unified debounced draft autosave implementation (R8-2).
 //
-// 病史:设置各分区(providers/assistants/search/proxy/data/extensions 五编辑器)各自复制
-// 了一份"dirtyRef + 防抖 effect"样板,且保存完成回调无条件 dirtyRef=false——键击若落在
-// "保存发起 → resolve"窗口内,其 dirty 标记被抹掉,下一轮防抖看到 dirty=false 直接跳过:
-// 字符显示在框里、提示"已自动保存",实际永不落盘,切页即丢(本机 RTT 小难复现,Docker/
-// 反代远程部署高频复现)。extensions/mcp.tsx 的 McpServerEditor 曾就地修复过一次(savingRef
-// 三件套),但其余分区未同步。本 hook 把三件套抽成唯一实现,所有分区换装。
+// History: settings sections (providers/assistants/search/proxy/data/extensions) each duplicated
+// a "dirtyRef + debounce effect" boilerplate that unconditionally set dirtyRef=false on resolve —
+// keystrokes landing in the save-start -> resolve window lost their dirty flag and were never persisted
+// (rare locally, frequent over remote/Docker RTT). This hook extracts the savingRef triad as the single implementation.
 //
-// 语义(三件套):
-// - markDirty():每次编辑调用。置脏并(重新)安排防抖保存;若正有保存在飞,同时标记
-//   "窗口内有编辑"。
-// - 保存完成:dirty = 窗口内是否有编辑。有 → 立即补排下一轮防抖(键击不丢);无 → 干净。
-// - 保存失败:保持脏,等下一次编辑触发重试(不自动重排,避免服务端持续失败时风暴)。
-// - reset():切换编辑实体/表单重对齐时调用。若仍有防抖窗口内的脏编辑,先尽力补发一次
-//   (调用约定:reset 与 setDraft(新实体) 同步发生在同一 effect/handler 内,此刻 React 尚未
-//   重渲染,save 闭包看到的仍是旧实体草稿,补发不会串写到新实体),然后清空待保存状态。
-// - saveNow():手动保存/测试连接前的"确保已保存"。与在飞保存串行化,绝不并发双写。
-// - discard():删除当前实体前调用。丢弃待保存状态且绝不补发(补发会把已删实体 POST 回
-//   detail 端点复活),并等待在飞保存收尾——保证随后的 DELETE 不会与迟到的 POST 乱序
-//   (POST 后到同样复活)。与 reset 的区别:reset 面向"切换实体",脏编辑要补发;
-//   discard 面向"实体即将消失",脏编辑必须丢弃。
-// - 卸载:若仍有脏数据,尽力发一次保存(修复原样板"切页即丢"——旧实现卸载时只清定时器)。
+// Semantics:
+// - markDirty(): call on every edit. Marks dirty and (re)schedules debounced save; if a save is in flight,
+//   also flags "editedDuringSave".
+// - On save resolve: dirty = editedDuringSave. If true, immediately schedule another debounce round; else clean.
+// - On save failure: stay dirty and wait for next edit to retry (no auto-reschedule to avoid retry storms).
+// - reset(): call when switching entities / realigning form. Flushes any pending dirty edit within the debounce window
+//   (contract: reset + setDraft(newEntity) happen synchronously before React re-renders, so the save closure still sees
+//   the old draft), then clears pending state.
+// - saveNow(): "ensure saved" before manual save / test connection. Serialized with in-flight saves.
+// - discard(): call before deleting the current entity. Discards pending edits without flushing (flushing would resurrect
+//   the deleted entity via POST) and awaits any in-flight save so DELETE cannot race a late POST.
+// - Teardown: flushes any remaining dirty data on unmount.
 //
-// 域7-1(交互审查 3A)追加——失败必须外显,消灭"缺省即静默":
-// - 状态外显:控制器维护 status 机(idle → pending → saving → saved/failed)并通过
-//   onStatusChange 回调推给 React 层;<AutosaveStatus/> 据此渲染三态行
-//   (保存中/已自动保存/保存失败+点击重试)。失败保持脏,重试=saveNow。
-// - 缺省不再静默:onSaveError 省略时由 useAutosaveDraft 用 i18n 键 toast.error(
-//   settings:common.autosave_failed,可带分区名覆盖);各分区旧的 console.warn 静默档
-//   全部删除,只剩"显式自定义 toast"与"缺省统一 toast"两种形态。
+// Domain 7-1 (UX review 3A) — surface failures instead of failing silently:
+// - Explicit status: controller maintains a status state machine (idle -> pending -> saving -> saved/failed)
+//   pushed via onStatusChange for <AutosaveStatus/> (saving / autosaved / failed + retry via saveNow).
+// - No silent default: when onSaveError is omitted, useAutosaveDraft shows toast.error(settings:common.autosave_failed).
 import * as React from "react";
 import { toast } from "sonner";
 
 import i18n from "~/i18n";
 
-/** 自动保存状态机:idle(未编辑) → pending(已置脏,防抖窗口内) → saving → saved/failed。 */
+/** Autosave state machine: idle (unedited) -> pending (dirty, in debounce window) -> saving -> saved/failed. */
 export type AutosaveStatus = "idle" | "pending" | "saving" | "saved" | "failed";
 
 interface AutosaveScheduler {
@@ -43,32 +36,32 @@ interface AutosaveScheduler {
 }
 
 export interface AutosaveControllerOptions {
-  /** 防抖延迟,默认 700ms。 */
+  /** Debounce delay in ms, default 700ms. */
   delayMs?: number;
-  /** 防抖/卸载路径的保存失败出口(手动 saveNow 的失败直接抛给调用方)。
-   *  域7-1:省略时由 useAutosaveDraft 用统一 i18n 键 toast.error——不再有静默档。 */
+  /** Error handler for debounced/teardown saves (manual saveNow throws directly to caller).
+   *  When omitted, useAutosaveDraft falls back to a unified toast.error. */
   onSaveError?: (error: unknown) => void;
-  /** 状态跳变通知(域7-1 三态状态行的数据源)。 */
+  /** Status transition callback (data source for <AutosaveStatus/>). */
   onStatusChange?: (status: AutosaveStatus) => void;
-  /** 测试注入假定时器。 */
+  /** Fake timer injection for tests. */
   scheduler?: AutosaveScheduler;
 }
 
 export interface AutosaveController {
-  /** 每次编辑调用:置脏 + (重新)安排防抖保存。 */
+  /** Call on every edit: mark dirty and (re)schedule debounced save. */
   markDirty: () => void;
-  /** 切换编辑实体/表单重对齐:先补发仍在防抖窗口内的脏编辑(见文件头调用约定),再清态。 */
+  /** Switch edited entity / realign form: flush any pending debounced dirty edit first (see file header), then reset state. */
   reset: () => void;
-  /** 删除当前实体前调用:丢弃待保存状态(绝不补发),并等待在飞保存收尾(见文件头)。 */
+  /** Call before deleting the current entity: discard pending edits (never flush) and await any in-flight save. */
   discard: () => Promise<void>;
-  /** 当前是否有未保存的编辑(重对齐 effect 用它守卫"外部值回填")。 */
+  /** Whether there are unsaved edits (used by realignment effects to guard external value overwrites). */
   isDirty: () => boolean;
   /**
-   * 立即保存(绕过防抖)。默认仅在脏时保存;force 时无条件保存(测试连接等
-   * "确保服务端拿到当前草稿"的场景)。与在飞保存串行化。失败向调用方抛出。
+   * Save immediately (bypassing debounce). Only saves when dirty by default; force saves unconditionally
+   * (e.g. before testing connection). Serialized with in-flight saves. Throws on failure.
    */
   saveNow: (options?: { force?: boolean }) => Promise<void>;
-  /** 组件卸载:撤销定时器;仍有脏数据则尽力补发一次保存(错误走 onSaveError)。 */
+  /** Unmount: cancel timer; best-effort flush if still dirty (errors go to onSaveError). */
   flushOnTeardown: () => void;
 }
 
@@ -109,12 +102,12 @@ export function createAutosaveController(
     const attempt = (async () => {
       try {
         await save();
-        // 保存窗口内有编辑 → 保持脏并立即补排下一轮(这是三件套修复的核心)。
+        // Edited during save window -> stay dirty and immediately schedule next round.
         dirty = editedDuringSave;
         if (dirty) schedule();
         else setStatus("saved");
       } catch (error) {
-        dirty = true; // 失败保持脏:下一次编辑触发重试
+        dirty = true; // Stay dirty on failure; next edit retries
         setStatus("failed");
         throw error;
       } finally {
@@ -130,7 +123,7 @@ export function createAutosaveController(
     clearTimer();
     timer = scheduler.set(() => {
       timer = null;
-      // 在飞保存尚未结束:跳过——完成回调看到 dirty 会自动补排。
+      // In-flight save still running: skip — its completion handler will reschedule if dirty.
       if (!dirty || saving) return;
       void runSave().catch((error) => options.onSaveError?.(error));
     }, delayMs);
@@ -145,34 +138,32 @@ export function createAutosaveController(
     },
     reset() {
       clearTimer();
-      // 切换实体丢弃待保存状态前,防抖窗口内(≤delayMs)的脏编辑先尽力补发——否则
-      // "输入后 700ms 内点了另一个条目"会静默丢字。此刻 save 闭包仍指旧实体(见文件头
-      // 调用约定)。已在飞的保存不重复发起:其完成回调会按 editedDuringSave 自行补排,
-      // 但那时草稿已换新实体,属"编辑+切换同落在一个保存 RTT 内"的极端窗口,不在此兜。
+      // Before resetting for an entity switch, best-effort flush any dirty edit still in the debounce window
+      // so clicking another item within 700ms doesn't silently drop keystrokes. The save closure still references
+      // the old entity (see file header). Do not duplicate an already in-flight save.
       if (dirty && !saving) {
         void runSave().catch((error) => {
           options.onSaveError?.(error);
-          // 补发失败是旧实体的遗憾,不能把脏标记留给新实体——否则调用方 isDirty 守卫
-          // 会一直挡掉外部值回填。失败窗口内若新实体已有编辑(markDirty 已置
-          // editedDuringSave 并排好定时器),则保持脏由其自行重试。
+          // A flush failure belongs to the old entity; don't leave dirty=true for the new entity unless
+          // the new entity was already edited during the failure window.
           dirty = editedDuringSave;
         });
       }
       dirty = false;
       editedDuringSave = false;
-      // 切换实体后新表单尚未被编辑:状态归零,避免旧实体的 failed/saved 残影跟到新实体。
+      // Reset status for the newly selected entity so old failed/saved state doesn't carry over.
       if (!saving) setStatus("idle");
     },
     async discard() {
       clearTimer();
       dirty = false;
       editedDuringSave = false;
-      // 等在飞保存收尾:调用方随后发 DELETE,若不等,这笔 POST 可能后到服务端复活实体。
+      // Await in-flight save so a subsequent DELETE cannot race a late POST and resurrect the entity.
       while (inFlight) {
         try {
           await inFlight;
         } catch {
-          // 在飞那笔的错误已由其发起路径处理
+          // Errors from the in-flight save are already handled by its caller
         }
       }
       setStatus("idle");
@@ -180,12 +171,12 @@ export function createAutosaveController(
     isDirty: () => dirty,
     async saveNow({ force = false }: { force?: boolean } = {}) {
       clearTimer();
-      // 串行化:等在飞保存收尾再决定是否补发,避免并发双写乱序。
+      // Serialize: wait for any in-flight save before deciding whether to save again.
       while (inFlight) {
         try {
           await inFlight;
         } catch {
-          // 在飞那笔的错误已由其发起路径(防抖 onSaveError / 上一个 saveNow)处理
+          // Errors from the in-flight save are already handled by its initiator
         }
       }
       if (!force && !dirty) return;
@@ -201,13 +192,12 @@ export function createAutosaveController(
 }
 
 /**
- * React 包装:save/onSaveError 每次渲染取最新闭包(草稿状态不需要额外 ref),
- * 卸载时自动 flushOnTeardown。
+ * React wrapper: reads latest save/onSaveError closures on each render (no extra ref needed)
+ * and automatically calls flushOnTeardown on unmount.
  *
- * 返回值在控制器之上多带一个响应式 `status`(AutosaveStatus),由 onStatusChange
- * 同步进 React state;配 `<AutosaveStatus/>` 渲染三态行(域7-1)。
- * `errorLabel`(分区名,如"MCP"/"世界书")仅用于缺省失败 toast 的文案定位;
- * 调用方传了 onSaveError 则完全接管失败呈现,缺省 toast 不再触发。
+ * Extends the controller with a reactive `status` (AutosaveStatus) for `<AutosaveStatus/>`.
+ * `errorLabel` (section name, e.g. "MCP" / "Lorebook") is used only for the default failure toast;
+ * passing onSaveError takes full control of error presentation.
  */
 export function useAutosaveDraft(
   save: () => Promise<void>,
@@ -226,8 +216,7 @@ export function useAutosaveDraft(
     createAutosaveController(() => saveRef.current(), {
       delayMs: options?.delayMs,
       onSaveError: (error) => {
-        // 域7-1:缺省即外显——调用方未接管失败呈现时,统一 toast(分区名定位)。
-        // 显式 onSaveError 优先(分区要自定义文案/附带动作时)。
+        // Default to surfacing failures via toast when caller doesn't provide onSaveError.
         if (onSaveErrorRef.current) {
           onSaveErrorRef.current(error);
           return;

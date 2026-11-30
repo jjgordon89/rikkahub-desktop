@@ -1,4 +1,4 @@
-// components/settings/logs.tsx — 统计日志 › 日志(请求与应用错误合一的时间线)
+// components/settings/logs.tsx — Stats & Logs > Logs (unified request & app error timeline)
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -16,14 +16,14 @@ import { appErrorText, useAppErrorsStore } from "~/stores";
 import { confirmDialog } from "~/stores/confirm-store";
 import type { AppErrorDto } from "~/types";
 
-// FE-P1-2 收编:线上契约单源在后端 foundation/types(此前本地手抄漏了 providerId)。
+// FE-P1-2: single-source wire contract from server foundation/types.
 export type { RequestLog } from "@server/foundation/types";
 import type { RequestLog } from "@server/foundation/types";
 
 type LogFilter = "all" | "requests" | "errors";
 
-// 2026-07-30 用户拍板:请求日志与应用错误完全并列,合入同一条时间线(按时间倒序),
-// 顶部筛选片 全部/请求/错误 决定纳入哪类,默认全部;清空按钮作用于当前筛选可见的类别。
+// Unified reverse-chronological timeline of request logs and app errors,
+// filtered by All/Requests/Errors; clear button applies to the active filter.
 export function LogsSection({ logs, onClear }: { logs: RequestLog[]; onClear: () => void }) {
   const { t } = useTranslation();
   const [active, setActive] = React.useState<RequestLog | null>(null);
@@ -38,9 +38,9 @@ export function LogsSection({ logs, onClear }: { logs: RequestLog[]; onClear: ()
     items.sort((a, b) => b.at - a.at);
     return items;
   }, [logs, errors, filter]);
-  // 日志问题 3:确认必须先于任何删除。此前请求日志的 confirm 藏在 onClear 内部,而
-  // clearErrors 在弹窗弹出前就已执行——用户点"取消"错误日志也没了,二次确认形同虚设。
-  // 收口:本层统一确认一次,通过后才按当前筛选分发两类清空;onClear 退化为纯删除动作。
+  // Confirm once before deleting anything (previously clearErrors ran before onClear's confirm).
+  // Dispatch clears according to active filter only after confirmation; onClear is now pure delete.
+  
   const clearVisible = React.useCallback(async () => {
     if (!(await confirmDialog({ title: t("settings:logs.clear_confirm"), danger: true }))) return;
     if (filter !== "errors") onClear();
@@ -89,7 +89,7 @@ export function LogsSection({ logs, onClear }: { logs: RequestLog[]; onClear: ()
   );
 }
 
-// 时间线行:分隔线列表 + 悬停晕染(与关于页外链行同一内边距与悬停底)。
+// Timeline row: divided list + hover highlight (matches About page external link rows).
 const FEED_ROW =
   "block w-full rounded-[var(--ds-radius-md)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--ds-on-surface)]";
 
@@ -191,8 +191,8 @@ function LogDetailDialog({ log, onClose }: { log: RequestLog | null; onClose: ()
   const copy = React.useCallback(
     async (text: string) => {
       if (!text) return;
-      // 走共享 helper(非安全上下文自动回退 execCommand);裸 navigator.clipboard.writeText
-      // 在 Docker 裸 IP 部署下是 undefined,会静默失败。
+      // Use shared copy helper (falls back to execCommand on non-secure origins like plain-IP Docker).
+      
       await copyTextToClipboard(text);
       toast.success(t("settings:logs.copied", { title: "" }));
     },
@@ -252,7 +252,7 @@ function DetailField({ label, value, valueClass }: { label: string; value: strin
   );
 }
 
-// 敏感请求头默认打码,避免在日志详情里直接暴露 API Key / Token。
+// Mask sensitive request headers by default to avoid exposing API keys/tokens in log details.
 const SENSITIVE_HEADER_PATTERN = /(authorization|api[-_]?key|secret|token|password|cookie)/i;
 
 function isSensitiveHeader(key: string): boolean {

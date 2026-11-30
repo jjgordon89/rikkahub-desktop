@@ -12,17 +12,14 @@ export interface SettingsSlice {
 
 export interface ChatInputSlice {
   drafts: Record<string, Draft>;
-  // 是否正在上传文件。放在全局 store 而非组件本地,是为了让输入框和全窗口投放区
-  // 共享同一份 busy 状态:任一入口触发上传时,另一处的 UI(转圈、禁用按钮)同步响应,
-  // 并在并发上传时互斥。
+  // Global upload busy flag shared by chat-input and global-drop-zone to coordinate UI and prevent concurrent uploads.
   uploading: boolean;
   setUploading: (uploading: boolean) => void;
-  // 专题4:上传百分比(0-100);null = 不在上传。驱动输入框上传 chip 的确定性进度圆圈。
+  // Upload progress percentage (0-100), or null when idle; drives the upload chip progress ring.
   uploadProgress: number | null;
   setUploadProgress: (progress: number | null) => void;
-  // 域9-1(交互审查 3B):仍处"解析中"的草稿附件 fileId 集合。附件 chip 的 ExtractionBadge
-  // 轮询结果写入这里(单一状态源=chip 同款轮询,门禁不另造轮询);发送门禁据此判
-  // "是否有附件还在解析"→ 发送按钮灰 + 发送键短路。done/failed/empty/none 即移出。
+  // Set of draft attachment fileIds currently being parsed (written by ExtractionBadge polling,
+  // read by the send gate to disable sending until parsing finishes).
   parsingFileIds: number[];
   setPartParsing: (fileId: number, parsing: boolean) => void;
   setText: (conversationId: string, text: string) => void;

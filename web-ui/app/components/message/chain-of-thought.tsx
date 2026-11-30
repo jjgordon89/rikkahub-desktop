@@ -7,8 +7,8 @@ import { cn } from "~/lib/utils";
 interface ChainOfThoughtProps<T> extends React.ComponentProps<typeof Card> {
   steps: T[];
   collapsedVisibleCount?: number;
-  /** 注意:返回的元素必须自带稳定 key(如 toolCallId)——步骤直接按数组渲染,
-   *  不再用窗口内下标包 key,滑动窗口移动时已有步骤实例才能存活(状态不丢)。 */
+  /** Note: returned elements must carry their own stable key (e.g. toolCallId) so existing step
+   *  instances survive sliding-window shifts without losing internal state. */
   renderStep: (
     step: T,
     index: number,
@@ -16,8 +16,7 @@ interface ChainOfThoughtProps<T> extends React.ComponentProps<typeof Card> {
   ) => React.ReactNode;
   collapseLabel?: React.ReactNode;
   showMoreLabel?: (hiddenCount: number) => React.ReactNode;
-  /** 受控展开态(可选):传入后展开状态完全归调用方所有(配合会话级 store 实现
-   *  "用户展开的大卡不被任何系统自动行为重置");不传则退回组件内部 state。 */
+  /** Optional controlled expanded state (paired with session store so user-expanded cards are never reset); falls back to local state. */
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
 }
@@ -96,8 +95,7 @@ function ChainOfThought<T>({
       )}
 
       <div>
-        {/* 不用窗口内下标当 key:renderStep 返回的元素自带稳定 key(toolCallId 等),
-            滑动窗口前移时已有步骤按身份匹配存活,运行中步骤的内部状态不被重建清空。 */}
+        {/* Do not key by window index: renderStep elements provide stable keys (toolCallId) so running steps keep state. */}
         {visibleSteps.map((step, index) =>
           renderStep(step, index, {
             isFirst: index === 0,

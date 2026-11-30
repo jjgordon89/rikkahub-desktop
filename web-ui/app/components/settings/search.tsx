@@ -1,4 +1,4 @@
-// components/settings/search.tsx — 网络 › 搜索引擎(各类搜索服务的配置/测试/排序)
+// components/settings/search.tsx — Network > Search Engines (configure/test/reorder)
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -19,7 +19,7 @@ import { refreshSettingsStore } from "~/lib/settings-sync";
 import api from "~/services/api";
 import { confirmDialog } from "~/stores/confirm-store";
 import type { SearchServiceOption, Settings } from "~/types";
-// 端点注册表(前后端单源):请求地址框的显隐/placeholder/落点字段/解析预览全部来自同一份拓扑。
+// Endpoint registry (shared frontend/backend source): URL field visibility, placeholder, target field, and preview.
 import {
   customUrlFieldOf,
   hasCustomServiceEndpoint,
@@ -68,8 +68,8 @@ const SEARCH_SERVICE_TYPE_LABELS: Record<string, string> = {
   custom_js: "Custom JS",
 };
 
-// 类型下拉的可创建清单(顺序同 SEARCH_SERVICE_TYPE_LABELS / APP TYPES)。
-// 单源供 SelectContent 渲染与 backup 的 android-contract-sync.test.ts 机械化提取共用。
+// Creatable search service types (same order as SEARCH_SERVICE_TYPE_LABELS / Android TYPES).
+// Single source shared by SelectContent and backup's android-contract-sync.test.ts.
 const SEARCH_SERVICE_CREATABLE_TYPES = [
   "bing_local",
   "rikkahub",
@@ -96,12 +96,12 @@ function searchServiceLabelForType(type: string | null | undefined): string {
   return SEARCH_SERVICE_TYPE_LABELS[key] ?? key;
 }
 
-// 分隔符与后端 splitSearchApiKeys / APP KeyRoulette 一字一致(/[\s,]+/)。前端把字符串拆成多框编辑,
-// 写回时再 join 成单字符串——数据结构不变,备份/APP 兼容零感知。
+// Delimiter matches backend splitSearchApiKeys / Android KeyRoulette (/[\s,]+/).
+// Split into multiple inputs for editing and join back on write to preserve schema compatibility.
 const SEARCH_KEY_SPLIT = /[\s,]+/;
 
-/** 与后端 maskSearchKey 一字一致:服务端测试结果里的 key 是脱敏文本,
- *  前端需用同样算法脱敏后才能与本地输入框的原文 key 对上(issue11 修复图标从不匹配)。 */
+/** Matches backend maskSearchKey: server test results return masked keys, so the UI
+ *  masks local input keys with the same algorithm to match per-key status icons. */
 function maskSearchKey(key: string): string {
   const k = key.trim();
   if (k.length === 0) return "";
@@ -110,14 +110,13 @@ function maskSearchKey(key: string): string {
   return `${k.slice(0, 3)}***${k.slice(-3)}`;
 }
 
-/** 搜索服务多 Key 编辑器:每框一个 key,框尾「×」删除,底部「+」追加。
- *  测试结果按 key 精确匹配后内联显示绿勾/红叉(汇总区另有保留)。
+/** Multi-key editor for search services: one key per input, trailing "x" to remove, "+" to append.
+ *  Displays inline pass/fail icons matched by masked key.
  *
- *  数据流:父组件存字符串(后端 splitSearchApiKeys 契约,APP 兼容),但字符串往返
- *  (split/join)无法稳定表示"空框"——filter(Boolean) 会吃掉空串,点「+」追加的空框
- *  在 value 往返后消失(曾导致+号无反应)。故本地用 state 维护框数组,onChange 只回写
- *  非空 key 序列;外部 value 变化(切换服务/父重置)经 useEffect 比对非空序列后才同步,
- *  防覆盖编辑中的空框、也防 commit→onChange→value 往返触发循环。 */
+ *  Data flow: parent stores a single string (matching backend splitSearchApiKeys / Android),
+ *  which cannot represent empty inputs on split/join round-trips. Local state holds the input
+ *  array, `onChange` emits only non-empty keys, and external `value` changes sync only when
+ *  the non-empty sequence differs. */
 function SearchApiKeyList({
   value,
   onChange,
@@ -133,19 +132,18 @@ function SearchApiKeyList({
     return parts.length > 0 ? parts : [""];
   });
 
-  // 外部 value 变化时同步。只在"非空 key 序列"不一致时才 setKeys——既覆盖切换服务/
-  // 父重置,又避免覆盖编辑中的空框/中间状态,还阻断 commit→onChange→value 往返循环。
+  // Sync on external value change only when the non-empty key sequence differs,
+  // preserving in-progress empty inputs and avoiding commit->onChange->value loops.
   React.useEffect(() => {
     const parts = value.split(SEARCH_KEY_SPLIT).map((k) => k.trim()).filter(Boolean);
     const external = parts.length > 0 ? parts : [""];
     const localNonEmpty = keys.filter((k) => k.trim()).map((k) => k.trim());
     if (localNonEmpty.join("\n") !== external.join("\n")) setKeys(external);
-    // 故意不依赖 keys:commit 时本地已 setKeys,不需要 value 回来再同步
+    // Intentionally omit `keys`: commit already updated local state
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 
-  // 本地立即更新(保留空框);onChange 只回写非空 key(换行 join——换行属于 \s,
-  // 与后端 /[\s,]+/ 兼容,key 不含换行,比逗号/空格更不易和 key 本身冲突)。
+  // Update local state immediately (keeping empty inputs); emit only non-empty keys joined by newline.
   const commit = (next: string[]) => {
     setKeys(next);
     onChange(next.filter((k) => k.trim()).join("\n"));
@@ -158,12 +156,12 @@ function SearchApiKeyList({
   const add = () => commit([...keys, ""]);
   const remove = (index: number) => {
     if (keys.length <= 1) {
-      commit([""]); // 唯一框:删 = 清空,仍保留一个可编辑框
+      commit([""]); // Only input: clear it while keeping one editable box
       return;
     }
     commit(keys.filter((_, i) => i !== index));
   };
-  // 失焦时收掉尾部连续空框(点 + 又没填)。中间空框不动——用户可能还要填。
+  // Trim trailing empty inputs on blur; leave middle empty inputs intact.
   const trimTrailingEmpty = () => {
     let next = [...keys];
     while (next.length > 1 && next[next.length - 1].trim() === "") next.pop();
@@ -173,7 +171,7 @@ function SearchApiKeyList({
   return (
     <div className="space-y-2">
       {keys.map((key, index) => {
-        // 改了 key 后脱敏文本变化,旧测试结果自动对不上、图标消失——符合预期。
+        // Editing a key changes its masked value, clearing any stale test status icon.
         const entry = key ? testEntries.find((e) => e.key === maskSearchKey(key)) : undefined;
         return (
           <div key={index} className="flex items-center gap-2">
@@ -187,8 +185,7 @@ function SearchApiKeyList({
                   aria-label={t("settings:search.key_ok")}
                 />
               ) : (
-                // issue11:title 放在 span 上(SVG 元素的 title 属性不触发浏览器 tooltip),
-                // 悬停可见底层错误原文。
+                // Put `title` on the span (SVG title attributes do not trigger browser tooltips) to show raw error on hover.
                 <span className="flex shrink-0" title={entry.detail || undefined}>
                   <XCircle
                     className="size-4 shrink-0 text-destructive"
@@ -210,7 +207,7 @@ function SearchApiKeyList({
           </div>
         );
       })}
-      {/* +号独立放底部:所有 key 框只有 input+叉号,等宽;末框不再被+号挤窄。 */}
+      {/* Place "+" below so all key inputs have uniform width. */}
       <Button type="button" variant="tertiary" size="compact" onClick={add} className="w-full justify-center">
         <Plus className="size-4" />
         {t("settings:search.key_add")}
@@ -279,10 +276,10 @@ export function SearchSection({
   >([]);
   const { t } = useTranslation();
   const fieldId = React.useId();
-  // 「高级设置」展开态:切换服务不收起,离开本页(重挂载)复位为收起。
+  // Advanced settings open state: persists across service switches, resets on page unmount.
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
 
-  // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
+  // Debounced autosave via shared hook (preserves keystrokes during in-flight saves).
   const autosave = useAutosaveDraft(
     async () => {
       const result = await api.post<{ service: Record<string, unknown> }>(
@@ -325,9 +322,7 @@ export function SearchSection({
       selectedId,
     });
   };
-  // 测试前的"确保服务端拿到当前草稿"。原手动 save 与自动保存是两份重复的 POST+合并逻辑,
-  // 现统一为 hook 的 persist 体;原顺带改写全局 searchServiceSelected 的行为是自动保存
-  // 之前的遗留(测试一个服务不应劫持全局选中),一并去除。
+  // Flush current draft to server before testing without hijacking global searchServiceSelected.
   const save = () => autosave.saveNow({ force: true });
   const addService = () => {
     const service = createSearchService();
@@ -335,7 +330,7 @@ export function SearchSection({
       .post<{ service: Record<string, unknown> }>("settings/search/service/detail", service)
       .then((result) => {
         const savedService = toSearchService(result.service);
-        // 新建只追加并打开编辑,不改对话正在用的搜索服务(与后端一致)。
+        // Append and open for editing without changing the active conversation's search service.
         patchSettingsLocal((current) => ({ searchServices: upsertById(current.searchServices, savedService) }));
         setDraft(savedService as unknown as Record<string, unknown>);
         setSelectedId(String(savedService.id));
@@ -383,13 +378,11 @@ export function SearchSection({
           );
         }
         toast.success(t("settings:search.test_ok"));
-        // Refresh settings so the "已通过测试" badge updates (server marks testPassed on success).
+        // Refresh settings so the "Test passed" badge updates (server marks testPassed on success).
         await refreshSettingsStore();
       } else {
-        // 多 key 全部失败:展示汇总 + 每个 key 的失败明细;单 key 失败:直接给出友好原因
-        // (如"密钥无效或已过期"),比原来的 "401: {body}" 更易懂。
-        // issue11:友好原因之外附上服务端记录的底层错误原文(超时/证书/DNS/5xx 等),
-        // 否则统一显示"网络异常或服务暂不可用",用户无从排查。
+        // Multi-key failure: show summary + per-key details; single-key failure: show friendly
+        // reason alongside the raw underlying server error for troubleshooting.
         const singleFailReason =
           keys.length === 1
             ? t(`settings:search.key_fail_${keys[0]?.failCode ?? "other"}`)
@@ -404,7 +397,7 @@ export function SearchSection({
       }
       setKeyTestEntries(keys);
     } catch (error) {
-      // 无 key 服务(searxng/custom_js)失败、网络异常等仍以非 2xx 抛出,走这里。
+      // Keyless services (searxng/custom_js) and network errors throw non-2xx and land here.
       const message = error instanceof Error ? error.message : t("settings:search.test_failed");
       setTestResult(message);
       setKeyTestEntries([]);
@@ -413,8 +406,8 @@ export function SearchSection({
       setTesting(false);
     }
   };
-  // 复制搜索服务:克隆配置(新 id、「原名 (N)」);testPassed 不随行——同 key 同端点
-  // 的副本照理也能过测,但测试结论是新条目自己的事,让用户自己点一次测试。
+  // Duplicate search service: clone config with a new id and suffixed name; reset testPassed
+  // so the user explicitly tests the new entry.
   const copyServiceById = async (targetId: string) => {
     const target = settings.searchServices.find((item) => String(item.id) === targetId);
     if (!target) return;
@@ -430,7 +423,7 @@ export function SearchSection({
     void api
       .post<{ service: Record<string, unknown> }>("settings/search/service/detail", next)
       .then((result) => {
-        // 新建只追加并打开编辑,不改对话正在用的搜索服务(与 addService 一致)。
+        // Append and open for editing without changing the active search service (same as addService).
         patchSettingsLocal((current) => ({ searchServices: upsertById(current.searchServices, toSearchService(result.service)) }));
         setDraft(toSearchService(result.service) as unknown as Record<string, unknown>);
         setSelectedId(String(result.service.id));
@@ -440,7 +433,7 @@ export function SearchSection({
       .catch((error: Error) => toast.error(error.message || t("settings:search.copy_failed")));
   };
 
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。
+  // Delete is triggered from the list row menu by row id, independent of the detail draft.
   const removeById = async (targetId: string) => {
     const target = settings.searchServices.find((item) => String(item.id) === targetId);
     if (!target) return;
@@ -453,7 +446,7 @@ export function SearchSection({
       }))
     )
       return;
-    // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序)。
+    // Anti-resurrection: discard only when deleting the currently edited item so DELETE cannot race with a late POST.
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();
     await api.delete(`settings/search/service/${encodeURIComponent(targetId)}`);
@@ -471,14 +464,13 @@ export function SearchSection({
     });
     if (removingActive) {
       setSelectedId(String(searchServices[0]?.id ?? ""));
-      // 删到空:重对齐 effect 无条目可载,草稿若停留在已删实体上,再编辑一笔就会经
-      // 自动保存复活它。复位为挂载空列表时同款的空白新草稿(复审 F2)。
+      // Deleted last item: reset to a blank draft so subsequent edits cannot resurrect the deleted entity.
       if (!searchServices.length) setDraft(createSearchService());
     }
     toast.success(t("settings:search.deleted"));
   };
 
-  // B6-1:测试结果紧跟基础字段(测试钮在页头),不被展开的高级区推到页尾。
+  // Place test results right after basic fields so an expanded Advanced section does not push them down.
   const testPanel =
     testResult || keyTestEntries.length > 1 ? (
       <div className="mt-4 space-y-3">
@@ -512,7 +504,7 @@ export function SearchSection({
                       : t(`settings:search.key_fail_${entry.failCode ?? "other"}`)}
                   </span>
                 </div>
-                {/* issue11:失败时附底层错误原文,便于区分超时/证书/DNS/5xx */}
+                {/* Include raw underlying error on failure to distinguish timeout/TLS/DNS/5xx */}
                 {entry.status === "fail" && entry.detail ? (
                   <div className="pl-5.5 font-mono text-mini break-all text-[var(--ds-text-secondary)]">
                     {entry.detail}
@@ -591,15 +583,14 @@ export function SearchSection({
                         searchServiceLabelForType(textValue(service.type))}
                     </span>
                     {hasCustomServiceEndpoint(service as Record<string, unknown>) ? (
-                      // 中转标识:该行配置了自定义请求地址(换根 ≠ 官方地址)。一屏扫过即可
-                      // 辨认哪些服务在走中转——多服务配置了中转的用户排障时是刚需可读性。
+                      // Proxy indicator: shown when a custom endpoint URL is configured.
                       <span title={t("settings:search.relay_badge")}>
                         <Link2 aria-hidden className="size-3 shrink-0 text-muted-foreground" />
                       </span>
                     ) : null}
                   </span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {/* 缺 type 时绝不能回退成整条 JSON——里面有明文 apiKey。 */}
+                    {/* Never fall back to raw JSON when type is missing — it contains plaintext apiKey. */}
                     {textValue(service.type) || t("settings:search.field.custom")}
                   </span>
                 </span>
@@ -649,8 +640,7 @@ export function SearchSection({
                         }
                       : {}),
                   });
-                  // 切到 searxng 时请求地址是必填项且藏在折叠区里——自动展开,别让用户对着
-                  // 收起的「高级设置」找不到该填哪儿。
+                  // Auto-expand Advanced settings when switching to searxng since its required URL lives there.
                   if (type === "searxng") setAdvancedOpen(true);
                 }}
               >
@@ -751,8 +741,7 @@ export function SearchSection({
               </>
             ) : null}
             {textValue(draft.type) === "custom_js" ? (
-              // Custom JS 用户只可能是高级用户,结果数量不折叠直示(该类型也没有请求地址框)。
-              // 不给深度:脚本入参只有 (query, resultSize),深度传不进去。
+              // Custom JS shows result count directly (no URL field or search depth parameter).
               resultCountField
             ) : null}
           </div>
@@ -762,7 +751,7 @@ export function SearchSection({
               open={advancedOpen}
               onOpenChange={setAdvancedOpen}
               attention={
-                // 折叠藏配置的两类风险都要亮点:配了中转(用户自己的定制)+ searxng 必填地址还空着。
+                // Highlight attention dot when a custom endpoint is configured or searxng's required URL is empty.
                 hasCustomServiceEndpoint(draft) ||
                 (textValue(draft.type) === "searxng" && !textValue(draft[customUrlFieldOf("searxng")]).trim())
               }
@@ -770,9 +759,8 @@ export function SearchSection({
             >
               <div className="grid gap-4 pt-2 @xl:grid-cols-2">
                 {(() => {
-                  // 统一「请求地址」:凡登记了端点的服务皆可换址(searxng 必填、其余可选),落点
-                  // 字段/placeholder/预览全部由端点注册表裁决——与请求时 resolveServiceEndpoint
-                  // 同一单源,所见即所发。bing_local/custom_js 不登记,不显示。
+                  // Unified endpoint URL field driven by the endpoint registry (required for searxng, optional
+                  // for others, omitted for bing_local/custom_js) so preview matches resolveServiceEndpoint.
                   const type = textValue(draft.type);
                   if (!hasServiceEndpoint(type)) return null;
                   const field = customUrlFieldOf(type);
@@ -814,7 +802,7 @@ export function SearchSection({
                   );
                 })()}
                 {(() => {
-                  // 深度只对登记了的服务显示,选项与显示值都按后端实际发送的口径解析(所见即所发)。
+                  // Search depth is shown only for registered services, matching backend request values.
                   const depthSpec = searchDepthSpecOf(textValue(draft.type));
                   if (!depthSpec) return null;
                   return (

@@ -3,8 +3,7 @@ import { Search, X } from "lucide-react"
 
 import { cn } from "~/lib/utils"
 
-// 搜索框(参考项目 DsInput flat 形态):未聚焦是 on-surface 浅底、无描边,聚焦恢复输入框的
-// 聚焦阴影;左放大镜,有内容时右侧圆形清除钮。onClear 缺省时清除即 onValueChange("")。
+// Flat search input: subtle fill at rest, focus ring on focus, leading search icon, trailing clear button.
 function SearchInput({
   className,
   value,
@@ -20,7 +19,7 @@ function SearchInput({
   clearLabel: string
 }) {
   const inputRef = React.useRef<HTMLInputElement>(null)
-  // 外部 ref(如 Ctrl+F 聚焦)与内部 ref(清除后回焦)并存。
+  // Combine external ref (e.g. Ctrl+F focus) with internal ref (refocus after clear).
   React.useImperativeHandle(ref, () => inputRef.current!, [])
   return (
     <div data-slot="search-input" className={cn("relative", className)}>

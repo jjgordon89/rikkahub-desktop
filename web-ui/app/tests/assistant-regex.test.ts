@@ -56,7 +56,7 @@ describe("assistant visual regex transforms", () => {
   });
 });
 
-// 批次二 R8-3:编译缓存与病态正则防线
+// Batch 2 R8-3: compilation cache and catastrophic regex guard
 describe("assistant regex hardening", () => {
   const makeAssistant = (findRegex: string, replaceString = "X") =>
     ({
@@ -93,13 +93,13 @@ describe("assistant regex hardening", () => {
   });
 
   test("catastrophic pattern is disabled after exceeding the time budget", () => {
-    // (a+)+$ 对 "aaa...b" 是经典灾难性回溯:26 个 a ≈ 2^26 级回溯,必然超 50ms 预算。
+    // (a+)+$ on "aaa...b" triggers classic catastrophic backtracking (~2^26 steps for 26 a's, exceeding 50ms budget).
     const a = makeAssistant("(a+)+$", "X");
     const evil = `${"a".repeat(26)}b`;
-    // 首跑:超预算,pattern 被拉黑(文本无匹配,原样返回)
+    // First run: exceeds budget, pattern is blacklisted (returns input unchanged)
     expect(applyAssistantRegexes(evil, a, "ASSISTANT", true)).toBe(evil);
-    // 复跑:更长的输入也不再执行该 pattern,立即返回。慢 runner 上绝对耗时含调度噪声,
-    // 断言改相对口径——与一条被拉黑 pattern 的普通遍历同量级,而非与灾难回溯同量级。
+    // Second run: longer input skips blacklisted pattern immediately; assert relative timing
+    // against a normal pass rather than absolute ms to avoid slow-runner jitter.
     const longer = `${"a".repeat(40)}b`;
     const passes = 200;
     const startedAt = performance.now();

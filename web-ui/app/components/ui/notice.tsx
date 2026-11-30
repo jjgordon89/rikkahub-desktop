@@ -3,8 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "~/lib/utils"
 
-// 状态提示条:无边框色底(--ds-{tone}-bg 令牌,主题自动派生),字随语气色。
-// 取代各页手写的 `border-amber-200 bg-amber-50 dark:…` 一类写死色块。
+// Status notice banner using theme-derived --ds-{tone}-bg tokens instead of hardcoded Tailwind colors.
 const noticeVariants = cva(
   "flex items-start gap-2 rounded-[var(--ds-radius-md)] px-3 py-2 text-xs leading-relaxed [&>svg]:mt-px [&>svg]:size-3.5 [&>svg]:shrink-0",
   {
@@ -30,7 +29,7 @@ function Notice({
 }: Omit<React.ComponentProps<"div">, "title"> &
   VariantProps<typeof noticeVariants> & {
     icon?: React.ReactNode
-    /** 右侧动作槽(「立即重启」「知道了」等)。 */
+    /** Right-side action slot (e.g. "Restart now", "Got it"). */
     action?: React.ReactNode
   }) {
   return (

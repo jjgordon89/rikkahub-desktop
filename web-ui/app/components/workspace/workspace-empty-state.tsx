@@ -12,17 +12,16 @@ import { useWorkspaceStore } from "~/stores/workspace-store";
 import { extractErrorMessage } from "~/lib/error";
 import type { WorkspaceDto } from "~/types";
 
-// 工作区容器首屏空态(M3-6;前端重构A3 复刻参考项目首页):顶部工作区上下文胶囊 +
-// 时段问候大标题 + 示例提示词 chip(点击即填入输入框)。
-// folder 型的信任门已在创建流完成首次引导,这里不再二次打扰。
+// Workspace empty state: context pill + time-of-day greeting + starter prompt chips.
+// Folder trust onboarding is already completed during workspace creation.
 //
-// B6-①b:folder 型根目录丢失(status=missing)时,空态改为"警告 + 失效路径 + 重绑表单"——
-// 工作区实体与项目文件夹解耦,缺失不等于降级成普通对话;用户在此直接绑定到新文件夹,
-// 底下会话原样跟着。重绑后信任门重置(后端 trusted_at 置空),下次激活过信任门。
+// When a folder workspace's root is missing (status=missing), render a warning + missing path
+// + rebind form so the user can point to a new folder while keeping existing conversations.
+// Rebinding resets trusted_at on the backend.
 
 const EXAMPLE_KEYS = ["example_1", "example_2", "example_3"] as const;
 
-/** folder 型 missing 态的重绑面板:内嵌路径输入 + 浏览,提交 PATCH root。 */
+/** Rebind panel for missing folder workspaces: path input + browse button, submits PATCH root. */
 function MissingRebindPanel({ workspace }: { workspace: WorkspaceDto }) {
   const { t } = useTranslation("page");
   const refresh = useWorkspaceStore((state) => state.refresh);
@@ -106,7 +105,7 @@ export function WorkspaceEmptyState({
   const { t } = useTranslation("page");
   const Icon = workspace.type === "folder" ? FolderOpen : FolderGit2;
 
-  // folder 型根目录丢失:不再渲染示例提示词(AI 此时无法读写文件),改呈现重绑面板。
+  // Missing folder root: replace starter prompts with the rebind panel.
   if (workspace.type === "folder" && workspace.status === "missing") {
     return (
       <div className="mb-6">
@@ -118,8 +117,7 @@ export function WorkspaceEmptyState({
 
   return (
     <div className="mb-6 text-center">
-      {/* 工作区上下文胶囊:名称 + 类型说明(folder 型 hover 展示真实路径),
-          对应参考项目首页大标题上方的提示胶囊位。 */}
+      {/* Workspace context pill: name + type label (folder workspaces show full path on hover). */}
       <div className="mb-4 flex justify-center">
         <span
           className="inline-flex max-w-md items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs text-muted-foreground"

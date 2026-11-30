@@ -1,4 +1,4 @@
-// components/settings/providers/login-panel.tsx — 订阅供应商(OAuth)登录面板。
+// components/settings/providers/login-panel.tsx — Subscription provider (OAuth) login panel.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -15,8 +15,8 @@ import { useSettingsStore } from "~/stores/app-store";
 import { confirmDialog } from "~/stores/confirm-store";
 import type { ProviderProfile, Settings } from "~/types";
 
-/** 订阅供应商登录面板(方案 §4.3 三态卡片)。inline 卡片非模态——用户需要看着验证码
- *  操作手机,浏览器登录经系统浏览器完成。凭据永不下发,状态全经 SSE provider_auth。 */
+/** Inline 3-state OAuth login panel for subscription providers (non-modal so users can view device codes).
+ *  Credentials are never sent to the frontend; state arrives via SSE provider_auth events. */
 export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) {
   const { t } = useTranslation();
   const setSettings = useSettingsStore((state) => state.setSettings);
@@ -27,10 +27,8 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
   const signedIn = provider.oauthStatus?.signedIn === true;
   const inProgress = authEvent != null && !["success", "error", "cancelled"].includes(authEvent.phase);
 
-  // 三态视图靠 SSE 增量拼出来,刷新页面/切换供应商后帧就丢了;服务端保留了进行中尝试的
-  // 最近一帧,挂载时取回接上——否则用户只剩一个会被「已在登录中」拒绝的登录按钮。
-  // 只「补上」进行中的帧,从不据此清空——GET 在途时用户可能已点登录,SSE 帧先到,迟到的
-  // 「无尝试」回包不能把刚拼出的面板抹掉;终态清空只由 SSE 的 success/error/cancelled 驱动。
+  // Recover the latest in-flight attempt frame on mount so page reloads or provider switches don't lose state.
+  // Only populates an in-flight frame, never clears it (terminal clearing is driven by SSE or polling).
   const providerIdRef = React.useRef(provider.id);
   providerIdRef.current = provider.id;
   const syncLoginStatus = React.useCallback(async () => {
@@ -40,11 +38,11 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
         "settings/provider/oauth/status",
         { searchParams: { providerId } },
       );
-      // 回包期间用户切了供应商,这帧属于旧供应商,丢弃。
+      // Ignore stale response if the user switched providers while the request was in flight.
       if (providerIdRef.current !== providerId) return;
       if (status.inProgress && status.event) setAuthEvent(status.event);
     } catch {
-      // 对齐失败只是少了恢复视图,后续 SSE 帧仍会驱动面板;不打扰用户
+      // Non-fatal: subsequent SSE frames will still drive the panel.
     }
   }, [provider.id]);
 
@@ -53,22 +51,15 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
     void syncLoginStatus();
   }, [syncLoginStatus]);
 
-  // 拉一次服务端 settings 真值收口进 store。settings 全应用唯一写入点是 setSettings
-  // (SSE 快照/设置页保存都经此)。两条自愈路径共用:①登录轮询发现尝试终结时;②登出 POST
-  // 成功后。settings 帧(含 signedIn)与 provider_auth success 帧同走 /api/events 通道,
-  // 通道丢帧时 signedIn 停旧值——登录错翻「未登录」、登出卡在「已登录」,都靠它收口。
+  // Fetch authoritative server settings into the store. Shared by post-login polling and post-logout
+  // self-healing in case an SSE settings/provider_auth frame was dropped.
   const syncSettingsTruth = React.useCallback(async () => {
     const fresh = await api.get<Settings>("settings");
     setSettings(fresh);
   }, [setSettings]);
 
-  // 周期性服务端真值对齐(治本兜底):进行中每 2s 拉一次 /status。
-  // 为什么需要:授权在系统浏览器完成、状态更新在应用页——SSE 连接被拆时,provider_auth 的
-  // success 帧与 settings 的 signedIn 都可能到不了面板,于是用户授权完回来,面板仍停在
-  // 挂载时恢复的「进行中」。服务端 attempts 表是唯一真值:轮询到「不再有进行中尝试」说明
-  // 登录已终结,此时清掉进度帧。但 signedIn 在 settings 快照上——那条通道若已丢帧,signedIn
-  // 仍停在旧值,面板会错翻「未登录」。故终结时同时拉一次 settings 真值收口:signedIn 翻真
-  // 按已登录落,翻假按未登录落,任何一帧丢失都能在一轮轮询内自愈。只在登录进行中才轮询。
+  // Poll /status every 2s while a login attempt is in progress as a fallback if SSE drops while
+  // the user authorizes in the system browser. Once no attempt is active, sync settings truth to reconcile signedIn.
   const signedInRef = React.useRef(signedIn);
   signedInRef.current = signedIn;
   const authEventRef = React.useRef(authEvent);
@@ -85,12 +76,12 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
             { searchParams: { providerId: provider.id } },
           );
           if (cancelled) return;
-          // 已由 settings 真值翻「已登录」:进度帧一并清掉(无需再等轮询)。
+          // Already signed in via settings truth: clear progress frame.
           if (signedInRef.current) { setAuthEvent(null); return; }
           if (status.inProgress && status.event) {
             setAuthEvent(status.event);
           } else if (!status.inProgress) {
-            // 尝试终结:补 settings 真值再收口,否则丢失的 settings 帧会把面板错翻「未登录」。
+            // Attempt ended: sync settings truth so a dropped SSE frame doesn't leave signedIn stale.
             await syncSettingsTruth();
             if (cancelled) return;
             const current = authEventRef.current;
@@ -99,18 +90,15 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
             }
           }
         } catch {
-          // 对齐失败仅丢一次轮询,下一轮补;不打扰用户
+          // Ignore transient poll errors; next tick will retry.
         }
       })();
     }, 2000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [inProgress, provider.id, syncSettingsTruth]);
 
-  // 服务端真值兜底:登录态翻转瞬间清掉残留的非终态帧。SSE 增量帧可能因通道抖动/页面
-  // 后台节流丢失,而 oauthStatus 随 settings 快照可靠到达——若 signedIn 已翻真而面板还
-  // 挂着"进行中"帧(说明 success 帧丢了),按真值收口并补一声成功提示;翻假(别处登出/
-  // 凭证被清)同理静默清掉幽灵进度卡。终态帧(success/error/cancelled)由各自 SSE 处理
-  // 器收口,不经这里。经 ref 读当前帧:toast 是副作用,不能进 setState updater。
+  // Reconcile stale non-terminal frames whenever oauthStatus.signedIn flips (e.g. if an SSE success
+  // frame was dropped). Read current frame via ref so toast side-effects stay outside setState.
   const lastSignedInRef = React.useRef(signedIn);
   React.useEffect(() => {
     if (lastSignedInRef.current === signedIn) return;
@@ -121,10 +109,8 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
     setAuthEvent(null);
   }, [signedIn, t]);
 
-  // 浏览器登录:授权 URL 首次到达时在桌面壳里直接拉起系统浏览器(pi 只给 URL 不开浏览器)。
-  // 纯浏览器环境 window.open 不在用户手势内会被拦截,留给「打开浏览器」按钮。
-  // 设备码登录:autoOpenUrl 是后端确认过的免输入完整链接(带 user_code,Kimi/Grok),同样自动跳转;
-  // 裸地址流(Copilot/ChatGPT 设备码)不跳,避免把用户带到还需手抄验证码的输入页。
+  // Auto-open the authorization URL in the system browser on desktop when first received
+  // (for browser login or prefilled device-code autoOpenUrl; plain device-code URLs wait for user click).
   const openedAuthUrlRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     const off = onAppEvent("provider_auth", (event) => {
@@ -153,16 +139,16 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
     return off;
   }, [provider.id, t]);
 
-  // start 只等服务端登记完尝试就返回(授权流在后台跑、进度走 SSE),submitting 只锁这一瞬。
+  // start returns once the attempt is registered (flow runs in background via SSE); submitting only guards that call.
   const start = async () => {
     setSubmitting(true);
     try {
       await api.post("settings/provider/oauth/start", { providerId: provider.id });
     } catch (error) {
-      // 「已在登录中」是状态而非事故,给指路的 i18n 文案;其余错误保持原文。
+      // Show a friendly i18n message for "already in progress"; keep raw message for other errors.
       const message = (error as Error).message;
       toast.error(/already in progress/i.test(message) ? t("settings:providers.oauth.already_in_progress") : message);
-      // 失败原因可能是服务端已有进行中的尝试(如刷新前发起的),按服务端真值对齐视图。
+      // Failure may be due to an existing server-side attempt; sync view with server status.
       await syncLoginStatus();
     } finally {
       setSubmitting(false);
@@ -174,7 +160,7 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
       await api.post("settings/provider/oauth/manual-code", { providerId: provider.id, input: methodId });
     } catch (error) {
       toast.error((error as Error).message);
-      // 失败时保持当前 phase（不 setAuthEvent(null)），让用户看到错误后可以重试其他方法
+      // Keep current phase on error so the user can see it and retry.
     } finally {
       setSubmitting(false);
     }
@@ -198,9 +184,8 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
       toast.error((error as Error).message);
       return;
     }
-    // 登出真值兜底:POST 成功即已登出,但登出的 settings 帧可能丢——主动对齐,signedIn 翻假,
-    // 卡片落「未登录」。失败仅本次不对齐,正常(未丢帧)路径不受影响。
-    try { await syncSettingsTruth(); } catch { /* 丢帧兜底,失败静默 */ }
+    // Sync settings truth after logout in case the SSE settings frame is dropped.
+    try { await syncSettingsTruth(); } catch { /* best-effort fallback */ }
   };
   const submitManualCode = async () => {
     if (!manualCode.trim()) return;
@@ -211,7 +196,7 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
       toast.error((error as Error).message);
     }
   };
-  // waiting_input(如 Copilot 企业域名):空串有语义(留空 = 用默认),所以不设非空门槛。
+  // waiting_input (e.g. Copilot enterprise domain): empty string is valid (means default).
   const submitTextInput = async () => {
     setSubmitting(true);
     try {
@@ -232,8 +217,7 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
     }
   };
 
-  // 仅工作区的订阅(Claude Pro/Max):法律与合规提示挂所有状态(登录前/登录中/已登录)——
-  // 凭据复用 Claude Code 客户端身份有 ToS 风险,且此订阅不进对话模式,选择器里不可见。
+  // Workspace-only subscriptions (Claude Pro/Max): show compliance notice in all states.
   const workspaceOnlyWarning =
     provider.oauthStatus?.chatCapable === false ? (
       <Notice tone="warning" icon={<TriangleAlert />}>
@@ -344,7 +328,7 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
         ) : null}
         {authEvent.phase === "waiting_device_code" && authEvent.deviceCode ? (
           authEvent.deviceCode.autoOpenUrl ? (
-            // 免输入完整链接(Kimi/Grok):视同浏览器登录,主行动=打开授权页面,验证码降为兜底。
+            // Prefilled URL (Kimi/Grok): primary action opens auth page; code shown as fallback.
             <div className="mt-3 space-y-2">
               <div className="flex gap-2">
                 <Button variant="tertiary" size="compact" onClick={() => void openExternal(authEvent.deviceCode!.verificationUri)}>
@@ -367,7 +351,7 @@ export function ProviderLoginPanel({ provider }: { provider: ProviderProfile }) 
               ) : null}
             </div>
           ) : (
-            // 裸地址(Copilot / ChatGPT 设备码):授权页不预填,验证码保持大字便于手抄。
+            // Bare URL (Copilot / ChatGPT device code): show large code for manual entry.
             <div className="mt-3 space-y-2">
               <div className="flex items-center gap-3 rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)] px-3 py-2">
                 <span className="font-mono text-2xl font-bold tracking-widest">{authEvent.deviceCode.userCode}</span>

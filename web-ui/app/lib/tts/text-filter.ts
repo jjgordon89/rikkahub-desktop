@@ -1,28 +1,25 @@
 /**
- * TTS 朗读前文本预处理（台账 §4.1）。
- *
- * 逐字移植 Android 的三个工具，过滤链顺序与 ChatMessageActions.kt:143-149 /
- * VoiceMode.kt:89-94 完全一致：抠引号 → 删括号 → stripMarkdown → 交给 chunker。
- *
- * 三个函数都以「处理后为空则退回原文」为契约（Kotlin 版返回 null，这里用 null 一致表达），
- * 由 prepareSpeechText 统一兜底 —— 用户开了过滤但全文都被滤掉时，宁可念原文也不念空。
+ * Pre-TTS text preprocessing.
+ * Filter order matches Android (ChatMessageActions.kt / VoiceMode.kt):
+ * extract quotes -> remove brackets -> stripMarkdown -> chunker.
+ * Each step returns null if emptied, falling back to the previous text in prepareSpeechText.
  */
 
-/** 引号对：中文双/单、英文双/单、直角「」、白直角『』。顺序即匹配优先级，与 Kotlin 版一致。 */
+/** Quote pairs in match priority order (matching Android): CJK double/single, ASCII double/single, corner brackets. */
 const QUOTE_PATTERNS: readonly RegExp[] = [
-  /“([^”]*?)”/g, // 中文双引号
-  /‘([^’]*?)’/g, // 中文单引号
-  /"([^"]*?)"/g, // 英文双引号
-  /'([^']*?)'/g, // 英文单引号
-  /「([^」]*?)」/g, // 直角引号
-  /『([^』]*?)』/g, // 白直角引号
+  /“([^”]*?)”/g, // CJK double quotes
+  /‘([^’]*?)’/g, // CJK single quotes
+  /"([^"]*?)"/g, // ASCII double quotes
+  /'([^']*?)'/g, // ASCII single quotes
+  /「([^」]*?)」/g, // Corner brackets
+  /『([^』]*?)』/g, // White corner brackets
 ];
 
-/** 提取所有引号内的内容并合并；没有任何引号内容时返回 null（调用方退回原文）。 */
+/** Extract and join all quoted segments; returns null if none found. */
 export function extractQuotedContentAsText(text: string, separator = "\n"): string | null {
   const contents: string[] = [];
   for (const pattern of QUOTE_PATTERNS) {
-    // g 标志的正则跨多次 exec/matchAll 复用会带上次 lastIndex，每次用新实例避免串扰。
+    // Create a fresh RegExp each time to avoid shared lastIndex state on /g regexes.
     for (const match of text.matchAll(new RegExp(pattern.source, "g"))) {
       const content = match[1];
       if (content && content.trim().length > 0) contents.push(content);
@@ -31,44 +28,42 @@ export function extractQuotedContentAsText(text: string, separator = "\n"): stri
   return contents.length > 0 ? contents.join(separator) : null;
 }
 
-/** 移除中英文括号及其内容；全被删空时返回 null（调用方退回原文）。 */
+/** Remove ASCII and full-width parentheses and their contents; returns null if emptied. */
 export function removeBracketedContent(text: string): string | null {
   const result = text.replace(/\([^)]*?\)|（[^）]*?）/g, "").trim();
   return result.length > 0 ? result : null;
 }
 
 /**
- * 移除 Markdown 格式，保留纯文本。逐条对应 Android MarkdownUtils.kt:7-33。
- * TTS 引擎会把 "**"、"#"、"```" 逐字符念出来，所以这是过滤链最后一步（必经）。
+ * Strip Markdown formatting to plain text (matching Android MarkdownUtils.kt) so TTS does not read syntax characters.
  */
 export function stripMarkdown(text: string): string {
   return text
-    .replace(/```[\s\S]*?```|`[^`]*?`/g, "") // 代码块与行内代码
-    .replace(/!?\[([^\]]+)\]\([^)]*\)/g, "$1") // 图片/链接，保留文字
-    .replace(/\*\*([^*]+?)\*\*/g, "$1") // 加粗
-    .replace(/\*([^*]+?)\*/g, "$1") // 斜体
-    .replace(/__([^_]+?)__/g, "$1") // 下划线加粗
-    .replace(/_([^_]+?)_/g, "$1") // 下划线斜体
-    .replace(/~~([^~]+?)~~/g, "$1") // 删除线
-    .replace(/^#+\s*/gm, "") // 标题
-    .replace(/^\s*[-*+]\s+/gm, "") // 无序列表
-    .replace(/^\s*\d+\.\s+/gm, "") // 有序列表
-    .replace(/^>\s*/gm, "") // 引用
-    .replace(/^(\s*[-*_]){3,}\s*$/gm, "") // 水平分割线
-    .replace(/\n{3,}/g, "\n\n") // 压缩多余空行
+    .replace(/```[\s\S]*?```|`[^`]*?`/g, "") // Code blocks and inline code
+    .replace(/!?\[([^\]]+)\]\([^)]*\)/g, "$1") // Images/links, keep alt/label text
+    .replace(/\*\*([^*]+?)\*\*/g, "$1") // Bold
+    .replace(/\*([^*]+?)\*/g, "$1") // Italic
+    .replace(/__([^_]+?)__/g, "$1") // Underscore bold
+    .replace(/_([^_]+?)_/g, "$1") // Underscore italic
+    .replace(/~~([^~]+?)~~/g, "$1") // Strikethrough
+    .replace(/^#+\s*/gm, "") // Headings
+    .replace(/^\s*[-*+]\s+/gm, "") // Unordered lists
+    .replace(/^\s*\d+\.\s+/gm, "") // Ordered lists
+    .replace(/^>\s*/gm, "") // Blockquotes
+    .replace(/^(\s*[-*_]){3,}\s*$/gm, "") // Horizontal rules
+    .replace(/\n{3,}/g, "\n\n") // Collapse excess blank lines
     .trim();
 }
 
 export interface SpeechFilterOptions {
-  /** 只读引号内容（角色扮演只念台词，跳过旁白）。 */
+  /** Speak only quoted dialogue (skips narration). */
   onlyReadQuoted?: boolean;
-  /** 不读括号内容（跳过中英括号里的注释/语气说明）。 */
+  /** Skip parenthetical remarks (ASCII and full-width parentheses). */
   readOutsideBrackets?: boolean;
 }
 
 /**
- * 朗读前统一过滤入口。两个开关可叠加，顺序固定为先抠引号再删括号（对齐 Android），
- * 最后无条件 stripMarkdown。任何一步滤空都退回上一步文本，保证不会念空。
+ * Main pre-TTS filter entry point: quotes -> brackets -> stripMarkdown, falling back if any step empties the text.
  */
 export function prepareSpeechText(text: string, options: SpeechFilterOptions): string {
   let out = text;

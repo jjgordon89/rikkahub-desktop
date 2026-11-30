@@ -2,8 +2,8 @@ import * as React from "react"
 
 import { cn } from "~/lib/utils"
 
-/** 键帽:快捷键展示(设置标题旁的 ⌘,、快捷键页的组合键)。材质对齐参考设计:on-surface
- *  微底 + radius-sm,字体走 --font-sans(Inter 起链,与参考的 kbd 专用字体同为 Inter)。 */
+/** Keycap for keyboard shortcuts (e.g. ⌘, next to settings title, shortcut combos).
+ *  Uses subtle on-surface fill + radius-sm and --font-sans (Inter). */
 function Kbd({ className, ...props }: React.ComponentProps<"kbd">) {
   return (
     <kbd

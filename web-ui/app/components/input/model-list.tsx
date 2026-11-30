@@ -25,10 +25,8 @@ import {
   DropdownMenuTrigger,
 } from "~/components/ui/dropdown-menu";
 
-// 模型选择(前端重构R2,复刻参考项目 ModelSelector):推翻 A2 的大弹层(供应商 chips+
-// 模型卡列表+滑杆,会被推理区撑出窗口),改为紧凑级联菜单——供应商为父项、模型列表
-// 是子菜单,末尾分割线+思考强度子菜单。Radix DropdownMenuSub 原生做碰撞翻转与
-// 高度收敛,弹层溢出 bug 就此消除。收藏组置顶(参考项目无此功能,保留我们的)。
+// Compact cascading model selector: providers as parent items, models as submenus, thinking-level
+// submenu at the bottom, favorites pinned at top. Radix DropdownMenuSub handles collision & height.
 
 export interface ModelListProps {
   disabled?: boolean;
@@ -42,7 +40,7 @@ interface ModelSection {
   models: ProviderModel[];
 }
 
-/** ds-menu-item 的左侧勾选槽(参考项目 DsMenuItem 的 active 形态,18px 定宽)。 */
+/** Fixed 18px left checkmark slot for ds-menu-item active state. */
 function CheckSlot({ active }: { active: boolean }) {
   return (
     <span className="flex w-[18px] shrink-0 items-center justify-center">
@@ -93,7 +91,7 @@ function ModelMenuItem({
               : "opacity-0 group-hover/model:opacity-60 hover:!opacity-100",
           )}
           onPointerDown={(event) => {
-            // 阻断 Radix 的 item 选中,收藏切换不关闭菜单、不切模型。
+            // Prevent Radix item selection so toggling favorite doesn't close the menu or switch models.
             event.preventDefault();
             event.stopPropagation();
           }}
@@ -113,14 +111,14 @@ function ModelMenuItem({
 export function ModelListImpl({ disabled = false, className, onChanged }: ModelListProps) {
   const { t } = useTranslation("input");
   const { settings, currentAssistant } = useCurrentAssistant();
-  // 模型胶囊尾缀展示当前思考强度(参考项目形态);菜单末尾是思考强度子菜单。
+  // Model pill suffix displays current thinking level; submenu at bottom of menu changes it.
   const reasoningLabel = useCurrentReasoningLabel();
 
   const [updatingModelId, setUpdatingModelId] = React.useState<string | null>(null);
 
   const currentModelId = currentAssistant?.chatModelId ?? settings?.chatModelId ?? null;
-  // Claude 订阅(Pro/Max,chatCapable=false)仅工作区可选:聊天列的选择器隐藏该供应商
-  // (宿主引擎的 resolve 闸门同样拒绝),工作区列走 pi 引擎不经宿主闸门,照常展示。
+  // Claude subscription (Pro/Max, chatCapable=false) is workspace-only: hidden in chat columns,
+  // shown in workspace columns (which use the pi engine).
   const paneContainer = usePaneContainer();
   const isWorkspacePane = paneContainer !== CHAT_CONTAINER;
   const favoriteModelIds = React.useMemo(
@@ -250,10 +248,8 @@ export function ModelListImpl({ disabled = false, className, onChanged }: ModelL
           variant="ghost"
           size="sm"
           className={cn(
-            // 容器查询而非视口断点:按输入卡实际宽度分级让位——视口断点在分栏下永远判"宽",
-            // 标签撑爆工具条造成元素重叠(issue:分栏排版挤在一起)。
-            // 分级:<42rem(典型分栏窗格)收起推理档与箭头、模型名限宽;<24rem(极窄)只留图标。
-            // 模型名是工具条里最该保住的信息,故它最后一个才让位。
+            // Use container queries rather than viewport breakpoints so split panes degrade gracefully:
+            // <42rem hides thinking level & chevron and caps model name width; <24rem keeps icon only.
             "ds-icon-inherit h-8 max-w-64 shrink justify-start gap-1.5 rounded-full px-2.5 text-compact font-medium text-[var(--ds-icon)] hover:text-foreground @max-2xl/composer:max-w-32 @max-sm/composer:max-w-none @max-sm/composer:gap-0 @max-sm/composer:px-0",
             className,
           )}
@@ -314,5 +310,5 @@ export function ModelListImpl({ disabled = false, className, onChanged }: ModelL
   );
 }
 
-// memo:disabled/className/onChanged 在打字时不变,跳过重渲染。
+// memo: disabled/className/onChanged stay stable while typing, skipping re-renders.
 export const ModelList = React.memo(ModelListImpl);

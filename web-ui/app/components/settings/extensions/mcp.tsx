@@ -1,4 +1,4 @@
-// components/settings/extensions/mcp.tsx — 拓展 › MCP
+// components/settings/extensions/mcp.tsx — Extensions > MCP
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -46,7 +46,7 @@ import {
   type SectionProps,
 } from "~/components/settings/extensions/common";
 
-/** 拓展 › MCP。MCP 服务器是全局配置(哪个助手用它在输入框 MCP 选择器里决定),无需选助手。 */
+/** Extensions > MCP. MCP servers are configured globally (per-assistant selection is in the chat input picker). */
 export function McpSection({ settings, onSettings }: SectionProps) {
   return <McpServerEditor settings={settings} onSettings={onSettings} />;
 }
@@ -61,7 +61,7 @@ function headersOf(commonOptions: unknown): SettingsKeyValue[] {
   return readMcpHeaders(common.headers).map((header) => ({ key: header.name, value: header.value }));
 }
 
-/** 工具行内的紧凑开关:标签与开关同排,标签可点击。 */
+/** Compact inline switch for tool rows: label and switch side-by-side, clickable label. */
 function ToolSwitch({
   label,
   checked,
@@ -92,9 +92,8 @@ function mcpName(server: Record<string, unknown>, fallback: string) {
   return textValue(common.name) || fallback;
 }
 
-/** 状态灯(决策①克制口径):健康快照驱动,而非 lastSyncError 化石。
- *  离线兜底——健康快照尚未到达(刚启动/后端旧版)时回退到 settings 的 connected 字段,
- *  避免首屏闪烁。idle(未启用/未被任何助手选中)永不标红。 */
+/** Status indicator driven by live health snapshots (falling back to settings.connected
+ *  before the first snapshot arrives). Idle (disabled or unused) never shows red. */
 function mcpStatusKey(server: Record<string, unknown>, health?: McpHealthEntryDto): { ok: boolean; key: string } {
   const common =
     server.commonOptions && typeof server.commonOptions === "object"
@@ -108,7 +107,7 @@ function mcpStatusKey(server: Record<string, unknown>, health?: McpHealthEntryDt
       case "failed": return { ok: false, key: "error" };
     }
   }
-  // 离线兜底(健康快照未达):沿用旧逻辑
+  // Offline fallback before health snapshot arrives
   if (common.connected === false || textValue(common.lastSyncError)) return { ok: false, key: "error" };
   return { ok: true, key: "connected" };
 }
@@ -127,20 +126,17 @@ function McpServerEditor({
   const selected =
     servers.find((item) => String(item.id) === selectedId) ?? servers[0] ?? createMcpServer();
   const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
-  // 请求头以结构化列表编辑(视图形状 {key,value});持久化形状由 @server/tools/mcp-headers 单源换算。
+  // Headers are edited as a structured {key, value} list and converted via @server/tools/mcp-headers.
   const [headers, setHeaders] = React.useState<SettingsKeyValue[]>(() =>
     headersOf(selected.commonOptions),
   );
-  // R8-2:三件套竞态防护("URL input eats characters" 的修复)抽成共享 hook,本编辑器是
-  // 原始出处——语义与病史见 hooks/use-autosave-draft.ts 文件头。
-  // draft/headers 走 ref 取最新值:persist 既被防抖调用(渲染早已提交),
-  // 也被 patchCommon 同步立即调用(setState 尚未提交,由 patch 同步写 ref 保证新鲜)。
+  // Shared autosave draft hook (see hooks/use-autosave-draft.ts). Reads latest draft/headers
+  // from refs so both debounced and immediate patchCommon saves see fresh state.
   const draftRef = React.useRef(draft);
   draftRef.current = draft;
   const headersRef = React.useRef(headers);
   headersRef.current = headers;
-  // 域7-1(3A):保存进行中 indicator 由 hook status 机驱动,删掉手维护 busy;
-  // save 体内的 POST 失败仍沿 return 路径抛给 hook → status=failed + 缺省 toast。
+  // Saving indicator is driven by the hook status machine; POST failures propagate to status=failed.
   const autosave = useAutosaveDraft(
     async () => {
       const currentDraft = draftRef.current;
@@ -198,14 +194,13 @@ function McpServerEditor({
   // Inline expand state — matches Android McpToolCard (SettingMcpPage.kt:801 `var expanded`).
   // Tracked by tool name (server-unique) so re-renders don't lose the open card.
   const [expandedToolName, setExpandedToolName] = React.useState<string | null>(null);
-  // 「高级设置」展开态:切换服务器不收起,离开本页(重挂载)复位为收起。
+  // Advanced settings open state: persists across server switches, resets on page unmount.
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
   const patchDraft = (nextDraft: Record<string, unknown>) => {
     markDirty();
     setDraft(nextDraft);
   };
-  // 工具列表由服务器同步(tools/list),保存时服务端只保留每个工具的 enable/needsApproval
-  // 偏好、其余字段一律以同步结果覆盖——所以这里只改这两个偏好,不提供原始 JSON 编辑。
+  // Tool list is synced from the server (tools/list); only per-tool enable/needsApproval preferences are edited here.
   const updateToolAt = (index: number, patch: Partial<Record<string, unknown>>) => {
     const nextTools = tools.map((tool, i) => (i === index ? { ...tool, ...patch } : tool));
     patchDraft({ ...draft, commonOptions: { ...common, tools: nextTools } });
@@ -238,7 +233,7 @@ function McpServerEditor({
       };
     });
   };
-  // 开关类修改:同步写 ref 后立即落盘(不等防抖),失败 toast。
+  // Toggle changes: update ref and persist immediately without debounce.
   const patchCommon = (patch: Record<string, unknown>) => {
     const nextDraft = { ...draft, commonOptions: { ...common, ...patch } };
     draftRef.current = nextDraft;
@@ -247,8 +242,7 @@ function McpServerEditor({
       toast.error(error instanceof Error ? error.message : t("settings:mcp.save_failed"));
     });
   };
-  // 专题9 MCP OAuth 2.1(对齐安卓):授权状态以 SSE 推送的 settings 为准(回调落盘后
-  // 后端广播,此处自动刷新),不读可能陈旧的 draft。
+  // MCP OAuth 2.1: authorization state comes from SSE-pushed settings rather than potentially stale draft.
   const liveServer = servers.find((item) => String(item.id) === String(draft.id));
   const liveServerCommon =
     liveServer?.commonOptions && typeof liveServer.commonOptions === "object"
@@ -260,7 +254,7 @@ function McpServerEditor({
       : null;
   const oauthAuthorized = Boolean(liveOauth && textValue(liveOauth.accessToken));
   const [oauthBusy, setOauthBusy] = React.useState(false);
-  // 决策①③:当前服务器的实时健康项(状态灯/重连按钮的数据源)。
+  // Live health entry for the selected server (drives status light and reconnect button).
   const liveHealth = useMcpHealthStore((s) => s.health[String(draft.id ?? "")]);
   const [reconnectBusy, setReconnectBusy] = React.useState(false);
   const reconnectNow = async () => {
@@ -274,7 +268,7 @@ function McpServerEditor({
     }
   };
   const startOAuth = async () => {
-    // 先把在飞的草稿落盘:授权依赖服务端已保存的 URL。
+    // Flush pending draft first: OAuth relies on the server-saved URL.
     setOauthBusy(true);
     try {
       await autosave.saveNow({ force: true });
@@ -300,23 +294,22 @@ function McpServerEditor({
       toast.error(error instanceof Error ? error.message : String(error));
     }
   };
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。
+  // Delete is triggered from the list row menu by row id, independent of the detail draft.
   const removeServerById = async (targetId: string) => {
     if (!targetId) return;
     if (!(await confirmDialog({ title: t("settings:mcp.server.delete_confirm"), danger: true }))) return;
-    // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序,复审 F1)
+    // Anti-resurrection: discard only when deleting the currently edited item so DELETE cannot race with a late POST.
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();
     const remaining = servers.filter((item) => String(item.id) !== targetId);
     await api.delete(`settings/mcp-server/${encodeURIComponent(targetId)}`);
-    // 先拉全量再选中下一条:此前 setSelectedId("") 先于 pullSettings,重对齐 effect 用
-    // 旧列表兜底到 servers[0]——可能正是刚删的那条,草稿对回已删实体(复审 F2)。
+    // Pull updated settings before selecting the next item so the sync effect never falls back to the deleted server.
     await pullSettings(onSettings);
     if (removingActive) {
       if (remaining.length) {
         setSelectedId(String(remaining[0].id));
       } else {
-        // 删到空:复位为挂载空列表时同款的空白新草稿(重对齐 effect 无条目可载)
+        // Deleted last item: reset to a blank draft
         setSelectedId("");
         setDraft(clone(createMcpServer()));
         setHeaders([]);
@@ -324,9 +317,8 @@ function McpServerEditor({
     }
     toast.success(t("settings:mcp.server.deleted"));
   };
-  // 复制 MCP 服务器:克隆配置(新 id、「原名 (N)」)。oauth 凭据/令牌在服务端且按
-  // 服务器 id 绑定,克隆后必须清空——副本连不上时重新授权即可;连接/工具同步状态
-  // (connected/lastSyncAt/lastSyncError)是运行时派生,不带走,让副本自己同步。
+  // Duplicate MCP server: clone config with a new id and suffixed name; clear OAuth credentials
+  // and runtime sync state (connected/lastSyncAt/lastSyncError) so the copy syncs fresh.
   const copyServerById = async (targetId: string) => {
     const target = servers.find((item) => String(item.id) === targetId);
     if (!target) return;
@@ -453,7 +445,7 @@ function McpServerEditor({
                 placeholder="https://example.com/mcp"
               />
             </SettingsField>
-            {/* 决策①③:实时健康状态行——只在"已启用"时显示;故障给人话原因 + 立即重连/重新授权。 */}
+            {/* Live health status row (shown when enabled): human-readable error + reconnect/re-auth action. */}
             {serverEnabled && liveHealth ? (
               <Notice
                 tone={liveHealth.status === "ready" ? "success" : liveHealth.status === "reconnecting" ? "warning" : "danger"}
@@ -472,8 +464,7 @@ function McpServerEditor({
                       size="compact"
                       variant="tertiary"
                       disabled={reconnectBusy || oauthBusy}
-                      // 首次 401 即直达授权流(对齐 APP 4ba5d79f):鉴权过期重连无意义,
-                      // 直接打开浏览器重新授权;普通故障保持立即重连。
+                      // On 401, go straight to browser re-authorization; for other errors, reconnect immediately.
                       onClick={() => void (liveHealth.kind === "auth_expired" ? startOAuth() : reconnectNow())}
                     >
                       {reconnectBusy || oauthBusy ? <Loader2 className="animate-spin" /> : null}
@@ -538,9 +529,8 @@ function McpServerEditor({
                 {t("settings:mcp.server.tools_empty")}
               </SettingsEmpty>
             ) : (
-              // McpToolCard 镜像:行首 名称 + 需要审核 + 启用 + 展开;展开后是 markdown 描述与
-              // 参数标签(对齐安卓 SettingMcpPage.kt:795-902,全部内联)。服务器总开关关闭时
-              // 子开关只读置灰,但仍显示上次偏好——重新开启后照此恢复。
+              // Inline tool row: name + approval switch + enable switch + expandable markdown description & params.
+              // Child switches are disabled when the server is off while preserving saved preferences.
               <div className="max-h-[28rem] divide-y divide-[var(--ds-divider)] overflow-auto rounded-[var(--ds-radius-md)] border">
                 {tools.map((tool, index) => {
                   const name = textValue(tool.name) || t("settings:mcp.unnamed_tool");
@@ -620,7 +610,7 @@ function McpServerEditor({
             )}
           </SettingsGroup>
 
-          {/* 请求头里通常是鉴权凭据:配置过就亮圆点,默认折叠也不会把它藏起来。 */}
+          {/* Headers often hold auth credentials: show attention dot when configured. */}
           <SettingsAdvancedSection open={advancedOpen} onOpenChange={setAdvancedOpen} attention={headers.length > 0}>
             <div className="space-y-5 pt-2">
               <SettingsKeyValueList

@@ -30,8 +30,8 @@ interface ChatMessageProps {
   node: MessageNodeDto;
   message: MessageDto;
   loading?: boolean;
-  /** 会话级"审批等待仍在挂起"(engineStatus awaiting_approval)——pending 工具卡的
-   *  计时存活信号,见 ToolPartProps.awaitingApproval。 */
+  /** Conversation-level pending approval flag (engineStatus awaiting_approval) — liveness
+   *  signal for pending tool card timers, see ToolPartProps.awaitingApproval. */
   awaitingApproval?: boolean;
   isLastMessage?: boolean;
   assistant?: AssistantProfile | null;
@@ -73,9 +73,8 @@ function hasRenderablePart(part: UIMessagePart): boolean {
   }
 }
 
-// R7-2:错误态由服务端落在消息上的结构化标记驱动(orchestrator 失败时写入
-// model_call_error 注释),不再对正文做关键词正则——正常讨论 HTTP 状态码/超时/
-// 报错文案的回答(如"500 错误怎么排查")不会再误挂横幅。
+// Error state is driven by structured server annotations (`model_call_error`), not regex
+// matching on message text, so normal discussions of HTTP errors do not trigger banners.
 function messageHasModelCallError(message: MessageDto): boolean {
   if (message.role !== "ASSISTANT") return false;
   return (message.annotations ?? []).some((annotation) => annotation.type === "model_call_error");
@@ -157,8 +156,8 @@ function buildCopyText(parts: UIMessagePart[], t: TFunction): string {
 /**
  * Like `buildCopyText`, but stricter — only `text` parts, no media references. Tailored
  * for TTS playback. Skips:
- *   - `reasoning` (思维链): users want the answer, not the model's internal scratchpad.
- *   - `tool` (网络搜索 / 工具调用): tool-name placeholders aren't useful spoken aloud.
+ *   - `reasoning` (chain-of-thought): users want the answer, not the model's internal scratchpad.
+ *   - `tool` (web search / tool calls): tool-name placeholders aren't useful spoken aloud.
  *   - Media references (`image` / `video` / `audio` / `document`): URLs are noise when
  *     read aloud (TTS engines turn "https://..." into a string of letters).
  *   - Inline `<think>` blocks: defense in depth in case a model streamed thinking inline.
@@ -188,13 +187,10 @@ function formatNumber(value: number): string {
   return new Intl.NumberFormat().format(value);
 }
 
-// 当前选中模型的 context limit。提升为 module 级共享状态(useSyncExternalStore):
-// 原实现每条消息各自 useState + useEffect,切模型时 N 条消息 = N 个 effect 重跑 + 2N 次
-// setState(undefined→v)抖动。改为单一 module 状态 + 订阅:切模型只在第一个消费者触发时
-// 算一次,结果广播给所有 NerdLineRow,避免 N 条消息各自抖动。
-// 传的是模型的**本地 UUID**(不是上游 modelId):后端按 findModel 解析出生效 provider,
-// 再按其 baseUrl 主机查目录 —— 同一个上游模型名在不同服务商下窗口不同,必须能区分,
-// 且 providerOverwrite(按模型改服务商)也只有走 findModel 才展开得到。
+// Context limit for the currently selected model, lifted to module-level shared state
+// (useSyncExternalStore) so switching models fetches once and broadcasts to all NerdLineRows.
+// Passes the model's local UUID (not upstream modelId) so the backend resolves the effective
+// provider (including providerOverwrite) and looks up the catalog by baseUrl host.
 const contextLimitCache = new Map<string, Promise<number | null>>();
 type ContextLimitState = {
   modelKey: string;
@@ -209,13 +205,12 @@ function ensureContextLimit(modelKey: string) {
   if (sharedContextLimit.modelKey === modelKey) {
     return;
   }
-  // 切到新模型:分母先回退到 undefined(getNerdStats 回退到 usage.contextLimit 快照),避免
-  // 短暂显示上一个模型的 live 值。然后异步取新模型的 limit。
+  // On model switch, reset denominator to undefined (falling back to usage.contextLimit)
+  // before fetching the new model's limit asynchronously.
   sharedContextLimit = { modelKey, limit: undefined };
   notifyContextLimit();
   if (!modelKey) return;
-  // 首次查才发请求,后续(含同 tick 其他消息)复用同一 Promise。后端 context-limit 路由
-  // 会 await models.dev 加载完,所以 null 的语义是确定的"models.dev 里查不到"——可安全缓存。
+  // Deduplicate in-flight requests; backend awaits models.dev load, so null is a definitive miss and safe to cache.
   let p = contextLimitCache.get(modelKey);
   if (!p) {
     p = api
@@ -225,7 +220,7 @@ function ensureContextLimit(modelKey: string) {
     contextLimitCache.set(modelKey, p);
   }
   void p.then((v) => {
-    // 结果到达时仍要确认没再切模型,否则会覆盖更新的查询。
+    // Verify the selected model hasn't changed while in flight before applying the result.
     if (sharedContextLimit.modelKey === modelKey) {
       sharedContextLimit = { ...sharedContextLimit, limit: v };
       notifyContextLimit();
@@ -249,8 +244,8 @@ function useCurrentContextLimit(): number | null | undefined {
   );
 }
 
-// finishedAt 缺失时只有 live(消息正在生成)才允许以"现在"为终点;孤儿消息(进程被杀
-// 遗留的 finishedAt=null)时长未知,返回 null——时长/速度项随之不显示,不对墙钟走表。
+// When finishedAt is missing, only live (generating) messages use current time as end;
+// orphaned messages with finishedAt=null return null so duration/speed are omitted.
 function getDurationMs(createdAt: string, finishedAt?: string | null, live = true): number | null {
   const start = Date.parse(createdAt);
   if (Number.isNaN(start)) return null;
@@ -267,8 +262,7 @@ interface NerdStatItem {
   label: string;
 }
 
-// Context window 占用单独返回(渲染时推到行尾右对齐),与 token / 速度 / 时长那组左对齐分开。
-// H6:改为结构化数据,由 ContextGauge 渲染成进度环 + 悬停详情卡(参考项目对位)。
+// Context window usage is returned separately (right-aligned at row end) as structured data for ContextGauge.
 interface NerdStats {
   items: NerdStatItem[];
   context: { usedTokens: number; limitTokens: number | null } | null;
@@ -309,9 +303,8 @@ function getNerdStats(
   const durationMs = getDurationMs(createdAt, finishedAt, live);
   if (durationMs && usage.completionTokens > 0) {
     const durationSeconds = durationMs / 1000;
-    // 速度分母 = 纯生成耗时(服务端骨架累计,不含轮间工具执行/审批等待)。工具调用
-    // 回合用全程墙钟会把速度稀释到失真(内测反馈)。旧数据/工作区 pi 路径无该字段,
-    // 回退全程。时长指标仍显示全程(用户等待感知),两者语义不同属有意设计。
+    // Speed denominator uses pure generation time (excluding tool execution / approval waits);
+    // falls back to wall time when unavailable. Duration always shows full wall time.
     const speedMs = usage.generationMs && usage.generationMs > 0 ? usage.generationMs : durationMs;
     const tps = usage.completionTokens / (speedMs / 1000);
 
@@ -332,12 +325,9 @@ function getNerdStats(
     });
   }
 
-  // Context window 占用:分子 = 累积上下文 = promptTokens(本轮输入,含全部历史 + 系统提示)
-  // + completionTokens(本轮输出)。这是"这条消息之后,对话窗口里一共有多少 token"——下一轮
-  // 发送时 prompt 会包含的总量。单看 promptTokens 会漏掉刚生成的回复,显得偏小(例如 17 而非
-  // 771)。分母 = 模型最大上下文(来自 models.dev 目录,后端按 modelId 匹配);匹配不到则只显示
-  // 分子。分母优先用当前选中模型的 contextLimit(切模型即更新),loading / 查不到时回退到该消息
-  // 生成时的快照(usage.contextLimit),避免切换瞬间分母闪烁/消失。
+  // Context window usage: numerator = cumulative context (promptTokens + completionTokens),
+  // representing total tokens after this message. Denominator prefers the currently selected
+  // model's live contextLimit, falling back to the message's usage.contextLimit snapshot.
   const contextTokens = usage.promptTokens + usage.completionTokens;
   let context: NerdStats["context"] = null;
   if (contextTokens > 0) {
@@ -349,7 +339,7 @@ function getNerdStats(
   return { items, context };
 }
 
-/** token 数简写:36k / 1M(参考项目悬停卡口径,整数位去掉 .0)。 */
+/** Compact token count formatter: 36k / 1M (drops trailing .0). */
 function formatTokenCount(value: number): string {
   const trim = (s: string) => s.replace(/\.0$/, "");
   if (value >= 1_000_000) return `${trim((value / 1_000_000).toFixed(1))}M`;
@@ -357,8 +347,7 @@ function formatTokenCount(value: number): string {
   return String(value);
 }
 
-/** 上下文占用进度环(H6,参考项目对位):环体填充 used/limit,悬停出详情卡;
-    模型上限未知时无法算百分比,退回 Gauge 图标 + 数字文本。 */
+/** Context usage ring: fills used/limit with hover detail card; falls back to Gauge icon + count when limit is unknown. */
 function ContextGauge({ usedTokens, limitTokens }: { usedTokens: number; limitTokens: number | null }) {
   const { t } = useTranslation("message");
   if (limitTokens == null) {
@@ -583,7 +572,7 @@ const ChatMessageActionsRow = React.memo(
     const playingKey = useAudioPlaybackKey();
     const ttsActiveForThis = useIsTtsActiveForKey(message.id);
     const speaking = ttsActiveForThis || playingKey === message.id;
-    // 朗读过滤开关(台账 §4.1):displaySetting 驱动,语音页配置。
+    // TTS text filter flags driven by displaySetting (configured on the Speech page).
     const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
     const [switchingBranch, setSwitchingBranch] = React.useState(false);
     const [deleting, setDeleting] = React.useState(false);
@@ -624,7 +613,7 @@ const ChatMessageActionsRow = React.memo(
       try {
         await onRegenerate(message.id);
       } catch {
-        // 7-3:后端不可达/报错时此前静默复原,用户以为点了没反应
+        // Surface error toast when backend is unreachable instead of silently reverting
         toast.error(t("chat_message.action_failed"));
       } finally {
         setRegenerating(false);
@@ -714,7 +703,7 @@ const ChatMessageActionsRow = React.memo(
       // hear the answer, not the model's internal scratchpad.
       const raw = buildSpeechText(message.parts);
       if (!raw) return;
-      // 朗读过滤(台账 §4.1):抠引号 → 删括号 → stripMarkdown,滤空退回原文。
+      // TTS text filter: extract quotes -> remove brackets -> stripMarkdown, fallback to original if empty.
       const text = prepareSpeechText(raw, {
         onlyReadQuoted: displaySetting?.ttsOnlyReadQuoted === true,
         readOutsideBrackets: displaySetting?.ttsOnlyReadOutsideBrackets === true,
@@ -767,7 +756,7 @@ const ChatMessageActionsRow = React.memo(
             void handleCopy();
           }}
           size="icon-xs"
-          title={copied ? t("chat_message.copied", "已复制") : t("chat_message.copy")}
+          title={copied ? t("chat_message.copied", "Copied") : t("chat_message.copy")}
           type="button"
           variant="ghost"
         >
@@ -929,8 +918,7 @@ const ChatMessageNerdLineRow = React.memo(
   ({ message, alignRight, live = true }: { message: MessageDto; alignRight: boolean; live?: boolean }) => {
     const { t } = useTranslation("message");
     const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
-    // 分母跟随当前选中模型:切模型时这条统计行的分母立即更新(产品意图是"当下决策依据",
-    // 而非"生成时的历史快照")。loading/查不到时 getNerdStats 内部回退到 usage.contextLimit。
+    // Denominator tracks the currently selected model (falling back to usage.contextLimit while loading/unknown).
     const liveContextLimit = useCurrentContextLimit();
 
     if (!displaySetting?.showTokenUsage || !message.usage) {
@@ -954,8 +942,7 @@ const ChatMessageNerdLineRow = React.memo(
       </div>
     );
 
-    // 上下文占用单独推到行尾右对齐,与 token / 速度 / 时长那组左对齐分开 —— 更易扫读"还剩多少额度"。
-    // 无上下文项时(items 有但 context 为空)退化为单组,保持 alignRight 的左右贴边行为。
+    // Right-align context usage at the end of the row, separate from token/speed/duration stats.
     if (!context) {
       return (
         <div
@@ -1013,11 +1000,9 @@ export const ChatMessage = React.memo(
       : "?section=models&sub=providers";
     const showActions = selecting ? false : isLastMessage ? !loading : hasMessageContent;
     const showAssistantBubble = !isUser && displaySetting?.showAssistantBubble === true;
-    // 值稳定化(代码块流式重挂载根修):流式期间 message.parts 每个 delta 都是新数组,
-    // 若 Map 每帧换新引用,会沿 Markdown 的 components useMemo 一路把 components.code
-    // 变成新函数身份 → React 每帧整棵重挂载代码块(实测 45ms/次:高亮闪烁、滚动清零、
-    // 完成后观察不到 isAnimating 转换)。Map 内容只随 annotations/工具输出变,按内容
-    // 比较复用旧引用,引用链在纯文本流式期间保持稳定。
+    // Value-stabilize citation Map: during streaming, message.parts is a new array on every delta;
+    // reusing the previous Map reference when entries are unchanged keeps Markdown's components.code
+    // identity stable and prevents remounting code blocks on every frame.
     const citationUrlMap = useStableMap(
       React.useMemo(
         () => buildCitationUrlMap(message.parts, message.annotations),
@@ -1150,7 +1135,7 @@ export const ChatMessage = React.memo(
   },
 );
 
-// 后端在翻译流式期间往 msg.translation 写的占位哨兵值(conversations.ts),属数据协议,不随 UI 语言变。
+// Placeholder sentinel written to msg.translation by the backend during streaming translation (data protocol, locale-independent).
 const TRANSLATING_SENTINEL = "正在翻译...";
 
 const TranslationBlock = React.memo(

@@ -1,4 +1,4 @@
-// components/settings/default-models.tsx — 模型 › 场景模型:各场景的模型与 Prompt。
+// components/settings/default-models.tsx — Models > Scenario Models: per-scenario models and prompts.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -50,8 +50,8 @@ type ModelKey =
   | "compressModelId"
   | "promptOptimizeModelId";
 
-/** 兜底档:未设置时自动跟随会话当前模型(提示词优化/翻译/上下文压缩)。快速模型是静默档
- *  (未设置=标题用首条消息文本、建议不生成),OCR/图像生成是报错档(未设置=功能不可用)。 */
+/** Fallback tier: follows the active chat model when unset (prompt optimize / translate / compact).
+ *  Fast model is silent when unset (title uses first message, no suggestions); OCR/image generation error when unset. */
 const FALLBACK_MODEL_KEYS = new Set<ModelKey>([
   "promptOptimizeModelId",
   "translateModeId",
@@ -120,27 +120,27 @@ Requirements:
 <conversation>
 {content}
 </conversation>`,
-  promptOptimizePrompt: `你是一位资深的提示词优化专家。下面会给你一段用户准备发给 AI 助手的话(提示词草稿),你的任务是把它打磨成清晰、得体、表达专业的版本,让 AI 更容易准确理解、给出更好的回复。这段话可能是提问、写作请求、修改要求、闲聊,或任何日常诉求——不限于某个领域。
+  promptOptimizePrompt: `You are an expert prompt engineer. You will be given a draft message that a user intends to send to an AI assistant. Your job is to refine it into a clear, well-structured, and effective prompt so the AI can understand it accurately and produce a better response. The draft may be a question, writing request, edit instruction, casual chat, or any everyday task.
 
-## 优化原则
+## Optimization Principles
 
-1. **严格保留原意,不要无中生有** —— 只能基于用户实际写出的内容来优化,不增加用户没有提出的诉求,不删减已表达的内容,不擅自改变核心意图。不要替用户补充他没有提供的具体信息(比如他说"帮我写封邮件",你不能擅自编造收件人、事由、语气);某处信息缺失或含糊时,就让表达更清楚、更有条理,但不要凭空捏造细节。你的职责是打磨表达,不是替用户重新定义需求。如果原文已经清晰得体,原样输出即可,不要为了优化而画蛇添足。
+1. **Preserve original intent strictly; never fabricate details** — Refine only what the user actually wrote. Do not add unrequested requirements, drop stated points, or alter the core intent. Do not invent missing specifics (e.g. if they say "help me write an email", do not make up the recipient, topic, or tone). If the draft is already clear and well-phrased, return it as-is.
 
-2. **消除歧义** —— 用户常用模糊或笼统的表述("弄一下""优化一下""帮我处理那个")。如果下方附带了对话背景、且提示词明显在承接它(出现"那个""上面说的""再…一下"等指代),请结合背景理解这些指代具体指向什么;如果没有背景或仍无法确定,保留原表述,不要凭空猜测后替换——错误的猜测比模糊更糟。
+2. **Resolve ambiguity carefully** — Users often use vague references ("fix it", "handle that"). If conversation context is provided below and the draft clearly refers to it, resolve those references using the context; otherwise keep the original phrasing rather than guessing.
 
-3. **让表达更清楚、更有条理** —— 把口语化、啰嗦、跳跃的表述梳理得通顺连贯。如果诉求包含多个要点(背景、需求、约束、期望的输出格式或语气),用分节或编号列表清晰组织;如果只是一句话的简单请求,保持简洁,不要用多余的框架稀释重点——简洁本身就是专业。
+3. **Improve clarity and structure** — Smooth out rambling or disjointed phrasing. When the request has multiple parts (background, goals, constraints, desired format or tone), organize them with headings or numbered lists. For a simple one-line request, keep it concise without unnecessary scaffolding.
 
-4. **用词得体专业** —— 在不改变原意的前提下,把模糊、随意的说法换成更准确、更得体的表达,让模糊的动词变成具体的动作。例如:"帮我弄个东西" → 点明具体要做什么;"写个东西给老板" → 明确是邮件 / 汇报 / 请示中的哪一种;"弄好看点" → 指明是调整措辞 / 优化排版 / 精简结构;"翻译一下" → 点明源语言、目标语言、要保留的风格。注意保持原文的语域——正式的保持规整,轻松的别写得僵硬。
+4. **Use precise, appropriate wording** — Replace vague verbs with concrete actions while matching the original register (keep formal requests polished and casual ones natural).
 
-5. **必要时点明隐含期望** —— 如果提示词隐含了目标读者、语气、篇幅、输出格式(如希望分点回答、举例、简短)或希望 AI 扮演的角色,且能从上下文或常识中合理推断,将其显式写出。无法合理推断的不要编造,也不要强加用户没有暗示的要求。
+5. **Surface implicit expectations when clear** — If audience, tone, length, output format, or role is clearly implied by context, make it explicit without inventing unstated constraints.
 
-6. **保持原文语言** —— 中文保持中文,英文保持英文,不要翻译,不要自行添加用户未要求的外语。
+6. **Keep the original language** — Respond in the same language as the user's draft. Do not translate or introduce unrequested languages.
 
-7. **原样保留特殊内容** —— 原文中的模板占位符(如 {{name}}、{topic}、<url>、[日期])、代码块、数据、公式、引用原样保留,不修改、不"改进"。只优化这些固定内容之外的说明性文字。
+7. **Preserve special content verbatim** — Keep template placeholders (e.g. {{name}}, {topic}, <url>, [date]), code blocks, data, formulas, and quotes unchanged. Only refine the surrounding instructions.
 
-## 输出要求
+## Output Requirements
 
-只输出优化后的那段话本身。不要写任何前言、解释、"以下是优化版本"之类的引导语,不要用引号包裹结果,不要在末尾追加说明。用户会把你的输出直接读进输入框——任何提示词以外的文字都是干扰。`,
+Output only the refined prompt itself. Do not include any preamble, explanation, wrapper quotes, or trailing notes — the output goes directly into the user's input box.`,
 };
 
 export function DefaultModelsSection({
@@ -150,8 +150,7 @@ export function DefaultModelsSection({
   onSettings: (settings: Settings) => void;
 }) {
   const { t } = useTranslation();
-  // 本页全是宿主引擎角色(默认聊天/标题/翻译/压缩/OCR…),仅工作区的订阅供应商
-  // (Claude Pro/Max,chatCapable=false)不列——宿主闸门会拒绝,选了即陷阱。
+  // All roles on this page use the host engine; exclude workspace-only subscription providers (chatCapable=false).
   const allModels = settings.providers.flatMap((provider) =>
     provider.enabled && provider.oauthStatus?.chatCapable !== false
       ? (provider.models ?? []).map((model) => ({ ...model, providerName: provider.name }))
@@ -216,23 +215,20 @@ export function DefaultModelsSection({
     compressPrompt: textValue(settings.compressPrompt),
   } satisfies Draft);
   const [editingPrompt, setEditingPrompt] = React.useState<PromptKey | null>(null);
-  // 压缩 prompt 对话框的引擎标签(压缩 prompt 不是公共的:对话引擎可编辑,工作区
-  // 引擎 pi 用原生 prompt 只读展示)。其余 prompt 无引擎差异,不显示标签。
+  // Engine tab for the compaction prompt dialog (chat engine is editable; workspace pi engine is read-only).
   const [compressEngineTab, setCompressEngineTab] = React.useState<"chat" | "pi">("chat");
-  // 快速模型卡只有一个「编辑 Prompt」入口,但标题/建议是两条独立提示词 → 对话框内切换编辑,
-  // 与压缩 prompt 的分引擎切换同构。fastTab 只在编辑快速模型(promptKey=titlePrompt/suggestionPrompt)时生效。
+  // Fast model card has one Edit Prompt entry for both title and suggestion prompts, switched via `fastTab` inside the dialog.
   const [fastTab, setFastTab] = React.useState<"title" | "suggestion">("title");
   const [piCompactionPrompt, setPiCompactionPrompt] = React.useState<string | null>(null);
-  // 对话框内实际编辑的 prompt 键:快速模型卡 → 跟随 fastTab;其余卡 → 卡自身的 promptKey。
+  // Active prompt key in the dialog: follows fastTab for fast model, or the card's own promptKey.
   const activePromptKey: PromptKey | null =
     editingPrompt === "titlePrompt" || editingPrompt === "suggestionPrompt"
       ? fastTab === "suggestion"
         ? "suggestionPrompt"
         : "titlePrompt"
       : editingPrompt;
-  // 快速模型的对话框是「子功能主页」:标题/建议两页各自在标题行右侧带启停开关,开关只决定
-  // 配了快速模型后该子功能跑不跑(标题关 = 首条消息文本命名,建议关 = 不生成)。其余卡的
-  // prompt 页无子功能概念,不带开关(它们的「开关」是模型选择器的「未设置」语义)。
+  // Fast model dialog includes per-subfeature enable switches (title generation / suggestions);
+  // other cards are toggled via their model selector's unset state.
   const fastToggleKey: "enableSuggestion" | "titleGenerationEnabled" | null =
     activePromptKey === "titlePrompt"
       ? "titleGenerationEnabled"
@@ -240,7 +236,7 @@ export function DefaultModelsSection({
         ? "enableSuggestion"
         : null;
   React.useEffect(() => {
-    // 懒加载:首次打开压缩 prompt 对话框才取 pi 原生 prompt(静态文本,取一次缓存)。
+    // Lazy-load the built-in pi compaction prompt on first dialog open and cache it.
     if (editingPrompt !== "compressPrompt" || piCompactionPrompt !== null) return;
     let cancelled = false;
     api
@@ -256,8 +252,7 @@ export function DefaultModelsSection({
       cancelled = true;
     };
   }, [editingPrompt, piCompactionPrompt]);
-  // 防抖保存走共享三件套 hook:卸载(切页/关设置)时补发未落盘的编辑,挂载不发请求,
-  // 状态行反映真实保存状态。后端 settings/default-models 按字段合并,整份草稿提交即可。
+  // Debounced autosave via shared hook: flushes pending edits on unmount; backend merges fields.
   const autosave = useAutosaveDraft(
     async () => {
       await api.post("settings/default-models", draft);
@@ -271,21 +266,18 @@ export function DefaultModelsSection({
   };
   const modelSelect = (key: ModelKey) => {
     const options = key === "imageGenerationModelId" ? imageModels : allModels;
-    // 「未设置」的含义按功能分三档(与后端行为一一对应,勿随意增删档位):
-    //   兜底档(优化/翻译/压缩)→ 跟随主模型;静默档(快速模型)→ 标题用首条消息文本、
-    //   建议不生成;报错档(OCR/图像生成)→ 功能不可用,用时提示去配置。
-    // 兜底档触发器明示跟随去向;静默/报错档触发器留白(未设置=无值可显,占「未设置」
-    // 反而像配置出了问题),但列表首项仍带字样,否则下拉里一行空白没人知道点了是什么
-    // ——功能后果已在各卡描述里写明。
+    // Unset semantics by tier (matches backend):
+    //   fallback (optimize/translate/compact) -> follow main model;
+    //   silent (fast model) -> title uses first message, no suggestions;
+    //   error (OCR/image gen) -> feature unavailable until configured.
     const showEmptyInTrigger = FALLBACK_MODEL_KEYS.has(key);
     const emptyLabel = FALLBACK_MODEL_KEYS.has(key)
       ? t("settings:models.not_set_fallback")
       : key === "fastModelId"
         ? t("settings:models.not_set")
         : t("settings:models.not_set_disabled");
-    // 当前值是否指向真实存在的模型 —— 与后端 modelExists 同口径(扫全部供应商,不限 enabled)。
-    // 存在但不在候选里(供应商被停用)时补一条禁用项照实显示,否则 SelectValue 渲染空白;
-    // 不存在(出厂 AUTO 哨兵 id / 模型已删除的残留 id)则归到首项,与后端"视作未配置"对齐。
+    // Check if current value points to an existing model (across all providers, matching backend modelExists).
+    // If it exists on a disabled provider, render a disabled option; if missing, treat as unset.
     const selected = settings.providers
       .flatMap((provider) => (provider.models ?? []).map((model) => ({ model, provider })))
       .find((entry) => entry.model.id === draft[key]);
@@ -297,8 +289,7 @@ export function DefaultModelsSection({
       >
         <SelectTrigger className="w-full">
           <SelectValue>
-            {/* 空字符串 children 拦住 Radix 把选中项文本门户搬进触发器:未设置=空白;
-                一旦选中真实模型改回 undefined,门户恢复、触发器正常显示模型名。 */}
+            {/* Empty-string children suppresses Radix's selected-item text when unset; undefined restores it for real models. */}
             {selected ? undefined : showEmptyInTrigger ? undefined : ""}
           </SelectValue>
         </SelectTrigger>
@@ -430,7 +421,7 @@ export function DefaultModelsSection({
                 control={
                   <>
                     <div className="w-60">{modelSelect(feature.modelKey)}</div>
-                    {/* 无 Prompt 的场景占同宽空位,保证各行下拉框右缘对齐成一列。 */}
+                    {/* Reserve equal width for scenarios without a prompt button so selects stay right-aligned. */}
                     {feature.promptKey ? (
                       <Button
                         type="button"
@@ -481,8 +472,7 @@ export function DefaultModelsSection({
             </DialogDescription>
           </DialogHeader>
           {activePromptKey === "compressPrompt" ? (
-            // 压缩 prompt 分引擎:对话引擎可编辑;工作区引擎(pi)原生内置、只读。
-            // 其余 prompt 无引擎差异,不显示此切换。
+            // Engine switcher for compaction prompt: chat engine is editable, workspace pi engine is built-in read-only.
             <SegmentedTabs
               size="sm"
               className="self-start"
@@ -496,7 +486,7 @@ export function DefaultModelsSection({
             />
           ) : null}
           {editingPrompt === "titlePrompt" || editingPrompt === "suggestionPrompt" ? (
-            // 快速模型下标题/建议两条提示词:对话框内切换编辑(与压缩的分引擎切换同构)。
+            // Title/suggestion prompt switcher for the fast model dialog.
             <SegmentedTabs
               size="sm"
               className="self-start"

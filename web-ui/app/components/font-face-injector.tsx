@@ -10,16 +10,16 @@ import {
 import { useSettingsStore } from "~/stores/app-store";
 import type { FontEntry } from "~/types/font";
 
-// 把 builtin + custom 字体的 @font-face 规则注入 <head>。系统字体不需要(浏览器已能用)。
-// 浏览器对 @font-face 懒加载——只有渲染用到字形时才真正下载文件,所以一次全注入不浪费带宽。
-// 关键不变式:@font-face 的 font-family 名 === 后端 FontEntry.cssName === family 链首项,
-// 这样 CSS 变量里写的 family 才能命中 @font-face 规则触发加载。
-// 多字重字体(HarmonyOS Sans 6 个字重)共享同一 font-family,每条规则声明对应 font-weight,
-// 浏览器遇到 font-weight:700 自动挑 Bold 文件,而非用 Regular 合成假粗体。
+// Inject @font-face rules for builtin + custom fonts into <head> (system fonts need none).
+// Browsers lazy-load @font-face only when glyphs are rendered, so injecting all costs no bandwidth.
+// Invariant: @font-face font-family === server FontEntry.cssName === first item in family chain.
+
+// Multi-weight fonts (e.g. HarmonyOS Sans) share one font-family with per-weight rules.
+
 //
-// 另注入"中文字体覆盖"合成族(原理见 lib/font-chain.ts):为界面/对话当前选定的中文字体
-// 各生成一个 unicode-range 限定 CJK 的 @font-face,root.tsx 把它放在 font-family 链首,
-// 保证中文字形走中文字体、拉丁字形穿透到英文字体。
+// Also inject synthetic CJK override families (unicode-range limited to CJK; see lib/font-chain.ts)
+// placed first in root.tsx font-family chains so CJK uses CJK font and Latin falls through.
+
 export function FontFaceInjector() {
   const { data } = useFontCatalog();
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);

@@ -1,5 +1,5 @@
-// components/settings/providers/test-panel.tsx — 供应商详情 › 测试:选模型 + 三模式连通性测试(聊天模型)
-// 或生图测试(IMAGE 模型)。按供应商 key 重挂载,切换供应商即清空上一个的测试结果。
+// components/settings/providers/test-panel.tsx — Provider Detail > Test: model selector + connectivity/image tests.
+// Remounts per provider key so switching providers clears previous results.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -40,7 +40,7 @@ export function ProviderTestPanel({
 }: {
   draft: ProviderProfile;
   fetchedModels: ProviderModel[];
-  /** 测试前确保服务端拿到当前草稿(无条件落一次)。 */
+  /** Ensure the server has the latest draft before running tests. */
   onBeforeTest: () => Promise<void>;
   onSettings: (settings: Settings) => void;
 }) {
@@ -58,7 +58,7 @@ export function ProviderTestPanel({
     modelId: string;
     prompt: string;
   } | null>(null);
-  // 刚拉取到上游列表时默认测第一个上游模型(而不是沿用已启用列表里的旧选择)。
+  // Default to the first fetched upstream model when a fresh list is loaded.
   React.useEffect(() => {
     const first = fetchedModels.find((model) => model.modelId !== "auto")?.modelId;
     if (first) setTestModelId(first);
@@ -260,7 +260,7 @@ export function ProviderTestPanel({
 
   return (
     <SettingsGroup title={t("settings:providers.test_title")} fields>
-      {/* 先选模型再测:下拉与「测试」同排,顺序即操作顺序。 */}
+      {/* Model selector and Test button in the same row */}
       <SettingsRows className="-mt-3">
         <SettingsRow
           label={t("settings:providers.test_model")}

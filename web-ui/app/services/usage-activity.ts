@@ -1,18 +1,14 @@
-// 使用时长活动信标(专题6;C3 复查:升级为前端权威计量)。
+// Usage duration activity beacon (Topic 6; upgraded to frontend-authoritative metering).
 //
-// 使用时长的口径是"用户实际在用",判据为窗口可见且聚焦——托盘常驻、后台标签页、
-// 无头部署都不该计时。本模块权威计量真实聚焦时长:维护当前聚焦段起点,聚焦期间
-// 每 1 分钟收割一次(把已聚焦毫秒数随信标上报并推进起点),失焦/隐藏瞬间收割尾段。
-// 后端只做钳制累加,不再用"信标间隔≈活跃时长"的启发式——旧法突发首拍固定记 60s、
-// ≤90s 失焦间隔全额计入,碎片化使用(频繁切窗)高估可达 2 倍。
+// Measures actual active usage (window visible and focused — excludes tray, background tabs, headless).
+// Tracks the current focused span start, harvests elapsed ms every 1 minute while focused, and flushes
+// the tail on blur/hide. Backend only clamps and sums instead of estimating from beacon intervals.
 //
-// 信标纯 fire-and-forget:失败静默,不重试、不提示——统计信号永远不该打扰用户。
-// 性能:全部开销是三个窗口事件里的 Date.now() 记账 + 聚焦期间每分钟一个回环微型
-// POST,无失焦期轮询,较旧实现零新增常驻负担。
+// Fire-and-forget: silent on failure, no retries or alerts.
+// Overhead is just Date.now() bookkeeping on 3 window events + 1 tiny POST/min while focused.
 //
-// 多窗口时同一时刻至多一个窗口聚焦,各自上报的聚焦段天然不重叠,总和≈墙钟时间。
-// 应用直接退出时最后一个未满分钟的尾段会丢(轻微低估,方向安全);最小化到托盘走
-// visibilitychange 隐藏路径,尾段被正常收割。
+// With multiple windows, at most one is focused at a time so spans don't overlap.
+// Hard exit drops at most the final partial minute; minimizing to tray triggers visibilitychange and flushes.
 import api from "./api";
 
 const BEACON_INTERVAL_MS = 60 * 1000;
@@ -25,7 +21,7 @@ function isWindowActive(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
 }
 
-/** 收割当前聚焦段:返回段起点以来的毫秒数,并把起点推进到现在。未聚焦时返回 0。 */
+/** Harvest elapsed ms since focus span start and advance start to now. Returns 0 if unfocused. */
 function harvestFocusedMs(): number {
   if (activeSince === null) return 0;
   const now = Date.now();
@@ -40,8 +36,7 @@ function flushBeacon(): void {
   void api.post("activity", { ms }).catch(() => {});
 }
 
-/** 定时拍。D8(复查)硬化:焦点事件万一丢失(OS 级异常),此处自愈——丢弃本段
- *  (方向安全的低估,至多一拍)并停表,否则未聚焦时间会被计入后续每一拍。 */
+/** Periodic tick. Self-heals if an OS focus event was missed by dropping the span and stopping the timer. */
 function onBeaconTick(): void {
   if (!isWindowActive()) {
     if (timer !== null) {
@@ -62,12 +57,12 @@ function syncBeaconLoop(): void {
   } else if (timer !== null) {
     window.clearInterval(timer);
     timer = null;
-    flushBeacon(); // 失焦瞬间收割尾段(activeSince 此刻仍指向段内)
+    flushBeacon(); // Flush tail span on blur (activeSince still points inside span)
     activeSince = null;
   }
 }
 
-/** 建立活动信标(幂等)。跑满页面生命周期,不提供停止句柄。 */
+/** Start the activity beacon (idempotent). Runs for the lifetime of the page. */
 export function startUsageActivityBeacon(): void {
   if (started || typeof document === "undefined") return;
   started = true;

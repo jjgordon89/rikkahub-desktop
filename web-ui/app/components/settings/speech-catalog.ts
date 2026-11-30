@@ -1,9 +1,6 @@
-// components/settings/speech-catalog.ts — 语音服务目录:各 TTS/ASR 类型的默认模板、可读名与
-// 配置字段声明。详情页按声明渲染(基础区 / 高级设置),新增服务商只登记一行表项,不写 JSX。
-//
-// 默认模板与后端 media/tts.ts defaultTtsProvider、media/asr.ts defaultAsrProvider 逐字对齐
-// (后端是落盘兜底),改默认值须两端同步。type 是跨端共享枚举(PC 备份会被 APP 解码),
-// 新增类型必须逐字等于 APP 的 @SerialName。
+// components/settings/speech-catalog.ts — Speech provider catalog: default templates, display names,
+// and config field schemas for TTS/ASR. Defaults must stay in sync with backend media/tts.ts & media/asr.ts,
+// and `type` values must match Android's @SerialName for backup compatibility.
 
 import { createId } from "~/lib/id";
 import type { AsrProviderProfile, AsrProviderType, TtsProviderProfile, TtsProviderType } from "~/types";
@@ -12,7 +9,7 @@ export type SpeechFieldSection = "basic" | "advanced";
 
 export interface SpeechOption {
   value: string;
-  /** 字面标签(品牌名、音色 ID 等不翻译的值);缺省显示 value。 */
+  /** Literal label (brand names, voice IDs, etc. not translated); defaults to value. */
   label?: string;
   labelKey?: string;
 }
@@ -33,10 +30,10 @@ export type SpeechField =
       options: (draft: Record<string, unknown>) => readonly SpeechOption[];
       fallback: string;
       placeholderKey?: string;
-      /** 存储为数字(采样率等),选项值以字符串承载。 */
+      /** Stored as a number (e.g. sample rate), with option values carried as strings. */
       numeric?: boolean;
     })
-  /** 预设下拉 + 「自定义」时出现输入框(克隆音色等预设表外的值)。 */
+  /** Preset dropdown with a Custom input fallback (e.g. cloned voice IDs). */
   | (FieldBase & { kind: "preset"; presets: readonly string[] })
   | (FieldBase & { kind: "slider"; min: number; max: number; step: number; fallback: number })
   | (FieldBase & { kind: "switch"; fallback: boolean });
@@ -47,7 +44,7 @@ const literal = (values: readonly string[]): SpeechOption[] => values.map((value
 // TTS
 // ---------------------------------------------------------------------------------------------
 
-// 音色等预设表取自 APP TTSProviderConfigure.kt(下拉而非自由输入:拼错会让服务商静默 400/422)。
+// Voice presets from Android TTSProviderConfigure.kt (dropdown avoids typos causing silent 400/422).
 const TTS_VOICES_OPENAI = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"] as const;
 const TTS_VOICES_GROQ = ["austin", "natalie", "kailin"] as const;
 const TTS_VOICES_XAI = ["eve", "ara", "rex", "sal", "leo"] as const;
@@ -65,7 +62,7 @@ const TTS_VOICES_MINIMAX = [
   "cartoon_pig",
 ] as const;
 const TTS_EMOTIONS_MINIMAX = ["calm", "happy", "sad", "angry", "fearful", "disgusted", "surprised"] as const;
-// qwen-audio-3.0:音色按 model 分两组(对齐 APP TTSProviderConfigure.kt:591)。
+// qwen-audio-3.0: voices split into two groups by model (matches Android TTSProviderConfigure.kt:591).
 const TTS_VOICES_QWEN_BY_MODEL: Record<string, readonly string[]> = {
   "qwen-audio-3.0-tts-plus": ["longanlingxin", "longanlufeng"],
   "qwen-audio-3.0-tts-flash": [
@@ -86,39 +83,39 @@ const TTS_VOICES_QWEN_BY_MODEL: Record<string, readonly string[]> = {
 const TTS_FORMATS_QWEN = ["wav", "mp3", "pcm", "opus"] as const;
 const TTS_SAMPLE_RATES_QWEN = [8000, 16000, 22050, 24000, 44100, 48000] as const;
 const TTS_VOICES_MIMO = ["mimo_default", "冰糖", "茉莉", "苏打", "白桦", "Mia", "Chloe", "Milo", "Dean"] as const;
-// step(阶跃)音色:中文标签 + voice-id(对齐 APP TTSProviderConfigure.kt:1108)。
+// StepFun voices: [voiceId, label] (matches Android TTSProviderConfigure.kt:1108).
 const TTS_VOICES_STEP: SpeechOption[] = [
-  ["elegantgentle-female", "气质温婉"],
-  ["livelybreezy-female", "活力轻快"],
-  ["energeticconfident-female", "活力自信"],
-  ["jingdiannvsheng", "经典女声"],
-  ["wenroushunv", "温柔熟女"],
-  ["tianmeinvsheng", "甜美女声"],
-  ["qingchunshaonv", "清纯少女"],
-  ["wenrounvsheng", "温柔女声"],
-  ["ruanmengnvsheng", "软萌女生"],
-  ["youyanvsheng", "优雅女生"],
-  ["lengyanyujie", "冷艳御姐"],
-  ["shuangkuaijiejie", "爽快姐姐"],
-  ["wenjingxuejie", "文静学姐"],
-  ["linjiajiejie", "邻家姐姐"],
-  ["linjiameimei", "邻家妹妹"],
-  ["zhixingjiejie", "知性姐姐"],
-  ["cixingnansheng", "磁性男声"],
-  ["wenrounansheng", "温柔男声"],
-  ["yuanqinansheng", "元气男声"],
-  ["zhengpaiqingnian", "正派青年"],
-  ["ruyananshi", "儒雅男士"],
-  ["boyinnansheng", "播音男声"],
-  ["shenchennanyin", "深沉男音"],
-  ["shuangkuainansheng", "爽快男声"],
-  ["ganliannvsheng", "干练女声"],
-  ["qinhenvsheng", "亲切女声"],
-  ["huolinvsheng", "活力女声"],
-  ["jilingshaonv", "机灵少女"],
-  ["yuanqishaonv", "元气少女"],
-  ["wenrougongzi", "温柔公子"],
-  ["qingniandaxuesheng", "青年大学生"],
+  ["elegantgentle-female", "Elegant & Gentle"],
+  ["livelybreezy-female", "Lively & Breezy"],
+  ["energeticconfident-female", "Energetic & Confident"],
+  ["jingdiannvsheng", "Classic Female"],
+  ["wenroushunv", "Gentle Mature Female"],
+  ["tianmeinvsheng", "Sweet Female"],
+  ["qingchunshaonv", "Pure Young Female"],
+  ["wenrounvsheng", "Gentle Female"],
+  ["ruanmengnvsheng", "Soft Cute Female"],
+  ["youyanvsheng", "Graceful Female"],
+  ["lengyanyujie", "Cool & Regal Female"],
+  ["shuangkuaijiejie", "Candid Older Sister"],
+  ["wenjingxuejie", "Quiet Senior Sister"],
+  ["linjiajiejie", "Girl Next Door (Older)"],
+  ["linjiameimei", "Girl Next Door (Younger)"],
+  ["zhixingjiejie", "Intellectual Female"],
+  ["cixingnansheng", "Magnetic Male"],
+  ["wenrounansheng", "Gentle Male"],
+  ["yuanqinansheng", "Upbeat Male"],
+  ["zhengpaiqingnian", "Earnest Young Male"],
+  ["ruyananshi", "Refined Gentleman"],
+  ["boyinnansheng", "Broadcaster Male"],
+  ["shenchennanyin", "Deep Male"],
+  ["shuangkuainansheng", "Candid Male"],
+  ["ganliannvsheng", "Crisp & Capable Female"],
+  ["qinhenvsheng", "Warm & Friendly Female"],
+  ["huolinvsheng", "Energetic Female"],
+  ["jilingshaonv", "Clever Young Female"],
+  ["yuanqishaonv", "Spirited Young Female"],
+  ["wenrougongzi", "Gentle Young Noble"],
+  ["qingniandaxuesheng", "College Student"],
 ].map(([value, name]) => ({ value, label: `${name} (${value})` }));
 const TTS_FORMATS_STEP = ["mp3", "wav", "pcm", "opus", "flac"] as const;
 const TTS_SAMPLE_RATES_STEP = [8000, 16000, 22050, 24000] as const;
@@ -175,14 +172,14 @@ const ttsSpeed = (hintKey: string): SpeechField => ({
 });
 
 interface TtsSpec {
-  /** 品牌名不翻译;只有「系统语音」走 i18n。 */
+  /** Brand names are not translated; only System TTS uses i18n. */
   label?: string;
   labelKey?: string;
   template: () => Omit<TtsProviderProfile, "id">;
   fields: SpeechField[];
 }
 
-/** 「新增」菜单顺序即本表顺序(对齐 APP 类型列表)。 */
+/** Add menu order follows this table (matches Android provider list). */
 export const TTS_CATALOG: Record<string, TtsSpec> = {
   system: {
     labelKey: "settings:speech.type_system",
@@ -255,14 +252,14 @@ export const TTS_CATALOG: Record<string, TtsSpec> = {
     fields: [
       ...TTS_CONNECTION,
       ttsModel,
-      // 克隆音色得到的是预设表外的 voice_id,故预设下拉 + 「自定义」输入。
+      // Cloned voices use custom voice_ids outside presets, so use preset dropdown + custom input.
       { key: "voiceId", kind: "preset", labelKey: "settings:speech.field.voice_id", section: "basic", presets: TTS_VOICES_MINIMAX },
       {
         key: "emotion",
         kind: "select",
         labelKey: "settings:speech.field.emotion",
         section: "advanced",
-        // 空串 = 不下发 emotion,由 MiniMax 按文本自定。
+        // Empty string = omit emotion and let MiniMax decide from text.
         options: () => [{ value: "", labelKey: "settings:speech.emotion_auto" }, ...literal(TTS_EMOTIONS_MINIMAX)],
         fallback: "",
         placeholderKey: "settings:speech.select_emotion",
@@ -276,7 +273,7 @@ export const TTS_CATALOG: Record<string, TtsSpec> = {
       type: "qwen",
       name: "Qwen TTS",
       apiKey: "",
-      // baseUrl 含 {WorkspaceId} 占位符,用户须替换为阿里云百炼业务空间 ID。
+      // baseUrl contains {WorkspaceId} placeholder for the user's Alibaba Bailian workspace ID.
       baseUrl: "https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api/v1",
       model: "qwen-audio-3.0-tts-flash",
       voice: "longanhuan_v3.6",
@@ -562,7 +559,7 @@ export const TTS_CATALOG: Record<string, TtsSpec> = {
     }),
     fields: [
       ...TTS_CONNECTION,
-      // 资源 ID 与控制台开通的服务绑定,填错是 403 的最常见来源,故放基础区。
+      // Resource ID is bound to the enabled console service; wrong value causes 403, so keep in Basic.
       {
         key: "resourceId",
         kind: "text",
@@ -594,7 +591,7 @@ export const TTS_CATALOG: Record<string, TtsSpec> = {
   },
 };
 
-/** APP 独有、本端尚未实现的类型(原样保留以便回传):只给通用连接字段。 */
+/** Android-only types not yet implemented here (preserved for round-trip): generic fields only. */
 const TTS_UNKNOWN_FIELDS: SpeechField[] = [...TTS_CONNECTION, ttsModel];
 
 export const TTS_TYPES = Object.keys(TTS_CATALOG) as TtsProviderType[];
@@ -609,7 +606,7 @@ export function ttsFields(type: string): SpeechField[] {
 
 export function createTtsProvider(type: TtsProviderType): TtsProviderProfile {
   const template = ttsSpec(type)?.template() ?? { type, name: type, apiKey: "", baseUrl: "" };
-  // 系统语音全局唯一,固定 id(与后端 defaultTtsProvider 一致)。
+  // System TTS is a global singleton with fixed id (matches backend defaultTtsProvider).
   const id = type === "system" ? "026a01a2-c3a0-4fd5-8075-80e03bdef200" : createId();
   return { ...template, id } as TtsProviderProfile;
 }
@@ -774,8 +771,8 @@ export function createAsrProvider(type: AsrProviderType): AsrProviderProfile {
 }
 
 /**
- * 高级区里是否有偏离该类型默认模板的值——收起时据此亮提示点,
- * 免得默认折叠把用户自己调过的参数藏起来。
+ * Returns true if any advanced field differs from the type's default template,
+ * used to show an indicator dot when Advanced Settings is collapsed.
  */
 export function hasCustomizedAdvanced(
   draft: Record<string, unknown>,

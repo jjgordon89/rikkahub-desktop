@@ -26,9 +26,9 @@ export type UpdateInfo = {
   fileName: string;
   size: number;
   cachedInstallerPath?: string | null;
-  /** 运行平台，决定走哪种更新应用流程（win→NSIS 安装器，linux→二进制替换）。 */
+  /** Runtime platform, determining the update flow (win -> NSIS installer, linux -> binary replace). */
   platform?: "win" | "mac" | "linux";
-  /** 容器化部署（Docker 等）无法原地更新，前端改为提示 docker pull。 */
+  /** Containerized deployments (e.g. Docker) cannot self-update; prompt docker pull instead. */
   containerized?: boolean;
 };
 
@@ -76,9 +76,9 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
     setDownloadedBytes(0);
     setTotalBytes(0);
     try {
-      // 后端用 text/event-stream 流式推 {type:"progress"|"done"|"error"}。fetch + ReadableStream
-      // 解析每个事件实时更新进度条——之前 XHR 监听响应进度,但后端 arrayBuffer 下完才返回,
-      // 下载期间一个字节都不吐,进度条自然不动。
+      // Backend streams {type:"progress"|"done"|"error"} over text/event-stream; parse via
+      // fetch + ReadableStream for real-time progress bar updates.
+      
       const res = await fetch(appendWebAuthQuery("/api/update/download"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },

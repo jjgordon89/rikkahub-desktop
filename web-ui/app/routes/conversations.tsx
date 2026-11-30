@@ -209,15 +209,14 @@ const EDIT_DRAFT_ATTACHMENT_MARK = "__from_message_attachment";
 const EDIT_DRAFT_SOURCE_INDEX = "__from_message_source_index";
 const EMPTY_INPUT_ATTACHMENTS: UIMessagePart[] = [];
 const EMPTY_SUGGESTIONS: string[] = [];
-// Virtuoso 的 components 必须引用稳定(官方文档明确要求):内联对象每次渲染都是
-// 新的组件类型,Header/Footer 被反复卸载重挂 → 尺寸重测(skipAnimationFrameIn-
-// ResizeObserver 下同帧同步)→ rangeChanged → setState → 再渲染 → 又是新类型……
-// 嵌套更新超 50 次即 React #185 白屏(桌面端快速切换会话高发,崩溃栈实锤 rangeChanged)。
+// Virtuoso `components` must have a stable reference: inline objects create new component types
+// on every render, causing Header/Footer remounts -> resize -> rangeChanged -> setState loops
+// that hit React #185 max update depth.
 const VirtuosoListPadding = () => <div className="h-4" />;
 const VIRTUOSO_COMPONENTS = { Header: VirtuosoListPadding, Footer: VirtuosoListPadding };
 const COMPRESS_TOKEN_OPTIONS = [500, 1000, 2000, 4000];
-// 工作台面板宽度(占横向组宽的百分比)。注意 react-resizable-panels v4 的数字按像素
-// 解析,百分比必须传字符串(如 "36%")。
+// Workbench panel width (% of horizontal group). react-resizable-panels v4 treats numbers
+// as pixels, so percentages must be strings (e.g. "36%").
 const WORKBENCH_DEFAULT_WIDTH_PCT = 36;
 const WORKBENCH_MIN_WIDTH_PCT = 20;
 const COMPRESS_KEEP_OPTIONS = [0, 16, 32, 64];
@@ -239,8 +238,8 @@ interface EditDraft {
   textPartIndex: number | null;
 }
 
-// 侧栏收起(offcanvas 全隐)或移动端时,正文列顶行需要一个展开入口;
-// 常态下折叠按钮在侧栏头部(前端重构A1,明暗切换同步迁往侧栏底部)。
+// Show an expand button in the top row when the sidebar is collapsed or on mobile;
+// normally the collapse button lives in the sidebar header.
 function CollapsedSidebarTrigger() {
   const { isMobile, state } = useSidebar();
   if (!isMobile && state !== "collapsed") return null;
@@ -452,7 +451,7 @@ function useDraftInputController({
   navigate,
   refreshList,
 }: {
-  /** 本列所属容器:新会话的归属(workspaceId)由它决定,不读全局激活容器。 */
+  /** Container owning this column; determines workspaceId for new conversations instead of global active container. */
   container: ContainerKey;
   activeId: string | null;
   isHomeRoute: boolean;
@@ -463,9 +462,8 @@ function useDraftInputController({
   refreshList: () => void;
 }) {
   const draftKey = activeId ?? (isHomeRoute ? homeDraftId : null);
-  // 刻意不在这里订阅 drafts[draftKey] 的内容:一旦订阅草稿,每次打字都会让整个窗格
-  // (消息列表/对话框/工具条)一起重渲染,造成输入卡顿。草稿内容订阅下沉到
-  // ChatInputArea——只有输入区随打字重渲染。
+  // Intentionally avoid subscribing to drafts[draftKey] here so typing doesn't re-render
+  // the entire pane. Draft subscription is isolated inside ChatInputArea.
   const setDraftText = useChatInputStore((state) => state.setText);
   const addDraftParts = useChatInputStore((state) => state.addParts);
   const getSubmitParts = useChatInputStore((state) => state.getSubmitParts);
@@ -478,9 +476,8 @@ function useDraftInputController({
     if (parts.length === 0) return;
 
     if (activeId) {
-      // 单端点 StartOrSteer:占用与否由服务端裁决(空闲=落库点火;生成中=排队并在下一模型
-      // 请求边界注入,不打断在跑生成)。前端不再按 SSE 滞后的 isGenerating 选端点——快速连发
-      // 时那会误判空闲、掐掉自己刚点火的生成。
+      // Single StartOrSteer endpoint: server decides whether to start or queue/steer
+      // instead of relying on potentially lagging SSE isGenerating state.
       await api.post<{ status: string }>(`conversations/${activeId}/messages`, { parts });
       clearDraft(draftKey);
       return;
@@ -492,9 +489,8 @@ function useDraftInputController({
     // Send the message BEFORE setting activeId so the detail fetcher doesn't race
     // (`POST /messages` calls ensureConversation on the server; only then does the
     // subsequent `GET /api/conversations/{id}` succeed).
-    // 双层标签(M2-1):新会话归属发起它的那一列的容器——工作区容器时把 workspaceId
-    // 一并送给 ensureConversation,服务端据此挂载工作区工具与提示词段。并排后必须用
-    // 列的容器而不是全局激活容器,否则在非聚焦列发第一句会挂到邻列的工作区上。
+    // New conversations belong to the originating column's container (passing workspaceId
+    // when in a workspace container) rather than the global active container.
     await api.post<{ status: string }>(
       `conversations/${conversationId}/messages`,
       container !== CHAT_CONTAINER ? { parts, workspaceId: container } : { parts },
@@ -547,10 +543,8 @@ function useDraftInputController({
   };
 }
 
-// 输入区渲染边界:把"草稿内容订阅"隔离在这里,这样打字时只有本组件重渲染,
-// 而 ConversationsPageInner(侧边栏 / 顶栏 / 对话框 / 面板组 / 消息列表)全部不动。
-// 父级传入的都是稳定引用(handlers / useCallback / 原始值),React.memo 让本组件在
-// 父级因无关原因(如 SSE 推送)重渲染时也能跳过,只在草稿内容或真正变化的 prop 变化时重渲染。
+// Input render boundary: isolates draft subscription so typing only re-renders this component.
+// Wrapped in React.memo with stable parent props to skip unrelated parent re-renders.
 interface ChatInputAreaProps {
   draftKey: string | null;
   isGenerating: boolean;
@@ -564,15 +558,15 @@ interface ChatInputAreaProps {
   onStop?: () => Promise<void> | void;
   onExportConversation?: (includeReasoning: boolean) => void;
   onCompressConversation?: () => void;
-  /** 语音模式开关(仅当选中的 ASR 服务支持 server-VAD 时传入;否则输入区不显示入口)。 */
+  /** Voice mode toggle (passed only when the selected ASR service supports server-VAD). */
   onToggleVoiceMode?: () => void;
   voiceModeActive?: boolean;
   slashCommands?: SlashCommandDto[];
   onSlashCommand?: (name: string, argument: string) => Promise<boolean | void> | boolean | void;
   getOptimizeContext?: () => string;
-  /** 提示词优化回退用的当前会话 id(未配置优化模型时后端用它回退会话模型)。 */
+  /** Current conversation id used as fallback model when no prompt optimizer model is configured. */
   conversationId?: string | null;
-  /** 队列预览插槽(由父级构造,渲染进输入卡片内顶端)。 */
+  /** Queue preview slot rendered at the top of the input card. */
   queueSlot?: React.ReactNode;
 }
 
@@ -662,13 +656,9 @@ interface QuickJumpRangeHandle {
   setRange: (start: number, end: number) => void;
 }
 
-// 滚动范围状态的唯一消费者是快速跳转条,收进独立小组件:Virtuoso 的 rangeChanged
-// 高频回调经命令式 ref 只重渲染本组件,巨型 ConversationTimeline(含 Virtuoso)完全
-// 不在传播路径上。这不仅是滚动性能优化,更是白屏 bug 的根治:此前 rangeChanged →
-// setState 重渲染整个 Timeline,Virtuoso 全套函数 props 换新引用,特定会话上范围
-// 计算被扰动回摆,"rangeChanged→重渲染→范围又变"正反馈同步嵌套,直至击穿 React
-// 50 层更新深度上限(#185),被 root ErrorBoundary 接住即 "Oops!" 白屏(桌面端快速
-// 切换会话高发)。
+// Isolates scroll-range state for the quick-jump overlay: Virtuoso's high-frequency rangeChanged
+// updates this component via imperative ref without re-rendering ConversationTimeline,
+// preventing React #185 feedback loops.
 const QuickJumpOverlay = React.forwardRef<
   QuickJumpRangeHandle,
   {
@@ -685,8 +675,8 @@ const QuickJumpOverlay = React.forwardRef<
   ref,
 ) {
   const [range, setRange] = React.useState({ start: initialIndex, end: initialIndex });
-  // C 族闪动修复(播种逻辑随状态一起搬入):切换会话/详情迟到时在 render 期重置,
-  // 避免挂载稳定期 rangeChanged 尚未回调时指示器闪指第 1 轮。
+  // Seed range state during render on conversation switch / late detail load
+  // so the indicator doesn't flash turn 1 before rangeChanged fires.
   const seedRef = React.useRef<string | null>(null);
   if (seedRef.current !== seedKey) {
     seedRef.current = seedKey;
@@ -742,21 +732,16 @@ const ConversationTimeline = React.memo(
     ) => Promise<void>;
   }) => {
     const { t } = useTranslation("page");
-    // colocation(D 族支柱②):详情状态在消息面板本地订阅、本地派生 —— 流式增量
-    // 只重渲染本子树,顶层(侧边栏/顶栏/输入区)不在传播路径上。切换会话时 store
-    // 按 id 直读,缓存命中则首帧就是新会话完整内容(原 render 阶段换内容语义天然满足,
-    // 下游 knownIdsRef/滚动播种依赖这一点)。
+    // Colocated detail subscription: streaming deltas only re-render this subtree,
+    // not the sidebar/header/input. Cache hits render full content on the first frame.
     const entry = useConversationEntry(activeId);
     const detail = entry?.detail ?? null;
-    // I-2(专题2):窗口化快照——detail.messages 是绝对下标 [nodesOffset, total) 的已
-    // 加载后缀。Virtuoso 用 firstItemIndex=nodesOffset 做顶部插入的滚动锚定;本组件内
-    // 一律使用"已加载数组的本地下标",只在 itemContent/rangeChanged(回调携带全局
-    // 偏移)处换算。scrollToIndex/initialTopMostItemIndex 本就是本地坐标,无需换算。
+    // Windowed snapshot: detail.messages is the loaded suffix [nodesOffset, total).
+    // Virtuoso uses firstItemIndex=nodesOffset for prepend anchoring; translate global indices
+    // back to local indices in itemContent/rangeChanged.
     const nodesOffset = detail?.nodesOffset ?? 0;
-    // bug1 兜底:react-virtuoso 不支持 firstItemIndex 原地增大(尺寸树错乱 → 底部
-    // 幽灵空白/尾部条目消失)。数据层已尽力避免(mergeConversationSnapshot 前缀保留),
-    // 但仍有合法缩窗路径(如离开期间新增消息超过一个快照窗口,本地前缀接不上)——
-    // 此时唯一正确的处理是重挂载列表。render 期播种(与 knownIdsRef 同模式)。
+    // react-virtuoso does not support increasing firstItemIndex in place (corrupts size tree).
+    // Force a remount via epoch key if the window legitimately shrinks.
     const offsetEpochRef = React.useRef({ activeId: null as string | null, offset: 0, epoch: 0 });
     if (offsetEpochRef.current.activeId !== activeId) {
       offsetEpochRef.current = { activeId, offset: nodesOffset, epoch: 0 };
@@ -764,15 +749,15 @@ const ConversationTimeline = React.memo(
       offsetEpochRef.current.epoch += 1;
       offsetEpochRef.current.offset = nodesOffset;
     } else if (nodesOffset < offsetEpochRef.current.offset) {
-      offsetEpochRef.current.offset = nodesOffset; // 向上翻页(prepend)是受支持方向,只跟踪
+      offsetEpochRef.current.offset = nodesOffset; // Prepending older items is supported; track offset
     }
     const listRemountEpoch = offsetEpochRef.current.epoch;
-    // 缓存命中时即使订阅尚未建立也不进加载态 —— 内容已在屏上,快照到达后静默校正
+    // Skip loading state on cache hit even before subscription connects; reconcile silently
     const detailLoading = (entry?.subscribing ?? false) && detail === null;
     const detailError = entry?.error ?? null;
     const isGenerating = detail?.isGenerating ?? false;
-    // 域4-1 审批等待(本地订阅,同 colocation 原则):pending 工具卡的计时存活判据——
-    // 挂起仍在 = 等用户期间秒数照走(#59 刻意语义);重启后遗留的死 pending 卡不再走表。
+    // Local subscription for pending approval state: keeps pending tool card timers live
+    // while waiting for user input, while dead pending cards from restarts stop ticking.
     const awaitingApproval = useConversationEngineStatus(activeId)?.phase === "awaiting_approval";
     const conversationTitle = detail?.title ?? "";
     const conversationAssistantId = detail?.assistantId ?? null;
@@ -817,10 +802,8 @@ const ConversationTimeline = React.memo(
       );
     }, [assistant?.chatModelId, modelById, settings]);
 
-    // 仅对"进入会话(或切换会话)之后才新出现的消息"播放入场动画。首次加载的历史
-    // 消息一律不动画——避免长会话进入时 N 条消息并发播 4 属性动画拖垮首屏 mount。
-    // activeId 变化(切换会话)→ 重新锁定当前消息集为新会话的"历史";detail 延迟
-    // 加载(锁定时为空、随后才有消息)的场景,在消息首次出现时补锁定一次。
+    // Only animate messages arriving after entering/switching to a conversation.
+    // Historical messages skip entrance animations to keep initial mount fast.
     const knownIdsRef = React.useRef<{ activeId: string | null; ids: Set<string> } | null>(null);
     if (
       knownIdsRef.current === null ||
@@ -834,8 +817,7 @@ const ConversationTimeline = React.memo(
     }
     const knownMessageIds = knownIdsRef.current.ids;
 
-    // I-2:向上翻页 prepend 的老节点不是"新消息",不播入场动画——offset 变小即 prepend,
-    // 把新出现的前缀 id 并入已知集合(含"分享/导出拉全量"一次性展开的场景)。
+    // Prepended older nodes (offset decreased) are not new messages; add their ids to knownIdsRef.
     const prevOffsetRef = React.useRef<{ activeId: string | null; offset: number }>({
       activeId,
       offset: nodesOffset,
@@ -853,32 +835,28 @@ const ConversationTimeline = React.memo(
     }
 
     const virtuosoRef = React.useRef<VirtuosoHandle>(null);
-    // "回到底部"按钮的滚动距离判定用(复现实测:平滑滚动跨越大段未测量的巨型条目时
-    // 会因尺寸修正中途卡死,永远到不了底;远距离改瞬时跳转,近距离保留平滑动画)
+    // Used by scroll-to-bottom to choose instant jump for long distances (smooth scroll stalls
+    // across unmeasured tall items) vs smooth animation for short distances.
     const scrollerElRef = React.useRef<HTMLElement | Window | null>(null);
-    // I-2:滚到已加载顶部时向上翻页(去重/到头判断在 loadOlderConversationNodes 内)
+    // Load older nodes when reaching the top of loaded items (dedup handled in store)
     const handleStartReached = React.useCallback(() => {
       if (activeId) void loadOlderConversationNodes(activeId);
     }, [activeId]);
     const [isAtBottom, setIsAtBottom] = React.useState(true);
-    // 1.5.0 内测 bug1:底部幽灵空白自愈。Virtuoso 的 followOutput 只在新数据到达时
-    // 贴底,不追踪已有行的缩高(官方 issue #241 明确为设计取舍);贴底状态下最后一项
-    // 大幅缩高(推理块生成结束自动折叠、用户手动折叠长卡片等)时,过期总高度偶发
-    // 残留在滚动容器里,表现为"到底了还能继续下拉出大片空白"。对策:总高度变小且
-    // 仍贴底时补一次显式贴底,强制 Virtuoso 重算并钳位;rAF 等布局提交后执行。
-    // 高度增长(流式输出/向上翻页 prepend)不触发,不干扰正常滚动。
+    // Self-heal bottom ghost whitespace when an already-bottomed item shrinks (e.g. collapsed
+    // reasoning block): re-pin to bottom on rAF so Virtuoso clamps total height.
     const isAtBottomRef = React.useRef(true);
     const totalListHeightRef = React.useRef(0);
     React.useEffect(() => {
-      // 切换会话时 Virtuoso 按 key 重挂,旧会话的总高度不应参与比较
+      // Reset tracked height on conversation switch since Virtuoso remounts
       totalListHeightRef.current = 0;
     }, [activeId]);
     const handleAtBottomStateChange = React.useCallback((atBottom: boolean) => {
       isAtBottomRef.current = atBottom;
       setIsAtBottom(atBottom);
     }, []);
-    // 流式注意力上报:贴底观看当前会话 -> 增量逐帧落地;滚离底部/切会话/卸载 -> 攒批
-    // 250ms(根治"流式表格/大块时滚动看别处掉到十几帧",见 conversation-stream.ts)。
+    // Streaming attention tracking: flush per-frame when pinned to bottom, batch 250ms
+    // when scrolled away (see conversation-stream.ts).
     React.useEffect(() => {
       if (!activeId || !isAtBottom) return;
       setConversationStreamAttention(activeId);
@@ -893,11 +871,8 @@ const ConversationTimeline = React.memo(
         virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "auto" });
       });
     }, []);
-    // 打开会话的首帧渲染批量控制(专题2 加餐):increaseViewportBy=800 会让 Virtuoso
-    // 挂载时连滚动缓冲区一并渲染,每条长消息的 markdown 管线(remark+KaTeX)要
-    // 4-20ms,叠加 DOM 提交与布局就是用户看到的“空白/加载中”。改成两阶段:首帧只
-    // 渲染视口内(overscan=0),首次内容绘制后的浏览器空闲期再扩回 800px 滚动预渲染
-    // 缓冲——首开耗时与缓冲大小解耦,滚动体验不变。切换会话时重置。
+    // Two-stage viewport overscan: render with overscan=0 on first frame for fast open,
+    // then expand to 800px during idle time for smooth scrolling. Resets on conversation switch.
     const [overscanExpanded, setOverscanExpanded] = React.useState(false);
     React.useEffect(() => {
       setOverscanExpanded(false);
@@ -918,9 +893,7 @@ const ConversationTimeline = React.memo(
     const didInitialScrollRef = React.useRef<string | null>(null);
     const ensureFullForFocusRef = React.useRef<string | null>(null);
 
-    // C 族闪动修复:"回到底部"按钮延迟出现 —— Virtuoso 挂载稳定期可能瞬时回调
-    // atBottom=false→true,立即渲染按钮就是闪现一帧(与加载提示的 250ms 延迟同理)。
-    // 150ms 内恢复贴底则全程不可见;真离底(用户上滚)时延迟不可感知。
+    // Delay showing scroll-to-bottom button by 150ms to avoid a 1-frame flash during Virtuoso mount.
     const [showJumpToBottom, setShowJumpToBottom] = React.useState(false);
     React.useEffect(() => {
       if (isAtBottom) {
@@ -931,16 +904,15 @@ const ConversationTimeline = React.memo(
       return () => window.clearTimeout(timer);
     }, [isAtBottom]);
 
-    // 会话内分享: 点消息"分享"进入选择模式, 默认选中该消息及之前所有(对齐 APP).
-    // 确认后弹出导出格式选择 (Markdown / 图片). 切换会话时清理, 避免残留选中态.
+    // In-conversation share: selects the clicked message and all preceding ones, then opens
+    // export format chooser (Markdown / Image). Cleared on conversation switch.
     const [shareSelecting, setShareSelecting] = React.useState(false);
     const [shareSelectedIds, setShareSelectedIds] = React.useState<Set<string>>(() => new Set());
     const [shareDialogOpen, setShareDialogOpen] = React.useState(false);
 
     const handleShare = React.useCallback(
       async (messageId: string) => {
-        // I-2:默认选中"该消息及之前所有"需要完整历史;窗口化时先拉全量。拿不到完整
-        // 历史(网络失败)则放弃进入选择模式——绝不拿截断的数据当作全部内容分享。
+        // Load full history first when windowed; abort share mode if full fetch fails.
         let source = selectedNodeMessages;
         if (activeId && nodesOffset > 0) {
           const full = await ensureFullConversationDetail(activeId);
@@ -1001,12 +973,11 @@ const ConversationTimeline = React.memo(
       setShareDialogOpen(false);
     }, [activeId]);
 
-    // 搜索命中跳转时 URL 带 ?msg=<messageId>,用它定位到命中那条消息(对齐安卓)。
+    // URL ?msg=<messageId> targets a specific search-hit message.
     const [searchParams] = useSearchParams();
     const focusMessageId = searchParams.get("msg");
 
-    // 加载指示延迟出现:本地请求通常几十 ms 内返回,"加载中"只闪一帧反而像故障。
-    // 250ms 内完成则全程只见空白→内容;真慢(远端大会话)才浮现文案。
+    // Delay loading indicator by 250ms so fast local fetches don't flash a spinner.
     const [showLoadingHint, setShowLoadingHint] = React.useState(false);
     React.useEffect(() => {
       if (!detailLoading) {
@@ -1022,7 +993,7 @@ const ConversationTimeline = React.memo(
         return;
       }
       if (!focusMessageId) {
-        // 无聚焦消息:进入/切换会话时滚底部一次。流式新消息的跟底交给 followOutput。
+        // No focused message: scroll to bottom once on open/switch; followOutput handles streaming.
         const bottomKey = `${activeId}:bottom`;
         if (didInitialScrollRef.current === bottomKey) return;
         didInitialScrollRef.current = bottomKey;
@@ -1032,16 +1003,13 @@ const ConversationTimeline = React.memo(
         });
         return () => window.cancelAnimationFrame(frame);
       }
-      // 有聚焦消息(搜索命中):定位到它所在 node。后端 search 索引每个 node 的全部分支,命中可能
-      // 是 selectIndex 之外的消息;只看渲染链会找不到,所以遍历所有分支定位到该消息所在轮次(对齐安卓)。
-      // 配合下方 followOutput 读 focusMessageId:定位期间(URL 带 msg)不自动跟底,避免 Virtuoso 首次
-      // data 填充时被 followOutput 拉到底部、覆盖 scrollToIndex 的居中定位。
+      // Focused message (search hit): search across all branches of each node to find its turn.
+      // followOutput checks focusMessageId so it doesn't override scrollToIndex centering.
       const nodeIdx = selectedNodeMessages.findIndex((item) =>
         item.node.messages.some((m) => m.id === focusMessageId),
       );
       if (nodeIdx < 0) {
-        // I-2:命中的可能是窗口之外的老消息——按需拉全量,detail 更新后本 effect 重跑定位。
-        // 每个 focusMessageId 只拉一次,拉不到(已删)则维持现状不空转。
+        // Hit may be outside the loaded window: load full history once per focusMessageId.
         if (nodesOffset > 0 && activeId && ensureFullForFocusRef.current !== focusMessageId) {
           ensureFullForFocusRef.current = focusMessageId;
           void ensureFullConversationDetail(activeId);
@@ -1051,8 +1019,7 @@ const ConversationTimeline = React.memo(
       const focusKey = `${activeId}:focus:${focusMessageId}`;
       if (didInitialScrollRef.current === focusKey) return;
       didInitialScrollRef.current = focusKey;
-      // Virtuoso 刚 mount / 数据刚填充时高度未稳定,立即 scrollToIndex 会被后续布局调整覆盖
-      // (实测 rAF 连调多次无效,但布局稳定后手动调用有效)。改用递增延迟重试,跨过稳定窗口。
+      // Retry scrollToIndex with increasing delays until Virtuoso finishes initial layout measurement.
       let cancelled = false;
       const timers = [100, 300, 600].map((d) =>
         window.setTimeout(() => {
@@ -1066,10 +1033,8 @@ const ConversationTimeline = React.memo(
       };
     }, [activeId, detailError, detailLoading, focusMessageId, nodesOffset, selectedNodeMessages]);
 
-    // 首帧定位:Virtuoso 缺省从 index 0 开始渲染,挂载后再 scrollToIndex 会先画出
-    // 列表中部、布局稳定后又跳一次(用户看到"中间→闪→末尾")。initialTopMostItemIndex
-    // 让首帧就渲染在目标处,不产生滚动动作;上面的 scrollToIndex effect 保留,作为
-    // 图片/代码块异步撑高后的兜底修正(同位置重滚不可见)。
+    // Initial first-frame position via initialTopMostItemIndex to avoid jumping from index 0;
+    // scrollToIndex effect above remains as fallback after async image/code layout.
     const initialLocation = React.useMemo(() => {
       if (focusMessageId) {
         const idx = selectedNodeMessages.findIndex((item) =>
@@ -1078,16 +1043,11 @@ const ConversationTimeline = React.memo(
         if (idx >= 0) return { index: idx, align: "start" as const };
       }
       return { index: Math.max(0, selectedNodeMessages.length - 1), align: "end" as const };
-      // 仅挂载时被 Virtuoso 读取(key=activeId 保证每次切会话重挂载),依赖变化无副作用
+      // Read by Virtuoso on mount only (key=activeId remounts on conversation switch)
     }, [focusMessageId, selectedNodeMessages]);
 
-    // C 族闪动修复:滚动指示状态随会话切换在 render 阶段播种(与上方 knownIdsRef 同模式)。
-    // Virtuoso 以 key=activeId 重挂载并按 initialTopMostItemIndex 定位首帧,但这几个状态
-    // 属于本组件、不随之重置:挂载稳定期 rangeChanged/atBottomStateChange 尚未回调时,
-    // 旧值/初值(0)会让轮次条瞬间指向第 1 轮、"回到底部"按钮闪现 —— 即用户报告的
-    // "轮次条刚进来指第一轮,闪动后跳末轮"。播种值与 initialLocation 同源:无聚焦消息
-    // = 末条+贴底;有聚焦消息 = 该条+非贴底。详情延迟到达(切换时列表为空、快照后才有
-    // 消息)的场景在消息首次出现时补播种一次(wasEmpty 分支,同 knownIdsRef 第三条件)。
+    // Seed scroll indicator state during render on conversation switch (and on late detail load)
+    // matching initialLocation, preventing the turn indicator or scroll button from flashing.
     const scrollSeedRef = React.useRef<{ activeId: string | null; wasEmpty: boolean } | null>(null);
     if (
       scrollSeedRef.current === null ||
@@ -1099,10 +1059,8 @@ const ConversationTimeline = React.memo(
       setIsAtTop(false);
     }
 
-    // 轮次条条目身份保持(D 族支柱③):以消息对象为键的 WeakMap 缓存 ——
-    // applyNodeUpdate 保持未变节点的引用稳定,流式期间只有正在打字那条未命中、
-    // 重算 preview 并重建条目;其余条目引用原样复用,行级 memo 得以生效,
-    // 也免掉了每 chunk 对全量消息重跑 preview 提取。语言切换(t 变)整表作废重建。
+    // WeakMap cache keyed by message object so unchanged turns keep stable references
+    // during streaming (avoiding full preview recomputation per chunk). Invalidated on locale change.
     const quickJumpCacheRef = React.useRef<{
       t: unknown;
       map: WeakMap<MessageDto, ConversationQuickJumpItem>;
@@ -1128,9 +1086,8 @@ const ConversationTimeline = React.memo(
     );
 
     return (
-      // @container/timeline:消息区自身作为容器基准。分栏时窗格窄,右侧轮次跳转轨需要
-      // 在消息列(max-w-3xl)之外留出 gutter 才不压正文——视口断点(lg:)判不出单个窗格
-      // 的真实宽度,正是「轨道贴着消息叠在一起」的根因。
+      // @container/timeline: container query on the timeline itself so the quick-jump rail
+      // checks pane width (not viewport width) to avoid overlapping messages in split panes.
       <div className="@container/timeline relative flex-1 min-h-0">
         {!activeId && !isHomeRoute ? (
           <ConversationEmptyState
@@ -1171,30 +1128,19 @@ const ConversationTimeline = React.memo(
             }}
             className="h-full"
             data={selectedNodeMessages}
-            // I-2:顶部插入的滚动锚定。prepend 时 store 原子地同步减小 offset 与增长
-            // messages,Virtuoso 保持视口稳定;offset=0(绝大多数会话)时行为与旧版一致。
+            // Scroll anchoring for prepending older items; matches default behavior when offset=0.
             firstItemIndex={nodesOffset}
             startReached={handleStartReached}
             initialTopMostItemIndex={initialLocation}
-            // 未测量条目的高度估算基准。首帧挂载条数 ≈ 视口高 ÷ 估算值,它直接决定
-            // 打开会话的首帧渲染量:旧值 120 在 900px 视口下首帧挂 ~8 条,而长消息
-            // 会话单条实测 1500px+,等于首帧多画 4-8 倍——"打开卡 0.5-1s"的主因之一。
-            // 取偏大的 600:长消息会话首帧只挂 1-2 条;短消息会话低估的部分由实测后
-            // 同帧渐进补挂(见下方 skipAnimationFrameInResizeObserver),两类会话都
-            // 不吃亏。真实高度测得后照常精确修正。
+            // Height estimate for unmeasured items (600px): limits first-frame mount to 1-2 long
+            // messages, while short messages fill in on the same frame via skipAnimationFrameInResizeObserver.
             defaultItemHeight={600}
-            // 尺寸测量不等下一帧(官方对新浏览器的推荐配置):Virtuoso 缺省把
-            // ResizeObserver 回调推迟到 rAF,挂载稳定期的"渲染→测量"要迭代多轮,
-            // 每轮至少一帧,纯帧等待就 100-200ms(性能探针实测)。关掉后同帧完成。
-            // 前提:rangeChanged 绝不重渲染本组件(见 QuickJumpOverlay),否则
-            // "测量→回调→重渲染→再测量"同步嵌套会击穿 React 更新深度上限(#185)。
+            // Measure sizes synchronously in ResizeObserver (eliminates multi-frame settle latency).
+            // Safe because rangeChanged never re-renders this component (see QuickJumpOverlay).
             skipAnimationFrameInResizeObserver
             computeItemKey={(_, item) => item.message.id}
-            // "auto" 瞬时贴底(D 族支柱④):流式每 chunk 都触发 followOutput,"smooth"
-            // 会让上一帧尚未完成的平滑滚动被反复打断重启,视觉上持续抖动;瞬时贴底
-            // 无动画可打断。点击"回到底部"按钮的平滑滚动不受影响(走 scrollToIndex)。
-            // 专题9:enableAutoScroll 关闭时不跟底(对齐安卓 ChatList 的同名开关);
-            // 进入会话的一次性滚底与"回到底部"按钮不受影响,只停生成期间的强制跟随。
+            // Use "auto" (instant) followOutput during streaming to avoid smooth-scroll jitter;
+            // respects enableAutoScroll setting (does not affect initial open or scroll-to-bottom button).
             followOutput={(atBottom) =>
               focusMessageId || settings?.displaySetting.enableAutoScroll === false
                 ? false
@@ -1206,9 +1152,8 @@ const ConversationTimeline = React.memo(
             atTopStateChange={setIsAtTop}
             totalListHeightChanged={handleTotalListHeightChanged}
             rangeChanged={({ startIndex, endIndex }) => {
-              // I-2:firstItemIndex 使回调下标携带全局偏移;轮次条用已加载数组的本地坐标。
-              // 只走命令式通道更新快速跳转条,绝不 setState 重渲染本组件(根治 #185
-              // 白屏正反馈,见 QuickJumpOverlay 注释)。
+              // Convert global range indices to local indices and update QuickJumpOverlay imperatively
+              // (never setState here to prevent React #185 loops).
               quickJumpRangeRef.current?.setRange(startIndex - nodesOffset, endIndex - nodesOffset);
             }}
             increaseViewportBy={overscanExpanded ? 800 : 0}
@@ -1217,11 +1162,10 @@ const ConversationTimeline = React.memo(
               const model = message.modelId
                 ? (modelById.get(message.modelId) ?? fallbackModel)
                 : fallbackModel;
-              // I-2:index 携带 firstItemIndex 全局偏移,换算回已加载数组的本地下标
+              // Convert global index (with firstItemIndex offset) back to local array index
               const localIndex = index - nodesOffset;
               const isLastLoaded = localIndex === selectedNodeMessages.length - 1;
-              // 压缩发生点分割线:压缩完成时服务端在"当时的最新消息"上落
-              // compaction_boundary 注解,线画在该消息下方(两模式统一)。
+              // Compaction boundary divider rendered below messages annotated with compaction_boundary.
               const dividerBelow = isCompactionBoundaryMessage(message);
               return (
                 <div
@@ -1267,7 +1211,7 @@ const ConversationTimeline = React.memo(
                   variant="ghost"
                   size="icon"
                   onClick={handleCancelShare}
-                  title={t("conversations.share.cancel", "取消选择")}
+                  title={t("conversations.share.cancel", "Cancel Selection")}
                 >
                   <X className="size-4" />
                 </Button>
@@ -1276,7 +1220,7 @@ const ConversationTimeline = React.memo(
                   size="sm"
                   className="px-2"
                   onClick={handleSelectAllToggle}
-                  title={t("conversations.share.select_all", "全选 / 取消全选")}
+                  title={t("conversations.share.select_all", "Select / Deselect All")}
                 >
                   <ListChecks className="size-4" />
                   <span className="ml-1 text-xs tabular-nums">{shareSelectedIds.size}</span>
@@ -1287,7 +1231,7 @@ const ConversationTimeline = React.memo(
                   className="px-2"
                   disabled={shareSelectedIds.size === 0}
                   onClick={handleConfirmShare}
-                  title={t("conversations.share.confirm", "导出选中消息")}
+                  title={t("conversations.share.confirm", "Export Selected Messages")}
                 >
                   <Check className="size-4" />
                 </Button>
@@ -1295,11 +1239,10 @@ const ConversationTimeline = React.memo(
             ) : null}
             {showJumpToBottom ? (
               <Button
-                aria-label={t("conversations.scroll_to_bottom", "滚动到底部")}
+                aria-label={t("conversations.scroll_to_bottom", "Scroll to bottom")}
                 className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full shadow-md transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg dark:bg-background dark:hover:bg-muted"
                 onClick={() => {
-                  // 距离超过 3 屏改瞬时:平滑滚动跨大段未测量条目会中途卡死(实测),
-                  // 且长距离平滑动画本身也无导向价值
+                  // Use instant jump beyond 3 screens (smooth scroll stalls across unmeasured items)
                   const el = scrollerElRef.current;
                   const far =
                     el instanceof HTMLElement &&
@@ -1366,22 +1309,20 @@ export default function ConversationsPage() {
   );
 }
 
-// ===== 分栏:每列一份的会话视图 =====
-// 订阅/选择器/草稿/编辑态/三个会话级对话框全部收进本组件,以 conversationId 为参数——
-// 双栏/三栏 = 渲染多个实例。流订阅(entries 多路)与草稿(drafts 按会话键)天然隔离,
-// 打字/流式只重渲染所属列。页面层只保留侧栏、容器标签、热键、工作台等全局职责。
-// L 轮一级分栏:列 = (容器, 容器内窗格下标),故容器归属由 props 显式传入。
+// ===== Split Panes: Per-Column Conversation View =====
+// Encapsulates stream subscription, drafts, editing state, and conversation dialogs per column
+// so typing/streaming only re-renders the owning pane. Page level handles sidebar, tabs, hotkeys, and workbench.
 
 type CurrentAssistantValue = ReturnType<typeof useCurrentAssistant>["currentAssistant"];
 
 interface ConversationPaneViewProps {
-  /** 本列所属容器(一级并排:同屏可有多个容器)。 */
+  /** Container owning this column (multiple containers can be visible side by side). */
   container: ContainerKey;
-  /** 本列在所属容器内的窗格下标。 */
+  /** Pane index of this column within its container. */
   paneIndex: number;
-  /** 本列是否为聚焦列(路由/侧栏跟随它)。 */
+  /** Whether this column is focused (route and sidebar follow it). */
   focused: boolean;
-  /** 本列的会话:焦点列由路由权威(null = "新对话"态);非焦点列 = 窗格激活标签。 */
+  /** Conversation for this column: route-authoritative when focused (null = new chat), else pane active tab. */
   conversationId: string | null;
   isHomeRoute: boolean;
   homeDraftId: string;
@@ -1419,11 +1360,11 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
 }: ConversationPaneViewProps) {
   const { t } = useTranslation("page");
   const activeId = conversationId;
-  // 非聚焦列永远有会话(多窗格不变量:空窗格即收起),"新对话"态只属于聚焦列。
+  // Unfocused columns always have a conversation; empty new-chat state belongs only to the focused column.
   const paneIsHome = focused && isHomeRoute;
 
-  // 编辑绑定按会话键控全局存活(editing-store,与 drafts 同款):切走再切回续编辑,
-  // 发送不再静默腐化成"发新消息"。窗格本地仅留 UI 瞬态。
+  // Editing state is stored globally per conversation (editing-store) so switching away and back
+  // preserves the edit target.
   const editingSession = useConversationEditingSession(activeId);
   const beginEdit = useEditingStore((state) => state.beginEdit);
   const endEdit = useEditingStore((state) => state.endEdit);
@@ -1431,8 +1372,8 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const [compressTargetTokens, setCompressTargetTokens] = React.useState(2000);
   const [compressKeepRecent, setCompressKeepRecent] = React.useState(32);
   const [compressAdditionalPrompt, setCompressAdditionalPrompt] = React.useState("");
-  // 压缩状态全局化(compress-store):压缩是长任务,状态不随本组件卸载而丢——切页回来
-  // busy 互斥/spinner/取消句柄照常;取消语义(R7-4)不变,后端落库前查 request.signal。
+  // Compaction state lives in global compress-store so busy lock, spinner, and cancel handle
+  // survive unmounts.
   const compressing = useConversationCompressing(activeId);
   const [translationDialogMessageId, setTranslationDialogMessageId] = React.useState<string | null>(
     null,
@@ -1442,10 +1383,9 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const [systemPromptDialogOpen, setSystemPromptDialogOpen] = React.useState(false);
   const [systemPromptDraft, setSystemPromptDraft] = React.useState("");
 
-  // 订阅生命周期挂在窗格顶层:窗格打开即持流,与消息面板的条件渲染解耦。
-  // 分栏 = 每窗格各挂一份,同会话自动共享一条流。
+  // Hold stream subscription at pane top level (decoupled from timeline mount); same conversation shares one stream.
   useConversationSubscription(activeId);
-  // 窄选择器取标量/稳定引用 —— 流式增量期间这些值不变,窗格壳零重渲染。
+  // Narrow selectors returning scalars/stable refs so the pane shell doesn't re-render during streaming.
   const conversationAssistantId = useConversationStore((state) =>
     activeId ? (state.entries[activeId]?.detail?.assistantId ?? null) : null,
   );
@@ -1455,7 +1395,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const conversationIsGenerating = useConversationStore((state) =>
     activeId ? (state.entries[activeId]?.detail?.isGenerating ?? false) : false,
   );
-  // 消息发送队列快照(SSE 直通,队空为 null):队列面板据此渲染。
+  // Outbound message queue snapshot from SSE (null when empty).
   const conversationMessageQueue = useConversationStore((state) =>
     activeId ? (state.entries[activeId]?.detail?.messageQueue ?? null) : null,
   );
@@ -1465,8 +1405,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const hasMessages = useConversationStore((state) =>
     activeId ? (state.entries[activeId]?.detail?.messages.length ?? 0) > 0 : false,
   );
-  // P5:工作区会话的手动压缩走 pi 原生 compaction(压引擎记忆,UI 历史不动)——
-  // 压缩框隐藏"目标 Token/保留最近消息"(那是 UI 历史压缩的参数),文案换语义。
+  // P5: Workspace manual compaction uses native pi compaction (hides UI-history token/keep params).
   const isWorkspaceConversation = useConversationStore((state) =>
     activeId ? Boolean(state.entries[activeId]?.detail?.workspaceId) : false,
   );
@@ -1537,7 +1476,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     Boolean(activeId) && !detailLoading && !detailError && chatSuggestions.length > 0;
   const displaySuggestions = showSuggestions ? chatSuggestions : EMPTY_SUGGESTIONS;
 
-  /** 交互改路由前先聚焦本列(fork/新建等依赖"路由同步进聚焦列"的语义)。 */
+  /** Focus this column before route changes (fork/new rely on route syncing into the focused column). */
   const focusSelf = React.useCallback(() => {
     useContainerTabsStore.getState().focusPane(container, paneIndex);
   }, [container, paneIndex]);
@@ -1564,8 +1503,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         });
         refreshList();
       } catch (error) {
-        // 审计修复配套:压缩窗口内 regenerate 被服务端 409 挡下(写互斥,防压缩落库
-        // 覆盖吞消息)。按业务码查 i18n,后端 message 兜底——否则用户点了没反应。
+        // Server returns 409 if regenerate races with compaction; surface localized error.
         const coded =
           error instanceof ApiError && error.errorCode
             ? t(`conversations.compress.error.${error.errorCode}`, { defaultValue: error.message })
@@ -1590,8 +1528,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     async (messageId: string) => {
       if (!activeId) return;
       await api.delete<{ status: string }>(`conversations/${activeId}/messages/${messageId}`);
-      // 编辑目标被删:绑定成孤儿(提交会 404),连带清草稿——留着只会让下一次发送
-      // 打向已删除的消息。旧本地 state 实现同样隐式靠"切换会话清空"兜底,现在显式化。
+      // Clear orphaned edit target and draft when the edited message is deleted.
       if (useEditingStore.getState().byConversation[activeId]?.messageId === messageId) {
         endEdit(activeId);
         clearCurrentDraft();
@@ -1609,7 +1546,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           messageId,
         },
       );
-      // fork 结果在本窗格打开:先聚焦,路由同步效应会把新会话挂进聚焦窗格。
+      // Focus this pane before opening forked conversation so route sync attaches it here.
       focusSelf();
       setActiveId(response.conversationId);
       navigate(`/c/${response.conversationId}`);
@@ -1626,7 +1563,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     if (!activeId || !translationDialogMessageId) return;
     setTranslatingMessage(true);
     try {
-      // R7-4:翻译端点立即返回 202,翻译在后端异步进行并经 SSE 推送——无需禁用超时。
+      // R7-4: Translation endpoint returns 202 immediately and streams results via SSE.
       await api.post<{ status: string; translation?: string }>(
         `conversations/${activeId}/messages/${translationDialogMessageId}/translate`,
         { targetLanguage: translationLanguage },
@@ -1674,8 +1611,8 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   );
 
   const handleSend = React.useCallback(async () => {
-    // 域9-1(3B)防御层:发送门禁主判定在 chat-input(按钮灰+发送键短路),这里再兜一层
-    // ——编辑会话/快捷键/程序化触发等绕开按钮的路径,也不会把"解析中"的附件发出去。
+    // Defense-in-depth guard: block sending while attachments are still parsing even for
+    // shortcut/programmatic paths that bypass chat-input's disabled button.
     const draftPartsForGate = getCurrentSubmitParts();
     const parsingIds = useChatInputStore.getState().parsingFileIds;
     if (
@@ -1725,10 +1662,9 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     setCompressDialogOpen(true);
   }, [activeId]);
 
-  // 提示词优化时提取最近 3 轮对话(6 条消息)的纯文本,让优化模型理解"那个""上次的"等指代。
-  // 只取 text part,截断到 4000 字符;首条消息时返回空。
+  // Extract plain text from the last 3 turns (6 messages, max 4000 chars) as context for prompt optimization.
   const getOptimizeContext = React.useCallback((): string => {
-    // 点击优化时按需读取(不订阅):事件处理器拿最新值即可,不为它拉宽重渲染面
+    // Read on demand on click (no subscription) to avoid widening re-render surface
     const detail = activeId ? useConversationStore.getState().entries[activeId]?.detail : null;
     if (!detail || detail.messages.length === 0) return "";
     const recent = detail.messages
@@ -1751,23 +1687,19 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     return lines.join("\n\n").slice(0, 4000);
   }, [activeId]);
 
-  // 压缩执行共享通道:压缩框与 /compact 指令两个入口走同一函数、同一状态与反馈
-  // (方案 §5.1,无平行逻辑)。指令路径不传 UI 历史压缩参数(走服务端默认),失败提示
-  // 带指令名前缀(方案 §4.4)。
+  // Shared compaction runner used by both the compaction dialog and /compact slash command.
   const performCompress = React.useCallback(
     async (
       params: { additionalPrompt: string; targetTokens?: number; keepRecentMessages?: number },
       errorPrefix = "",
     ) => {
       if (!activeId) return;
-      // 捕获发起时的会话 id:压缩期间用户可能切换会话,begin/end/刷新都要落在原会话上。
+      // Capture initiating conversation id so begin/end/refresh apply to it even if user switches away.
       const conversationId = activeId;
       const controller = new AbortController();
       useCompressStore.getState().begin(conversationId, controller);
       try {
-        // status 契约:compressed / aborted(服务端收到取消后静默吞掉 AbortError 的确认,
-        // 不带成功文案)。客户端 abort 路径抛 AbortError;服务端已停止但 fetch 尚未断时
-        // 走这里——同一轻量确认文案,不弹成功。
+        // Server returns status "aborted" if canceled before fetch closed; show lightweight cancel toast.
         const result = await api.post<{ status: string }>(`conversations/${conversationId}/compress`, params, {
           timeout: false,
           signal: controller.signal,
@@ -1785,12 +1717,11 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           );
         }
       } catch (error) {
-        // R7-4:用户主动取消不报错(取消不是失败)——给一条轻量确认,明确上下文未受影响
-        // (内测反馈:中止后毫无反应,用户不确定压缩到底做没做)。
+        // R7-4: User cancellation is not an error; show a brief confirmation that context is unchanged.
         if (controller.signal.aborted) {
           toast.info(t("conversations.compress.aborted"));
         } else {
-          // 带业务码的错误按码查 i18n 文案(服务端 CodedError 通道;查不到用后端 message 兜底)。
+          // Look up localized message by CodedError code, falling back to backend message.
           const coded =
             error instanceof ApiError && error.errorCode
               ? t(`conversations.compress.error.${error.errorCode}`, { defaultValue: error.message })
@@ -1814,12 +1745,12 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     });
   }, [compressAdditionalPrompt, compressKeepRecent, compressTargetTokens, performCompress]);
 
-  // ── 斜杠指令:清单(服务端权威)+ 执行分发表(实现池前端部分;方案 §3.4) ──────
+  // ── Slash Commands: server manifest + frontend dispatch table ──────────────
   const availableSlashCommands = useAvailableCommands(activeId);
-  // 域5-1(3F):执行器返回 false=未受理(如压缩占用),chat-input 据此回填原文;正常受理返回 void。
+  // Returning false means rejected (e.g. busy), prompting chat-input to restore the raw text.
   const slashExecutors: Record<string, (argument: string) => Promise<boolean | void>> = React.useMemo(
     () => ({
-      // /compact [额外指示] → 既有压缩链路;进行中再触发提示占用(复用现有互斥)并告知未受理。
+      // /compact [instructions] -> shared compaction runner; reject with toast if already compacting.
       compact: async (argument: string) => {
         if (compressing) {
           toast.error(t("conversations.compress.busy"));
@@ -1856,7 +1787,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     }),
     [activeId, compressing, performCompress, refreshList, t],
   );
-  // 防两表漂移(方案 §3.1):服务端说可用但前端无执行器的指令不展示,并留痕便于排查。
+  // Hide server-advertised commands that have no frontend handler and log a warning.
   const slashCommands = React.useMemo(() => {
     let known = availableSlashCommands.filter((command) => command.name in slashExecutors);
     // Mode-aware slash command filtering (Pyth0nkod3r parity):
@@ -1869,7 +1800,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     }
     if (known.length !== availableSlashCommands.length) {
       const missing = availableSlashCommands.filter((c) => !(c.name in slashExecutors)).map((c) => c.name);
-      console.warn("[slash-commands] 服务端清单存在前端未实现的指令,已隐藏:", missing);
+      console.warn("[slash-commands] Server manifest contains unimplemented frontend commands (hidden):", missing);
     }
     return known;
   }, [availableSlashCommands, slashExecutors]);
@@ -1885,8 +1816,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     await api.post<{ status: string }>(`conversations/${activeId}/stop`);
   }, [activeId]);
 
-  // 语音模式(台账 §1.3):免提对话循环。入口在输入区,横幅在队列面板之上。
-  // 仅当选中的 ASR 服务支持 server-VAD(realtime)时可用——一次性 HTTP 识别只能做输入框听写。
+  // Hands-free voice mode loop; available only when the selected ASR service supports server-VAD.
   const voiceState = useVoiceModeState();
   const voiceActive = voiceState.phase !== "off";
   const selectedAsrProvider = React.useMemo(
@@ -1941,14 +1871,9 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     [activeAssistantForConversation?.allowConversationSystemPrompt, activeId, refreshList],
   );
 
-  // 拖拽落点(J 轮二级 + L 轮一级统一到一套三分区):拖动标签悬停内容区时
-  // 左/中/右 三区高亮 —— 左/右 = 在本列左/右侧拆出新列,中 = 并入本列。
-  // 二级载荷(会话标签)在本容器内分栏/移动;一级载荷(容器)拆出/并入"组"——
-  // 与二级完全同构:中区 = 并入本组(组焦点换成它),左右 = 带着自己的会话标签
-  // 成独立新组。落点动作与高亮都读内存 store(dataTransfer 在 dragover 阶段读不到)。
-  // 屏上的列都属于各组焦点容器,所以拖焦点标签时"目标列 = 自己的列"是常态,不是异常:
-  // 落到自己列的左右缘 = 把自己从本组拆出去(与二级"把会话标签拖出本窗格"同构),
-  // 少了这条,焦点标签就成了唯一拖不出分栏的标签。
+  // Unified 3-zone drop target (left/center/right) for both conversation tabs and container tabs:
+  // left/right splits into a new column/group; center merges into the current column/group.
+  // Reads drag payload from in-memory store (dataTransfer is unavailable during dragover).
   const dragPayload = useTabDragStore((state) => state.dragging);
   const [dropZone, setDropZone] = React.useState<"left" | "center" | "right" | null>(null);
 
@@ -1969,20 +1894,17 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
 
     if (payload.kind === "container") {
       const selfDrag = payload.container === container;
-      // 中区 = 并入本组;拖的是本组焦点容器时它已在本组,无动作。
+      // Center = merge into this group (no-op if dragging this group's focused container).
       if (selfDrag && zone === "center") return;
       if (zone === "center") {
-        // 并入本组 = 激活它(已在屏上 = 换本组焦点;不在屏上 = 接替本组席位)。
-        // 激活前先聚焦本列:被接替的是本组,不是旧的全局焦点组。
+        // Focus this column first so activation replaces this group's active container.
         store.focusPane(container, paneIndex);
         store.activateContainer(payload.container);
       } else {
-        // 拖出成新组:从原组移除(原组空了即消失)再落到本组左/右。
-        // 拖本组焦点容器时锚点取同组另一成员 —— 屏上的列都属于各组焦点容器,单组时
-        // 它悬停到的唯一目标就是自己的列,不接这一手它就成了唯一拆不出去的标签。
+        // Split into a new group to the left/right; when dragging this group's focused container,
+        // anchor against another member of the same group.
         const anchor = selfDrag ? groupSiblingOf(store.groups, container) : container;
-        // 自锚/列满/本组只剩它自己(anchor 为 null)都会让 splitContainerBeside 返回 false:
-        // 守卫收口在 store 一处,视图不重复校验,只在被拒时统一外显原因。
+        // Store guards self-anchor / max columns / sole member; surface reason when rejected.
         if (
           anchor === null ||
           !store.splitContainerBeside(payload.container, anchor, zone === "left" ? "left" : "right")
@@ -1991,7 +1913,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
           return;
         }
       }
-      // 落定后按新状态取该容器的停留会话(state 已被 set 替换,须重新读)。
+      // Re-read updated store state to navigate to the container's active conversation.
       const next = useContainerTabsStore.getState();
       const panes = next.panes[payload.container] ?? [];
       const focus = Math.max(
@@ -2003,7 +1925,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
       return;
     }
 
-    // 会话标签只在自己的容器内挪(跨容器等于改会话归属,不是布局操作)。
+    // Conversation tabs only move within their own container.
     if (payload.container !== container) return;
     if (zone === "center") {
       store.moveConversationToPane(container, payload.conversationId, paneIndex);
@@ -2013,15 +1935,14 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
         payload.conversationId,
         zone === "left" ? paneIndex : paneIndex + 1,
       );
-      // 分栏被拒(可见列已满 / 源窗格只剩一个标签)→ 退化为移入本列。
+      // Fall back to moving into this column if split is rejected (max columns / sole tab).
       if (!ok) store.moveConversationToPane(container, payload.conversationId, paneIndex);
     }
     navigate(`/c/${payload.conversationId}`);
   };
 
-  // 本列是否接受当前拖拽:决定落点覆盖层挂不挂(不接受时不拦截指针、也不高亮)。
-  // 一级载荷落到"自己这列"是常态而非异常(屏上的列都属于各组焦点容器),接与不接看
-  // 本组是否还有别人接手这一组:有 = 可拆出去;只剩它自己 = 已是独立组,无处可拆。
+  // Whether this column accepts the current drag (controls mounting the drop overlay).
+  // Dragging this group's focused container is accepted only if another member remains in the group.
   const selfContainerDrag = dragPayload?.kind === "container" && dragPayload.container === container;
   const selfSplittable = useContainerTabsStore(
     (state) => groupSiblingOf(state.groups, container) !== null,
@@ -2031,8 +1952,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     (dragPayload.kind === "container"
       ? dragPayload.container !== container || selfSplittable
       : dragPayload.container === container);
-  // 覆盖层的上边界:拖会话标签时让开标签行(它自己是"并入本列"的落点);拖容器时
-  // 标签行对它没有语义,铺满整列免留死区。
+  // Offset overlay below the tab bar when dragging a conversation tab; cover full column for containers.
   const hasTabStrip = useContainerTabsStore(
     (state) => (state.panes[container]?.[paneIndex]?.tabs.length ?? 0) > 0,
   );
@@ -2042,9 +1962,8 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
     <PaneContainerProvider container={container}>
     <div
       className="relative flex h-full min-h-0 flex-1 flex-col"
-      // 点击非焦点列任意处 → 聚焦并把路由切到它的激活会话。会话标签自己会导航到它指定
-      // 的会话(data-tab-nav),不能让这里先抢一次焦点切换,否则先跳本列旧会话、
-      // 再跳目标会话,中间闪一帧。
+      // Clicking an unfocused column focuses it and navigates to its active conversation,
+      // skipping clicks on tab buttons (data-tab-nav) which handle their own navigation.
       onMouseDownCapture={
         focused
           ? undefined
@@ -2117,11 +2036,11 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
                 <EmptyGreeting />
               </div>
             ))}
-          {/* 分块 TTS 播放条是全局单例状态,只挂在聚焦窗格,避免分栏时重复显示。 */}
+          {/* Chunked TTS bar is a global singleton; render only in the focused pane. */}
           {focused ? <TtsPlayBar /> : null}
-          {/* pi 引擎瞬态状态条(P5):按窗格各自订阅本会话状态,分栏互不串扰。 */}
+          {/* Per-pane transient engine status bar (P5). */}
           <EngineStatusBar conversationId={activeId} />
-          {/* 语音模式横幅(免提对话循环;关闭时不渲染)。 */}
+          {/* Voice mode banner (hands-free loop; unmounted when off). */}
           {voiceActive && activeId ? (
             <VoiceModeBanner onEnd={() => voiceMode.stop()} onRetry={handleToggleVoiceMode} />
           ) : null}
@@ -2129,9 +2048,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             draftKey={draftKey}
             slashCommands={slashCommands}
             onSlashCommand={handleSlashCommand}
-            /* 消息发送队列贴片:渲染在输入卡上沿外侧(左右内缩、下沿被卡片盖住,自带
-               叠色色差),读作「附着在输入框上的队列」而非输入框的一部分。条件带 items
-               长度——空队列不给插槽,否则输入卡上方会留一条空贴片。 */
+            /* Outbound queue tab attached to the top edge of the input card (omitted when empty). */
             queueSlot={
               activeId && conversationMessageQueue && conversationMessageQueue.items.length > 0 ? (
                 <MessageQueuePanel conversationId={activeId} queue={conversationMessageQueue} />
@@ -2149,8 +2066,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             onExportConversation={
               hasMessages
                 ? async (includeReasoning: boolean) => {
-                    // 导出需要完整历史:窗口化(I-2)时先拉全量;拿不到完整历史则报错
-                    // 放弃,绝不导出被窗口截断的部分内容。
+                    // Load full history before exporting when windowed; abort on failure.
                     const detail = activeId ? await ensureFullConversationDetail(activeId) : null;
                     if (!detail) {
                       if (activeId) toast.error(t("conversations.errors.load_detail_failed"));
@@ -2158,7 +2074,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
                     }
                     const content = await convertConversationToMarkdown(detail, includeReasoning);
                     const filename = safeMarkdownFilename(detail.title || "conversation");
-                    // 域10-1:桌面壳落盘 + 定位;浏览器维持下载(编排层分流)。
+                    // Desktop shell saves to disk and reveals file; browser triggers download.
                     await exportTextFile(content, filename);
                   }
                 : undefined
@@ -2173,14 +2089,12 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
       </div>
 
       {dropActive ? (
-        // 落点提示层:三区等分,命中区亮起品牌色薄底 + 描边,并给一句"放手会发生什么"。
-        // 只在本列接受当前拖拽时挂载 —— 不接受时既不拦指针也不亮,用户能看出此处不可放。
+        // 3-zone drop overlay; mounted only when this column accepts the active drag.
         <div
           className={cn("absolute inset-x-0 bottom-0 z-30", overlayTop)}
           onDragOver={(event) => {
             const zone = resolveDropZone(event);
-            // 拖本组焦点容器落回自己的中区 = 并入它已在的组,什么都不会发生:既不亮也不
-            // 拦指针(光标保持"不可放"),别承诺一个空动作。左右缘才是"拆出去"。
+            // Disable center zone when dragging this group's focused container onto itself (no-op).
             if (selfContainerDrag && zone === "center") {
               setDropZone(null);
               return;
@@ -2232,8 +2146,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-5">
-            {/* P5:工作区会话走 pi 原生压缩,目标 Token/保留最近消息是 UI 历史压缩的
-                参数(服务端忽略),隐藏以免误导;额外要求透传为压缩自定义指示。 */}
+            {/* P5: Workspace conversations use native pi compaction; hide UI-history params. */}
             {!isWorkspaceConversation ? (
               <>
                 <div className="space-y-2">
@@ -2293,8 +2206,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
               type="button"
               variant="outline"
               onClick={() => {
-                // R7-4:压缩中点取消 = 中止请求并关框(后端保证取消后不改写会话);
-                // 未压缩时就是普通关闭。取消句柄在全局 store,切页回来仍可取消。
+                // R7-4: Cancel aborts an in-flight compaction (backend leaves conversation intact).
                 if (activeId) useCompressStore.getState().cancel(activeId);
                 setCompressDialogOpen(false);
               }}
@@ -2399,22 +2311,20 @@ function ConversationsPageInner() {
   const [homeDraftId, setHomeDraftId] = React.useState(() => createHomeDraftId());
 
   const activeConversation = conversations.find((item) => item.id === activeId);
-  // ===== 双层标签页(工作区 M2-1) =====
-  // 路由 /c/:id 是权威:会话的容器归属(列表 meta 或详情快照的 workspaceId)一旦可知,
-  // 就把对应容器与会话标签打开——搜索跨容器命中、外部链接进入都自然切换容器。
-  // J 轮分栏:openConversation 命中已开窗格时聚焦过去,否则进当前聚焦窗格。
+  // ===== Two-Level Tabs (Workspaces) =====
+  // Route /c/:id is authoritative: once a conversation's container (workspaceId) is known,
+  // open its container and tab (focusing an existing pane if already open).
   const detailWorkspaceId = useConversationStore((state) =>
     activeId ? state.entries[activeId]?.detail?.workspaceId : undefined,
   );
   React.useEffect(() => {
     if (!activeId) return;
     const workspaceId = activeConversation ? activeConversation.workspaceId : detailWorkspaceId;
-    if (workspaceId === undefined) return; // 归属未知(列表/详情都未到),等下一拍
+    if (workspaceId === undefined) return; // Container unknown until list/detail arrives
     useContainerTabsStore.getState().openConversation(workspaceId ?? CHAT_CONTAINER, activeId);
   }, [activeId, activeConversation, detailWorkspaceId]);
   const activeContainer = useContainerTabsStore((state) => state.activeTab);
-  // M3-6:工作区容器的首屏空态需要工作区实体(名称/类型/root)。并排后按列取——
-  // 每列显示自己容器的空态,而不是聚焦列容器的。
+  // Each column resolves its own workspace entity for empty-state display.
   const workspaces = useWorkspaceStore((state) => state.workspaces);
   const workspaceOf = React.useCallback(
     (container: ContainerKey) =>
@@ -2423,7 +2333,7 @@ function ConversationsPageInner() {
         : workspaces.find((item) => item.id === container),
     [workspaces],
   );
-  // 侧栏语义随容器切换(方案 §3.1):只列当前容器的会话;完整列表仍用于标题查找等。
+  // Sidebar lists conversations for the active container; full list is still used for title lookups.
   const containerConversations = React.useMemo(
     () =>
       conversations.filter((item) =>
@@ -2434,10 +2344,8 @@ function ConversationsPageInner() {
     [activeContainer, conversations],
   );
 
-  // 分栏(L 轮分区模型):屏幕列 = 各组焦点容器 × 各自窗格,摊平后左→右渲染。焦点列的
-  // 会话以路由为权威,其余列用各自窗格的激活标签。
-  // 订阅整个 panes(而非只订阅激活容器的):分栏后同屏有多个容器的窗格,都要参与摊平。
-  // 代价可忽略——panes 只在用户开/关/拖标签时变,那些动作本就伴随导航重渲染。
+  // Split layout: flatten visible groups' focused containers and their panes left-to-right.
+  // Focused column follows the route; other columns use their pane's active tab.
   const groups = useContainerTabsStore((state) => state.groups);
   const openTabs = useContainerTabsStore((state) => state.openTabs);
   const panesRecord = useContainerTabsStore((state) => state.panes);
@@ -2445,8 +2353,7 @@ function ConversationsPageInner() {
     () => flattenColumns(groups, panesRecord, activeContainer),
     [groups, panesRecord, activeContainer],
   );
-  // 幽灵标签(开着的容器不在任何组):缀在全局焦点组的标签栏尾部渲染,保持可见可点;
-  // 其它组的条不收容它们,免得用户切焦点组时标签跟着乱跳。
+  // Orphan container tabs (not in any group) append to the global focused group's tab bar.
   const ghostTabs = React.useMemo(
     () => openTabs.filter((key) => !groups.some((group) => group.includes(key))),
     [openTabs, groups],
@@ -2480,10 +2387,9 @@ function ConversationsPageInner() {
   const handleSelect = React.useCallback(
     (id: string, messageId?: string) => {
       setActiveId(id);
-      // 搜索命中带 messageId 时通过 URL query 传给详情页,加载完成后滚到那条消息位置
-      // (对齐安卓);普通点击不带 messageId,维持原"进入会话滚底部"行为。
+      // Pass ?msg=<messageId> for search hits so the timeline scrolls to that message.
       const target = messageId ? `/c/${id}?msg=${messageId}` : `/c/${id}`;
-      // 同会话也要 navigate 以更新 query(搜索当前会话的某条消息)
+      // Navigate even for the same conversation so query params update
       if (routeId !== id || messageId) {
         navigate(target);
       }
@@ -2514,15 +2420,13 @@ function ConversationsPageInner() {
 
   const handleRegenerateConversationTitle = React.useCallback(
     async (conversationId: string) => {
-      // R7-4:标题生成设 120s 客户端上限(原 timeout:false 会让侧栏 spinner 跟着卡死的
-      // 后端无限转)。ky 超时会 abort 底层请求;后端在落库前检查 request.signal,
-      // 超时后的迟到结果不落库。
+      // R7-4: Cap title generation at 120s; ky timeout aborts the request and backend checks request.signal.
       await api.post<{ status: string }>(
         `conversations/${conversationId}/regenerate-title`,
         undefined,
         { timeout: 120_000 },
       );
-      // 有活跃订阅(本列/分栏其它列)才需要重取,refreshConversation 对未订阅 id 空操作
+      // Refresh only affects actively subscribed conversations (no-op otherwise)
       refreshConversation(conversationId);
       refreshList();
     },
@@ -2602,7 +2506,7 @@ function ConversationsPageInner() {
     }
   }, [closePanel, navigate, routeId, setActiveId]);
 
-  // 切换到上/下个会话(按侧边栏列表顺序:置顶优先,然后按更新时间降序,与展示一致)。
+  // Navigate to previous/next conversation in sidebar order (pinned first, then updatedAt desc).
   const switchConversation = (direction: -1 | 1) => {
     if (!activeId || containerConversations.length === 0) return;
     const index = containerConversations.findIndex((c) => c.id === activeId);
@@ -2613,8 +2517,7 @@ function ConversationsPageInner() {
     navigate(`/c/${target.id}`);
   };
 
-  // 重命名当前会话:打开自定义 Dialog(替代 WebView2 原生 prompt —— 其标题栏硬编码
-  // "localhost:8080 显示",无法定制、样式与应用割裂)。Dialog 内部处理输入校验与确认。
+  // Rename conversation via custom Dialog instead of native prompt().
   const [renameOpen, setRenameOpen] = React.useState(false);
   const renameActiveConversation = () => {
     if (!activeId) return;
@@ -2622,7 +2525,7 @@ function ConversationsPageInner() {
     setRenameOpen(true);
   };
 
-  // 快捷键事件接入:ref 每次 render 更新最新闭包,useEffect 只挂一次监听,避免重建与陈旧。
+  // Wire shortcut events via ref updated each render so useEffect registers listeners once.
   const hotkeyHandlerRef = React.useRef<(action: HotkeyBusAction) => void>(() => {});
   hotkeyHandlerRef.current = (action: HotkeyBusAction) => {
     switch (action) {
@@ -2658,20 +2561,13 @@ function ConversationsPageInner() {
 
   const hasWorkbenchPanel = Boolean(panel);
   const workbenchPanelRef = React.useRef<PanelImperativeHandle | null>(null);
-  // 用户上次调整的工作台宽度(占组宽百分比),关闭再打开时恢复。
+  // Remember last workbench width (% of group) across close/reopen.
   const workbenchWidthRef = React.useRef(WORKBENCH_DEFAULT_WIDTH_PCT);
-  // 一级分栏的组面板组:新组成立即与它组等宽(用户抱怨"拆完两栏不对称")。
+  // Group panel group for top-level splits: equalize widths when adding a new group.
   const outerGroupRef = React.useRef<GroupImperativeHandle | null>(null);
 
-  // 工作台开合的根治方案(用户反馈:关闭后空间不回收/拖到边缘后重开只剩一条缝):
-  // react-resizable-panels v4 的三个坑一起踩过——
-  //   1. 数字尺寸按"像素"解析(字符串才是百分比),原 defaultSize={36}/minSize={24}
-  //      全是像素级碎宽,面板可被拖成任意残缝;
-  //   2. 动态 defaultSize 在 Panel 的重注册依赖里,每次开关都触发 unregister/register,
-  //      清空宽度记忆并与命令式调用竞态——关闭后 collapse() 的结果被重注册布局盖掉;
-  //   3. expand() 仅在当前尺寸"恰好等于 collapsedSize"时动作,残缝宽度让它彻底失灵。
-  // 因此:约束全部改为静态百分比字符串(杜绝重注册),开合一律用无前置条件的 resize()
-  // 显式驱动,宽度记忆由 onResize 维护。
+  // Workbench open/close uses static percentage string constraints (avoiding v4 panel
+  // re-registration) and explicit resize() calls, with width memory maintained by onResize.
   React.useEffect(() => {
     if (isMobile) return;
 
@@ -2685,10 +2581,8 @@ function ConversationsPageInner() {
     }
   }, [panel, isMobile]);
 
-  // 一级分栏对称初值(用户反馈:拖出一级分栏后两栏不是默认对称摆放):
-  // v4 的动态面板仅保证 minSize 合规,新组会按比例摊薄既有宽度(如 95/5 拆成 90/5/5)。
-  // 只在"组数变多"且用户没拖过分隔条(layout 仍全员等宽)时重铺等宽;用户已拖过的
-  // 布局原样尊重。effect 里的 setLayout 已保证此刻所有面板都注册完毕。
+  // Equalize top-level split group widths when a new group is added and the user hasn't
+  // manually resized the divider yet.
   const groupsCountRef = React.useRef(groups.length);
   React.useEffect(() => {
     if (isMobile) return;
@@ -2704,15 +2598,14 @@ function ConversationsPageInner() {
     const alreadyEqual = sizes.every(
       (size) => Number.isFinite(size) && Math.abs(size - sizes[0]!) < 0.5,
     );
-    // 面板可能尚未注册(组数刚变的第一帧):缺哪块就跳过,等下一次布局变化再说,
-    // 绝不写半截布局(见下"5% 裂条"风险)。
+    // Skip if any panel isn't registered yet; never write a partial layout.
     if (!sizes.every((size) => Number.isFinite(size))) return;
     if (!alreadyEqual) return;
     const share = (100 - workbench) / ids.length;
     group.setLayout(Object.fromEntries(ids.map((id) => [id, share])));
   }, [groups, isMobile, hasWorkbenchPanel]);
 
-  // 全局拖放附件落进聚焦窗格的草稿(草稿键推导与窗格内 useDraftInputController 一致)。
+  // Global file drop attaches to the focused pane's draft.
   const focusedDraftKey = activeId ?? (isHomeRoute ? homeDraftId : null);
   const focusedDetailLoading = useConversationStore((state) => {
     if (!activeId) return false;
@@ -2723,10 +2616,8 @@ function ConversationsPageInner() {
     activeId ? (state.entries[activeId]?.error ?? null) : null,
   );
 
-  // 路由会话属于哪一列(若它已在某列开着)。点非聚焦列的标签时,路由先变、下一拍才由
-  // 同步效应把焦点挪过去;这一帧里旧聚焦列若无条件采用 activeId,就会闪一下别人的会话。
-  // 反之,会话尚未落到任何列时(侧栏点击/新建)聚焦列必须立刻采用 activeId,否则每次
-  // 切会话都慢一帧。二者的分界正是"是否已被别的列占着"。
+  // Determine which column already owns activeId so clicking a tab in an unfocused column
+  // doesn't briefly flash that conversation in the previously focused column.
   const routeColumnOwner = React.useMemo(() => {
     if (!activeId) return null;
     return columns.find((column) => column.pane.tabs.includes(activeId)) ?? null;
@@ -2763,18 +2654,13 @@ function ConversationsPageInner() {
 
   return (
     <div className="flex h-svh flex-col overflow-hidden bg-background">
-      {/* 顶带(用户产品决策):Logo 品牌行 + 窗口控制钮直接坐在画布上,不属于任何卡片;
-          侧栏卡片自其下方(头像行)起。整带即窗口拖拽区,双击最大化行为不变。
-          data-app-titlebar:窗口 chrome 的标记——设置模态遮罩从带下缘起算,模态打开时
-          这条带豁免 body 级 pointer-events 锁(app.css),始终可拖可点。 */}
+      {/* Top titlebar band on the canvas (drag region + window controls, exempt from settings modal pointer-events lock). */}
       <div
         data-app-titlebar=""
         {...windowDragRegionProps()}
         className="flex h-[var(--app-band-h)] shrink-0 select-none items-start"
       >
-        {/* 三页同源坐标:品牌行左 16px/距顶 4px(= 设置/图像页的 px-4 pt-1),窗控
-            mt-1.5/mr-2 与两页逐字相同(距顶 6px/右 8px)——顶带只是换了宿主,Logo 与
-            [– □ ✕] 的位置高度不变。 */}
+        {/* Shared coordinates with settings/image pages: brand px-4 pt-1, window controls mt-1.5 mr-2. */}
         <SidebarBrandRow className="ml-4 mt-1" />
         <WindowControlsBar className="ml-auto mt-1.5 mr-2" />
       </div>
@@ -2818,18 +2704,12 @@ function ConversationsPageInner() {
           webAuthEnabled={settings?.webServerJwtEnabled === true}
         />
         <SidebarInset className="flex min-h-0 flex-1 flex-col overflow-hidden bg-transparent pr-2 pb-2 pl-2">
-          {/* 窗控与品牌行已上移到画布顶带;此处只余主卡。 */}
-          {/* 内容列 = on-surface 着色 wrapper(撞色带):一级标签行浮在带顶,
-              下方白面板盖住其余部分,于是"带"只在标签行处露出;四周 SidebarInset 的
-              pt/pr/pb/pl 留出画布边距(左侧即侧栏与面板之间的 gap)。
-              L 轮分区模型:分栏时每组是一块同款"撞色带 + 白面板"的独立单元(自己的一级
-              标签栏只列本组成员 + 自己的内容列),与二级分栏"每列一条会话标签栏"同构;
-              组间由画布色缝隙分隔 —— "两个组"是比"同组两列"更重的边界。 */}
+          {/* Brand row and window controls live in the top band; main card only here. */}
+          {/* Content column: tinted wrapper with top-level tab strip and rounded surface-200 panel below.
+              In split mode, each group renders its own wrapper + tab strip + panel separated by canvas gap. */}
           {groups.length === 1 || isMobile ? (
             <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[18px] bg-[var(--ds-on-surface)] pt-[2px]">
-              {/* 一级容器标签行:窗控/拖拽由上方 WindowControlsBar 负责,本行纯交互。
-                  z-[3] 压过白面板的 elevation-100 外环阴影:否则那道
-                  0.5px 暗环会横穿焦点标签与面板的连接处,连体处凭空多出一条缝。 */}
+              {/* Container tab bar: z-[3] sits above panel's elevation-100 outer ring so the active tab joins seamlessly. */}
               <div className="relative z-[3] flex h-[31px] shrink-0 items-end gap-1 px-1">
                 <CollapsedSidebarTrigger />
                 <div className="relative flex h-full min-w-0 flex-1 items-end">
@@ -2841,9 +2721,7 @@ function ConversationsPageInner() {
                   />
                 </div>
               </div>
-              {/* 白色圆角内容面板:surface-200 底 + elevation-100,盖住撞色带主体,
-                  焦点页签经连接条与面板连体;底部圆角与 wrapper 的 18px 对齐。
-                  分栏:面板内是 1..MAX_PANES 个会话列(同容器的二级窗格)+ 工作台面板的横向可调组。 */}
+              {/* Rounded surface-200 content panel containing 1..MAX_PANES conversation columns + optional workbench. */}
               <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-[16px] rounded-b-[18px] bg-[var(--ds-surface-200)] shadow-[var(--ds-elevation-100)]">
                 {!isMobile ? (
                   <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
@@ -2872,7 +2750,7 @@ function ConversationsPageInner() {
                       collapsedSize="0%"
                       panelRef={workbenchPanelRef}
                       onResize={(size) => {
-                        // 只记有效宽度:关闭态/收起吸附产生的 0 不覆盖用户偏好。
+                        // Only remember non-zero widths so collapsed state doesn't overwrite user preference.
                         if (size.asPercentage >= WORKBENCH_MIN_WIDTH_PCT) {
                           workbenchWidthRef.current = size.asPercentage;
                         }
@@ -2885,7 +2763,7 @@ function ConversationsPageInner() {
                     </ResizablePanel>
                   </ResizablePanelGroup>
                 ) : (
-                  // 窄屏不分栏:只渲染焦点列(其它列的状态保留,回宽屏即恢复)。
+                  // Single-column on narrow viewports: render only the focused column (others preserved).
                   renderColumn(
                     columns.find(
                       (column) =>
@@ -2912,16 +2790,13 @@ function ConversationsPageInner() {
               </div>
             </div>
           ) : (
-            // L 轮分区模型分栏:每组 = 撞色带 wrapper(自己的一级标签栏,渲染本组全部
-            // 标签)+ 白面板(该组焦点容器的二级列);工作台面板与组并列可调。"新建容器"
-            // 入口只在全局焦点组的标签栏上。
+            // Multi-group split layout: each group has its own tab strip + panel; workbench resizes alongside groups.
             <ResizablePanelGroup orientation="horizontal" className="relative isolate flex min-h-0 flex-1" groupRef={outerGroupRef}>
               {groups.map((group, groupIndex) => {
                 const focus = group.includes(activeContainer) ? activeContainer : group[0]!;
                 const groupColumns = columns.filter((column) => column.container === focus);
                 return (
-                  // 面板 id 按下标而非焦点容器命名:焦点容器随用户点击切换,若 id 跟着换,
-                  // v4 视作新面板注册,宽度记忆全丢。
+                  // Key panel id by index (not focused container) so switching tabs doesn't reset panel width.
                   <React.Fragment key={groupIndex}>
                     {groupIndex > 0 ? (
                       <ResizableHandle className="w-1.5 bg-transparent after:w-1.5" />
@@ -2932,7 +2807,7 @@ function ConversationsPageInner() {
                       className="flex min-h-0 flex-col"
                     >
                       <div className="relative isolate flex min-h-0 flex-1 flex-col rounded-[18px] bg-[var(--ds-on-surface)] pt-[2px]">
-                        {/* z-[3] 同单组分支:压过面板阴影外环,连体处不出缝(见上方注释) */}
+                        {/* z-[3] sits above panel outer ring so the active tab joins seamlessly */}
                         <div className="relative z-[3] flex h-[31px] shrink-0 items-end gap-1 px-1">
                           <div className="relative flex h-full min-w-0 flex-1 items-end">
                             <ContainerTabBar
@@ -2977,7 +2852,7 @@ function ConversationsPageInner() {
                 collapsedSize="0%"
                 panelRef={workbenchPanelRef}
                 onResize={(size) => {
-                  // 只记有效宽度:关闭态/收起吸附产生的 0 不覆盖用户偏好。
+                  // Only remember non-zero widths so collapsed state doesn't overwrite user preference.
                   if (size.asPercentage >= WORKBENCH_MIN_WIDTH_PCT) {
                     workbenchWidthRef.current = size.asPercentage;
                   }

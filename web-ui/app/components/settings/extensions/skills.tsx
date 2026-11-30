@@ -1,4 +1,4 @@
-// components/settings/extensions/skills.tsx — 拓展 › 技能
+// components/settings/extensions/skills.tsx — Extensions > Skills
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -57,13 +57,13 @@ interface SkillProfile {
   compatibility?: string;
   allowedTools?: string[];
   content?: string;
-  // P4 规范化诊断(后端 listSkillsWithDiagnostics):available=false 表示引擎拒绝加载
-  // (description 缺失);issues 是逐字镜像 pi 校验规则的英文技术文案,原样内联展示。
+  // Normalized diagnostics from listSkillsWithDiagnostics: available=false means engine rejected loading;
+  // issues are verbatim English validation messages displayed inline.
   available?: boolean;
   issues?: Array<{ level: "error" | "warning"; message: string }>;
 }
 
-/** 拓展 › 技能。 */
+/** Extensions > Skills. */
 export function SkillsSection({ settings, onSettings }: SectionProps) {
   const assistant = useBindingAssistant(settings);
   if (!assistant) return <NoAssistantsState />;
@@ -94,11 +94,10 @@ function SkillsEditor({
   const [importing, setImporting] = React.useState(false);
   const [importingFile, setImportingFile] = React.useState(false);
   const [githubOpen, setGithubOpen] = React.useState(false);
-  // 「高级设置」展开态:切换技能不收起,离开本页(重挂载)复位为收起。
+  // Advanced settings disclosure: stays open across skill switches, resets on unmount.
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
-  // 域7-1(3A):保存进行中 indicator 由 hook status 机驱动,不再手维护 saving state。
+  // Debounced autosave via shared draft hook; saving indicator is driven by hook status.
   const autosave = useAutosaveDraft(
     async () => {
       const name = textValue(parseSkillName(content) || selected || "new-skill");
@@ -130,8 +129,7 @@ function SkillsEditor({
     api
       .get<SkillProfile>(`skills/${encodeURIComponent(selected)}`)
       .then((skill) => {
-        // 编辑中(含保存窗口内的键击)不回填服务端内容:每次 autosave → load() 都会换新
-        // selectedSkill 触发本 effect,无守卫会把在飞键击冲掉(R8-2 病根)。
+        // Skip server backfill while editing so autosave -> load() does not clobber in-flight keystrokes.
         if (autosave.isDirty()) return;
         setContent(skill.content ?? "");
       })
@@ -142,11 +140,11 @@ function SkillsEditor({
       .catch(() => setFiles([]));
   }, [selected, selectedSkill]);
 
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行技能名删,不再依赖右侧选中项。
+  // Delete by row skill name from list actions rather than relying on the right-hand selection.
   const removeSkill = async (skillName: string) => {
     if (!skillName) return;
     if (!(await confirmDialog({ title: t("settings:mcp.delete_skill_confirm"), danger: true }))) return;
-    // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序,复审 F1)
+    // Discard draft only if deleting the currently edited skill so DELETE does not race with POST.
     const removingActive = selected === skillName;
     if (removingActive) await autosave.discard();
     await api.delete(`skills/${encodeURIComponent(skillName)}`);
@@ -157,12 +155,10 @@ function SkillsEditor({
     await load();
     await pullSettings(onSettings);
   };
-  // 复制技能:后端整棵目录树复制(SKILL.md+随附脚本资料),目录名与 frontmatter name
-  // 同步换新(pi 命名规则禁括号,序号后缀用 "-n" 而非 "(n)")。复制的是磁盘上已落盘的
-  // 那份——编辑中未保存的改动不带过去,与删除同一语义。
+  // Duplicate skill directory on disk with "-n" suffix (pi naming forbids parentheses).
   const copySkillByName = async (skillName: string) => {
     if (!skillName) return;
-    // 正在编辑的就是这个技能时,先把在飞编辑落盘再复制,否则复制出旧版(静默丢改动)。
+    // Flush in-flight edits before duplicating if this skill is currently being edited.
     if (selected === skillName && autosave.isDirty()) await autosave.saveNow();
     const targetName = copySkillDirName(skillName, new Set(skills.map((skill) => skill.name)));
     try {
@@ -197,9 +193,7 @@ function SkillsEditor({
       setImporting(false);
     }
   };
-  // 对齐安卓 commit af9b1f35 的 importSkillFromFile：支持从本地选择
-  // .md/.zip 文件并上传到后端解析。ZIP 包内可含多个技能（每个根目录
-  // 下放一份 SKILL.md），全部按原子方式导入。
+  // Import .md/.zip skill files via backend (ZIP archives may contain multiple skills, imported atomically).
   const importFromFile = async (file: File) => {
     setImportingFile(true);
     try {
@@ -222,7 +216,7 @@ function SkillsEditor({
         setContent(first.content ?? "");
         autosave.reset();
       }
-      const names = (data.imported ?? []).join("、");
+      const names = (data.imported ?? []).join(", ");
       toast.success(t("settings:mcp.skill_imported", { name: names || file.name }));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("settings:mcp.import_failed"));
@@ -285,7 +279,7 @@ function SkillsEditor({
         return (
           <div className="flex min-w-0 items-center gap-2 text-left">
             <span
-              // 未对当前助手启用是正常状态,用中性灰;真正的问题由右侧 TriangleAlert 标出。
+              // Neutral gray when not enabled for the current assistant; real issues show TriangleAlert.
               className={`size-2 shrink-0 rounded-full ${enabled ? "bg-success" : "bg-muted-foreground/40"}`}
             />
             <span className="block min-w-0 truncate font-medium">{name}</span>
@@ -323,7 +317,7 @@ function SkillsEditor({
               title={selected}
               description={selectedSkill?.description || t("settings:mcp.skill_page_desc")}
               action={
-                // 新建技能落盘前服务端还不认识它(启用会被 400 拒绝),保存成功出现在列表后才可绑定。
+                // New skills can only be bound after they are saved to disk and appear in the list.
                 <BindingSwitch
                   checked={enabledSkills.includes(selected)}
                   disabled={!selectedSkill}

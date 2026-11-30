@@ -9,7 +9,7 @@ import { cn } from "~/lib/utils";
 import { CHAT_CONTAINER } from "~/stores/container-tabs-store";
 import { useWorkspaceStore } from "~/stores/workspace-store";
 
-/** 文件面板入口(M3-5):仅工作区容器内显示,开关 Workbench 的 workspace-files 面板。 */
+/** Files panel trigger (M3-5): shown only in workspace containers to toggle the Workbench workspace-files panel. */
 export function WorkspaceFilesButton({ className }: { className?: string }) {
   const { t } = useTranslation();
   const workbench = useOptionalWorkbench();

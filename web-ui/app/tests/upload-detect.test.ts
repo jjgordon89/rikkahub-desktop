@@ -3,8 +3,8 @@ import { deflateRawSync } from "node:zlib";
 
 import { detectUploadFile } from "~/lib/upload-detect";
 
-// 手工构造最小 zip(local headers + central directory + EOCD),用来复刻
-// "大条目排在包首,[Content_Types].xml 被挤出 file-type 4100 字节嗅探窗"的 docx。
+// Build a minimal zip (local headers + central directory + EOCD) to reproduce a docx
+// where a large leading entry pushes [Content_Types].xml past file-type's 4100-byte sniff window.
 function crc32(buf: Uint8Array): number {
   const table: number[] = [];
   for (let n = 0; n < 256; n++) {
@@ -65,7 +65,7 @@ const contentTypes = encoder.encode(
 const docXml = encoder.encode(
   '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>hi</w:t></w:r></w:p></w:body></w:document>',
 );
-// 不可压缩的 8KB 条目,足以把 [Content_Types].xml 挤出 4100 字节窗口
+// Incompressible 8KB entry, large enough to push [Content_Types].xml past the 4100-byte window
 const incompressibleBlob = crypto.getRandomValues(new Uint8Array(8000));
 
 function asFile(bytes: Buffer | Uint8Array, name: string): File {

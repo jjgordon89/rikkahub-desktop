@@ -18,12 +18,11 @@ import api from "~/services/api";
 import { useWorkspaceStore } from "~/stores/workspace-store";
 import type { WorkspaceDto } from "~/types";
 
-// 容器创建流(工作区 M2-4,方案 §3.1/§3.3):
-// - 打开现有文件夹:系统目录选择器(Tauri dialog 插件;浏览器/远程访问退化为手输路径),
-//   服务端 validateFolderRoot 做安全准入(存在性/系统目录黑名单/dataDir 嵌套)。
-// - 信任门(移植 pi project-trust):folder 型创建后必须显式授权——明示 AI 将能读写
-//   该目录并执行命令,列出真实路径;确认写 trustedAt,取消则删除刚建的记录(不留
-//   未信任的悬空工作区)。managed 型无信任门(创建即信任)。
+// Workspace creation flow (Workspace M2-4):
+// - Open existing folder: native directory picker in Tauri (manual path input in browser/remote),
+//   validated server-side via validateFolderRoot.
+// - Trust gate: folder workspaces require explicit user confirmation before use (canceling on creation
+//   deletes the newly created record). Managed workspaces are trusted automatically.
 
 function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -36,7 +35,7 @@ export function CreateFolderWorkspaceDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** 创建成功(尚未信任)。调用方接力信任门。 */
+  /** Created successfully (not yet trusted); caller opens the trust gate. */
   onCreated: (workspace: WorkspaceDto) => void;
 }) {
   const { t } = useTranslation("page");
@@ -121,7 +120,7 @@ export function WorkspaceTrustDialog({
   workspace: WorkspaceDto | null;
   onOpenChange: (open: boolean) => void;
   onTrusted: (workspace: WorkspaceDto) => void;
-  /** 拒绝授权时是否删除该工作区记录(创建流=true;重开已有工作区=false,仅关门)。 */
+  /** Whether declining deletes the workspace record (true during creation; false when reopening). */
   onDeclinedDelete: boolean;
 }) {
   const { t } = useTranslation("page");

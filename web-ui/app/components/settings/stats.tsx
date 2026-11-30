@@ -1,4 +1,4 @@
-// components/settings/stats.tsx — 统计日志 › 统计
+// components/settings/stats.tsx — Stats & Logs > Statistics
 
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
@@ -25,8 +25,7 @@ export interface StatsPayload {
   providers: Array<{ name: string; ok: number; failed: number }>;
 }
 
-// 专题11-P1-3:大数字用 k/M/B 缩写(行业惯例,不用万/亿),完整值放 title 悬停。
-// 1 万以下保留原样,以上按阶梯保留一位小数(87.5k / 41.9M / 1.2B)。
+// Abbreviate large numbers with k/M/B (exact value in hover title); keep < 10,000 verbatim.
 function compactNumber(value: number) {
   if (!Number.isFinite(value)) return "0";
   const abs = Math.abs(value);
@@ -98,8 +97,7 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
       ? String(firstOfMonth.date.getFullYear())
       : firstOfMonth.date.toLocaleString(undefined, { month: "short" });
   });
-  // 空格子用前景派生晕染而非 bg-muted:热力图直接铺在面板底上(无卡片),muted 与
-  // surface 色阶在多数主题里几乎同值,空格子会隐形;晕染相对所在表面恒拉开一档。
+  // Use foreground-derived tint for empty heatmap cells instead of bg-muted so cells stay visible on cardless surfaces.
   const heatmapClass = (level: number) => {
     if (level < 0) return "bg-[var(--ds-on-surface)]";
     if (level === 0) return "bg-[var(--ds-on-surface-active)]";
@@ -108,11 +106,10 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
   return (
     <>
       <SettingsStack>
-      {/* 指标条:一行五格、格间竖线分隔,不再是五张小卡。 */}
+      {/* Metrics bar: five cells separated by vertical dividers instead of five cards. */}
       <div className="grid grid-cols-2 gap-y-4 md:grid-cols-5 md:divide-x md:divide-[var(--ds-divider)]">
         {[
-          // 用户拍板(2026-07-30):撤掉"总对话数"腾出空间,命中率独立成卡保两位小数
-          // ——合并格"505.1k / 20%"会在卡内换行。顺序:启动、消息、输入、输出、命中率。
+          // Five metrics in order: launches, messages, input tokens, output tokens, and cache hit rate.
           {
             label: t("settings:stats.t_launches"),
             value: compactNumber(stats.totals.launchCount),
@@ -126,7 +123,7 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
           {
             label: t("settings:stats.t_input_tokens"),
             value: compactNumber(stats.totals.inputTokens),
-            // D3(复查):悬停写明展示值含本地估算。
+            // Hover tooltip notes that displayed values include local estimates.
             full: t("settings:stats.t_input_tokens_tip", {
               input: stats.totals.inputTokens.toLocaleString(),
             }),
@@ -137,8 +134,7 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
             full: stats.totals.outputTokens.toLocaleString(),
           },
           {
-            // 全局缓存命中率:分母用厂商真实回报的输入量(排除本地估算,其命中恒 0
-            // 会稀释比例);从未有厂商回报时显示占位符。
+            // Global cache hit rate: denominator uses provider-reported input tokens only (excluding local estimates).
             label: t("settings:stats.t_cache_hit_rate"),
             value: (() => {
               const cached = stats.totals.cachedTokens ?? 0;
@@ -147,7 +143,7 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
                 ? `${Math.min(100, (cached / denominator) * 100).toFixed(2)}%`
                 : t("settings:common.none_dash");
             })(),
-            // D3(复查):悬停口径写明命中率分母只用厂商真实回报。
+            // Hover tooltip notes that hit-rate denominator uses provider-reported tokens only.
             full: t("settings:stats.t_cache_hit_rate_tip", {
               cached: (stats.totals.cachedTokens ?? 0).toLocaleString(),
               reported: (stats.totals.reportedInputTokens ?? 0).toLocaleString(),
@@ -162,9 +158,7 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
       </div>
       <SettingsGroup title={t("settings:stats.heatmap")}>
         <div className="pt-2 pb-1">
-          {/* 左缘对齐:周标签列压到 16px(单汉字 12px 右对齐,左侧不再浪费)+ 窄间距,
-              格子区左缘向标题基线收 10px——此前 24px 列 + 8px 间距把格子顶出 32px,
-              右缘却贴死卡缘,整体观感偏右。 */}
+          {/* Compact 16px weekday label column + tight gap so the grid aligns closely with the section title. */}
           <div className="grid w-full grid-cols-[16px_minmax(0,1fr)] gap-x-1.5 pr-px">
             <div />
             <div
@@ -238,7 +232,7 @@ export function StatsSection({ stats }: { stats: StatsPayload | null }) {
       </SettingsGroup>
       <div className="grid gap-8 md:grid-cols-2">
         <SettingsGroup title={t("settings:stats.model_usage")}>
-          {/* 不截断:条目本就不多,截前 8 项会让排在后面的模型/供应商无处可查;过长时组内滚动。 */}
+          {/* Show all entries (scroll within group if long) so lower-ranked models/providers remain inspectable. */}
           <SettingsRows className="max-h-80 overflow-y-auto">
             {stats.models.map((item) => (
               <div key={item.id} className={STAT_ROW}>

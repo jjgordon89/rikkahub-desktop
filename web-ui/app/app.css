@@ -5,11 +5,11 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  /* ===== 默认主题(2026-08-01 前端重构 A0 定稿) =====
-     暖奶油画布 + 白色浮起面板 + 墨绿品牌色,取自参考项目 design-tokens.css。
-     预置(data-theme)与用户自定义主题照旧覆写这些同名变量,机制不变。 */
-  /* 斜杠指令染色(拍板 2026-09-05):编辑器代码蓝,深浅主题共用同一档——只在
-     :root 声明一次,各主题块不覆写即全局继承(方案 §4.3)。 */
+  /* ===== Default theme =====
+     Warm cream canvas + white elevated panels + dark green brand color.
+     Preset (data-theme) and custom user themes override these same variables. */
+  /* Slash command highlight: editor code blue, shared across light and dark themes.
+     Declared once in :root and inherited globally unless overridden. */
   --command: #3b82f6;
   --background: #f2eee6;
   --foreground: #181b19;
@@ -30,20 +30,19 @@
   --border: rgba(24, 27, 25, 0.1);
   --input: rgba(24, 27, 25, 0.08);
   --ring: color-mix(in srgb, #2d4739 60%, transparent);
-  /* 板块分界线专用:比 --border 更淡,用于侧边栏边界、正文顶栏下沿等"区域分隔",
-     让大区块之间的界线退到背景里,不抢视觉。输入框/卡片等仍用 --border。 */
+  /* Subtle section divider: lighter than --border, used for sidebar/header boundaries
+     so large region dividers recede into the background. Inputs/cards still use --border. */
   --divider: rgba(24, 27, 25, 0.06);
-  /* AI 图标底色:固定中性底,不被花色主题染色,只随明暗模式切换。 */
+  /* AI icon background: fixed neutral surface, untinted by color themes, switches only with light/dark mode. */
   --ai-icon-bg: #f6f4ef;
   --chart-1: oklch(0.81 0.1 252);
   --chart-2: oklch(0.62 0.19 260);
   --chart-3: oklch(0.55 0.22 263);
   --chart-4: oklch(0.49 0.22 264);
   --chart-5: oklch(0.42 0.18 266);
-  /* 顶带高度:画布顶部"Logo 品牌行 + 窗口控制钮"那条窄带的唯一锚,
-     也是侧栏卡顶边与主卡顶边对齐同一水平线的依据。
-     32px = v4 顶部几何(窗控 pt-1.5+22px=28px,品牌行距顶 4px 高 28px 底 32px):
-     收窄后卡顶上移 8px,窗控(距顶 6px 高 22px 底 28px)仍在带内、坐标不变。 */
+  /* Top bar height: single anchor for the top strip (brand row + window controls),
+     aligning the top edges of the sidebar and main card.
+     32px fits window controls (top 6px + 22px = 28px) and brand row (top 4px + 28px = 32px). */
   --app-band-h: 2rem;
   --sidebar: #f6f4ef;
   --sidebar-foreground: #181b19;
@@ -58,15 +57,11 @@
     "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI",
     sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
   --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
-  /* 全应用唯一的等宽令牌:font-mono 工具类与 --rikkahub-code-font 同源,一处改全屏改。
-     设计(与界面/对话字体的关系见 --rikkahub-chat-font 注):
-     - 拉丁字形:Cascadia Code(随包分发的 @font-face,所有机器渲染一致);
-     - 中文字形:Cascadia 无 CJK 覆盖 → 穿透到 --rikkahub-chat-font(对话字体链,
-       含用户设置的中文覆盖族),代码注释的中文与对话观感一致;
-     - 栈尾保留系统等宽兜底(不依赖 @font-face 加载完成的极端场景)。
-     连字刻意关闭:栈内字体默认开连字,渲染层由 markdown.css 的 .inline-code /
-     .code-block-content 组件类单源声明关闭(=>、!= 合成单字形读代码碍眼)——
-     组件类跟渲染器走,消息正文/思考区/工具卡/工作台等所有上下文都覆盖。 */
+  /* Single app-wide monospace token: font-mono and --rikkahub-code-font share the same source.
+     - Latin glyphs: bundled Cascadia Code @font-face for consistent rendering;
+     - CJK glyphs: Cascadia has no CJK coverage, falling through to --rikkahub-chat-font;
+     - System monospace fallback at the end of the stack.
+     Ligatures are disabled in markdown.css (.inline-code / .code-block-content) across all contexts. */
   --rikkahub-code-font:
     "Cascadia Code", var(--rikkahub-chat-font, var(--font-sans)), ui-monospace, SFMono-Regular,
     Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
@@ -86,42 +81,39 @@
   --shadow-lg: 0 10px 25px -3px oklch(0 0 0 / 0.04), 0 4px 12px -4px oklch(0 0 0 / 0.02);
   --shadow-xl: 0 20px 40px -4px oklch(0 0 0 / 0.06), 0 8px 16px -8px oklch(0 0 0 / 0.03);
   --shadow-2xl: 0 25px 50px -12px oklch(0 0 0 / 0.1);
-  /* 语义化层级阴影：比原 --shadow-* 更强调“悬浮感”与材质层级 */
+  /* Semantic elevation shadows: emphasize floating depth and material hierarchy */
   --shadow-float: 0 1px 2px -1px oklch(0 0 0 / 0.08);
   --shadow-card: 0 4px 12px -2px oklch(0 0 0 / 0.06), 0 2px 4px -1px oklch(0 0 0 / 0.04);
   --shadow-elevated: 0 12px 32px -4px oklch(0 0 0 / 0.1), 0 4px 8px -2px oklch(0 0 0 / 0.05);
   --shadow-strong: 0 24px 48px -8px oklch(0 0 0 / 0.12);
-  /* 语义化表面色：让组件引用统一的层级概念，而非直接依赖 --card/--popover */
+  /* Semantic surface colors: unified elevation levels instead of relying directly on --card/--popover */
   --surface: var(--background);
   --surface-elevated: var(--card);
   --surface-floating: var(--popover);
   --tracking-normal: 0em;
   --spacing: 0.25rem;
 
-  /* ===== DS 设计令牌(--ds-*) =====
-     阴影/圆角/动效为主题中性;带色令牌一律由语义变量派生(color-mix),
-     预置/自定义主题无需覆写即可正确适配。表面色阶仅默认主题的组件样式使用。 */
+  /* ===== DS design tokens (--ds-*) =====
+     Shadows/radii/motion are theme-neutral; colored tokens derive from semantic variables via color-mix
+     so preset/custom themes adapt automatically. Surface steps are used by default theme components. */
   --ds-surface-100: #ffffff;
   --ds-surface-200: #faf9f5;
   --ds-surface-300: #f6f4ef;
   --ds-surface-400: #f2eee6;
-  /* 侧栏动作模块卡(「新建/搜索/多选」)卡面。单一切换点:若用户反馈不要这块
-     显色,只把此值改为 transparent,卡片形态(圆角/内边距/行 hover)原样保留,
-     视觉上"看不出是张卡";显色期间与 surface-400 同值。 */
+  /* Sidebar action module card (New/Search/Multi-select) surface. Single toggle point:
+     set to transparent to hide card fill while preserving layout/hover; matches surface-400 when visible. */
   --sidebar-module-card-bg: var(--ds-surface-400);
   --ds-on-surface: rgba(55, 61, 58, 0.06);
   --ds-on-surface-active: rgba(55, 61, 58, 0.08);
-  /* 默认头像底色:前景色 8% 相对晕染(非固定灰)。固定灰在某个表面必撞色
-     ——本次撞侧栏(surface-300 同值)致圆形轮廓隐形;相对晕染随所在表面自适应,
-     任何底上都能与背景拉开一档。刻意比悬停晕染(on-surface 6%)略深一档,
-     轮廓可辨即可;暗色在 .dark 块取 10%。 */
+  /* Default avatar background: 8% foreground tint (adaptive to any surface, avoids clashing
+     with sidebar surface-300). Slightly darker than hover tint (6%); dark mode uses 10%. */
   --avatar-fallback-bg: rgba(55, 61, 58, 0.08);
   --ds-pill-bg: color-mix(in srgb, var(--primary) 12%, transparent);
   --ds-success: #287d46;
   --ds-warning: #916300;
   --ds-success-bg: color-mix(in srgb, var(--ds-success) 8%, var(--card));
   --ds-warning-bg: color-mix(in srgb, var(--ds-warning) 8%, var(--card));
-  /* danger 直接派生 destructive(各主题已各自定义),明暗与花色主题无需另写 */
+  /* danger derives directly from destructive across all themes */
   --ds-danger: var(--destructive);
   --ds-danger-bg: color-mix(in srgb, var(--destructive) 8%, var(--card));
   --ds-radius-sm: 8px;
@@ -150,7 +142,7 @@
   --ds-motion-swift: var(--ds-duration-fast) var(--ds-ease-swift);
   --ds-motion-soft: var(--ds-duration-base) var(--ds-ease-soft);
   --ds-motion-spring: var(--ds-duration-base) var(--ds-ease-spring);
-  /* 文字层级/品牌/图标(语义派生:花色主题自动跟随) */
+  /* Text hierarchy / brand / icons (semantically derived, follows color themes) */
   --ds-text-primary: var(--foreground);
   --ds-text-secondary: color-mix(in srgb, var(--foreground) 64%, transparent);
   --ds-text-tertiary: color-mix(in srgb, var(--foreground) 48%, transparent);
@@ -158,14 +150,13 @@
   --ds-brand-primary-text: var(--primary-foreground);
   --ds-action-primary: var(--ds-brand-primary);
   --ds-action-primary-text: var(--ds-brand-primary-text);
-  /* 图标灰:明暗共用中性灰,不随品牌色染色 */
+  /* Neutral icon gray: shared across light/dark, untinted by brand color */
   --ds-icon: #7e7f7e;
   --ds-selection-bg: color-mix(in srgb, var(--primary) 85%, transparent);
   --ds-surface-input: var(--ds-surface-100);
-  /* 输入卡顶端「附着层」底色(排队消息贴片):刻意是**半透明前景叠色**而非与输入面
-     混出的实色——贴片盖在输入卡上沿,实色会挡掉卡片自身的 inset 描边(暗色/花色主题的
-     轮廓就是那道 inset 环),半透明则让它透出来。由 --foreground 派生,预置/自定义主题
-     自动适配,只有暗色需要更大比例(深底上等比例叠色的色差更弱)。 */
+  /* Input card top attachment layer background (queued message strip): intentionally translucent
+     foreground overlay so the card inset border remains visible underneath. Derived from --foreground;
+     dark mode uses a higher percentage for contrast. */
   --ds-queue-surface: color-mix(in srgb, var(--foreground) 9%, transparent);
   --ds-popover: var(--popover);
   --ds-menu-bg: color-mix(in oklch, var(--popover) 96%, white);
@@ -177,7 +168,7 @@
 }
 
 .dark {
-  /* 暗色:近黑炭底 + 荧绿品牌色;表面色阶反转(100 最暗 → 400 最亮)。 */
+  /* Dark mode: charcoal canvas + bright green brand; surface steps invert (100 darkest -> 400 lightest). */
   --background: #191a1a;
   --foreground: rgba(255, 255, 255, 0.9);
   --card: #1e1f1f;
@@ -204,7 +195,7 @@
   --chart-3: oklch(0.55 0.22 263);
   --chart-4: oklch(0.49 0.22 264);
   --chart-5: oklch(0.42 0.18 266);
-  /* 见 :root 同名变量注释。 */
+  /* See :root comment for this variable. */
   --app-band-h: 2rem;
   --sidebar: #252726;
   --sidebar-foreground: rgba(255, 255, 255, 0.9);
@@ -229,24 +220,24 @@
   --shadow-lg: 0 1px 3px 0px hsl(0 0% 0% / 0.1), 0 4px 6px -1px hsl(0 0% 0% / 0.1);
   --shadow-xl: 0 1px 3px 0px hsl(0 0% 0% / 0.1), 0 8px 10px -1px hsl(0 0% 0% / 0.1);
   --shadow-2xl: 0 1px 3px 0px hsl(0 0% 0% / 0.25);
-  /* 语义化层级阴影：Dark 模式下透明度更高，但保持柔和 */
+  /* Semantic elevation shadows: higher opacity in dark mode while staying soft */
   --shadow-float: 0 1px 2px -1px oklch(0 0 0 / 0.18);
   --shadow-card: 0 4px 12px -2px oklch(0 0 0 / 0.14), 0 2px 4px -1px oklch(0 0 0 / 0.1);
   --shadow-elevated: 0 12px 32px -4px oklch(0 0 0 / 0.24), 0 4px 8px -2px oklch(0 0 0 / 0.14);
   --shadow-strong: 0 24px 48px -8px oklch(0 0 0 / 0.32);
-  /* 语义化表面色 */
+  /* Semantic surface colors */
   --surface: var(--background);
   --surface-elevated: var(--card);
   --surface-floating: var(--popover);
   --tracking-normal: 0em;
   --spacing: 0.25rem;
 
-  /* DS 设计令牌暗色值(预置主题的暗色态一并继承,均为中性/派生色)。 */
+  /* DS design token dark values (inherited by preset themes in dark mode). */
   --ds-surface-100: #191a1a;
   --ds-surface-200: #1e1f1f;
   --ds-surface-300: #252726;
   --ds-surface-400: #2a2d2b;
-  /* 见 :root 同名变量注释(显色值随暗色 surface-400;褪色开关即改 transparent)。 */
+  /* See :root comment (matches dark surface-400; set to transparent to hide). */
   --sidebar-module-card-bg: var(--ds-surface-400);
   --ds-on-surface: rgba(168, 184, 176, 0.08);
   --ds-on-surface-active: rgba(168, 184, 176, 0.16);
@@ -813,9 +804,8 @@
   --popover-foreground: rgb(5, 20, 13);
   --primary: rgb(0, 143, 71);
   --primary-foreground: rgb(255, 255, 255);
-  /* 满饱和纯红在本主题里是「信号/图表点缀色」(chart-2 同款),不是表面填充色:
-     被 shadcn 语义槽当大面背景消费时(工作区胶囊 bg-secondary、模型图标托底)
-     整块红砸在画布上。表面槽改用灰绿瓷片,点缀色留给 chart/destructive。 */
+  /* Saturated red is an accent/chart color here, not a surface fill:
+     use muted sage for secondary surfaces and reserve red for chart/destructive. */
   --secondary: rgb(228, 236, 230);
   --secondary-foreground: rgb(5, 20, 13);
   --muted: rgb(245, 237, 214);
@@ -868,8 +858,7 @@
   --popover-foreground: rgb(255, 249, 229);
   --primary: rgb(0, 245, 122);
   --primary-foreground: rgb(0, 10, 5);
-  /* 与亮色同一修法:secondary 语义槽被当大面表面填充(工作区胶囊/图标托底),
-     满饱和信号红只做点缀(chart-2/destructive),表面槽换沉暗绿片。 */
+  /* Same fix as light mode: use dark muted green for secondary surfaces, keep red for chart-2/destructive. */
   --secondary: rgb(13, 38, 26);
   --secondary-foreground: rgb(255, 249, 229);
   --muted: rgb(15, 46, 31);
@@ -1136,10 +1125,10 @@
 }
 
 
-/* ===== 花色主题的 DS 令牌自适应(前端重构 R1) =====
-   默认主题(default)用上面的手调值;其余预置/自定义主题统一从语义变量派生,
-   并去掉所有白色内衬阴影(在深色/花色底上会发灰),换成前景色描边+柔和投影。
-   注意选择器特异度:必须高于 .dark 的 ds 块,且暗色派生块在亮色派生块之后。 */
+/* ===== Color theme DS token adaptation =====
+   The default theme uses hand-tuned values above; other preset/custom themes derive from semantic
+   variables, replacing white inset shadows with foreground borders + soft shadows.
+   Specificity must exceed .dark ds block, and dark derivation must follow light derivation. */
 :root[data-theme]:not([data-theme="default"]) {
   --ds-surface-100: var(--card);
   --ds-surface-200: color-mix(in srgb, var(--card) 55%, var(--background));
@@ -1225,18 +1214,12 @@
   --ds-menu-shadow-inset: none;
 }
 
-/* ===== 侧栏表面令牌作用域(花色主题侧栏适配) =====
-   花色主题的 --sidebar 可与内容面(--card/--background)完全不同族(如深绿侧栏+
-   近白内容面),而上面两个派生块把 --ds-* 全部从内容面颜色派生——侧栏内部的
-   模块卡、选中行药丸、日期标题、悬停晕染因此在换色侧栏上整体错位(亮卡浮在
-   深侧栏、黑字压深底、晕染方向与侧栏文字相反)。治本:侧栏表面容器统一挂
-   data-sidebar-surface(ui/sidebar.tsx 三形态 + 设置页/图像页 aside),作用域内
-   消费的令牌全部改为从侧栏自己的 --sidebar* 系派生——亮暗一套公式通吃(沉暗
-   还是提亮由 sidebar-foreground 的深浅自动决定,无需分块)。默认主题不进本
-   作用域,手调值零改动;弹层/对话框经 Portal 渲染在 body 下,不在作用域内,
-   继续用内容面派生。注意 --sidebar-module-card-bg 必须在此重指:它在 :root
-   声明时已把 var(--ds-surface-400) 替换成内容面色,后代重定义 --ds-surface-400
-   追不上它(custom property 在声明元素处完成代入再继承)。 */
+/* ===== Sidebar surface token scope (color theme sidebar adaptation) =====
+   Color themes can have a --sidebar palette completely different from --card/--background.
+   Containers marked with data-sidebar-surface re-derive --ds-* tokens from --sidebar* so
+   cards, active pills, headers, and hovers adapt automatically to light or dark sidebars.
+   Portals under body remain outside this scope. --sidebar-module-card-bg must be re-pointed here
+   because custom properties resolve var() at their declaration site. */
 :root[data-theme]:not([data-theme="default"]) [data-sidebar-surface] {
   --background: var(--sidebar);
   --foreground: var(--sidebar-foreground);
@@ -1250,10 +1233,10 @@
   --accent: var(--sidebar-accent);
   --accent-foreground: var(--sidebar-accent-foreground);
   --ring: var(--sidebar-ring);
-  /* 选中行/导航药丸:向侧栏文字色沉一档(亮底变深、暗底变浅,永远与文字拉开对比) */
+  /* Active row / nav pill: shift one step toward sidebar foreground for guaranteed contrast */
   --ds-surface-100: color-mix(in srgb, var(--sidebar) 84%, var(--sidebar-foreground));
   --ds-surface-200: color-mix(in srgb, var(--sidebar) 84%, var(--sidebar-foreground));
-  /* 模块卡(新建/搜索/多选):半档,比药丸更贴侧栏底 */
+  /* Module card (New/Search/Multi-select): half step, closer to sidebar base */
   --ds-surface-400: color-mix(in srgb, var(--sidebar) 92%, var(--sidebar-foreground));
   --sidebar-module-card-bg: var(--ds-surface-400);
   --ds-on-surface: color-mix(in srgb, var(--sidebar-foreground) 7%, transparent);
@@ -1263,7 +1246,7 @@
   --ds-text-tertiary: color-mix(in srgb, var(--sidebar-foreground) 48%, transparent);
   --ds-icon: color-mix(in srgb, var(--sidebar-foreground) 55%, transparent);
   --avatar-fallback-bg: color-mix(in srgb, var(--sidebar-foreground) 8%, transparent);
-  /* 药丸与侧栏卡共用的浮起描边:侧栏前景发丝环,替代内容面前景(深侧栏上不可见) */
+  /* Shared elevated hairline border for pills and sidebar cards using sidebar foreground */
   --ds-elevation-100:
     0 0 0 0.5px color-mix(in srgb, var(--sidebar-foreground) 14%, transparent),
     0.5px 0.5px 1px rgba(0, 0, 0, 0.08);
@@ -1305,8 +1288,7 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  /* 语义警示/成功(域13-5):单点颜色 + 派生浅底,组件用 text-warning / bg-warning/10 等。
-     明暗主题各自的 --ds-warning/--ds-success 在 :root/.dark 里定义,此处仅做映射。 */
+  /* Semantic warning/success: mapped from --ds-warning/--ds-success defined in :root/.dark. */
   --color-warning: var(--ds-warning);
   --color-success: var(--ds-success);
 
@@ -1314,14 +1296,10 @@
   --font-mono: var(--font-mono);
   --font-serif: var(--font-serif);
 
-  /* 语义字号阶梯(域13-4):收编散落的任意值字号。新增三档,命名不撞 Tailwind 预设
-     (text-xs/sm/base 已被全仓 700+ 处用于默认 12/14/16px,覆写会造成视觉回归)。
-     micro=10px(角标/序号), mini=11px(辅助说明/时间戳), compact=13px(紧凑正文)。
-     12px 用 Tailwind 预设 text-xs;0.7rem(11.2px)孤例就近并入 mini。
-     刻意不带 --line-height:被收编的 text-[Nrem] 只设字号、行高继承父级,补 companion 会
-     改变行盒高度(compact 带 1.25rem 即把 h-7 标签的行盒顶满),不再是等值替换。
-     ⚠ 此处每新增一档,必须同步登记进 lib/utils.ts 的 cn(),否则 tailwind-merge 会把它
-     误判成文字颜色而整类删除(见该处注释);app/tests/cn-theme-scale.test.ts 锁死这一点。 */
+  /* Semantic font size scale: micro=10px (badges), mini=11px (captions/timestamps), compact=13px (dense body).
+     Intentionally omits --line-height so line-height inherits from parent.
+     NOTE: Any new scale added here must also be registered in lib/utils.ts cn() for tailwind-merge
+     (verified by app/tests/cn-theme-scale.test.ts). */
   --text-micro: 0.625rem;
   --text-mini: 0.6875rem;
   --text-compact: 0.8125rem;
@@ -1352,43 +1330,30 @@
   * {
     @apply border-border outline-ring/50;
   }
-  /* 设置模态的顶带替身(titlebar-overlay.tsx):本体遮罩(z-50)压住真实顶带让其
-     毛玻璃,替身在更高层(z-[90])复刻品牌行 + [-口×] 保持清晰。模态打开时 Radix
-     给 body 挂 pointer-events:none(连同后代继承)——替身壳自身 pointer-events:none
-     (命中对整层透明、不挡视口点击),只把「拖拽区 + 按钮」点亮可见命中;
-     拖拽区是 div(非交互选择器覆盖对象),它的拖拽靠 mousedown 自己收,
-     借替身壳豁免遮罩即可。
-     替身拖拽区壳必须背景透明(默认即透明):它若被填上底色,会透出遮罩的
-     模糊/压暗、在 Logo/品牌名外围裹出一圈暗影——拖拽区壳只负责命中与坐标,
-     不负责承载任何底色。 */
+  /* Settings modal titlebar overlay (titlebar-overlay.tsx): backdrop (z-50) blurs the real
+     titlebar while the overlay (z-[90]) renders crisp brand row + window controls.
+     The overlay shell is pointer-events:none, enabling hit-testing only on drag region and buttons.
+     Background must stay transparent so it does not cast a dark halo over the blurred backdrop. */
   [data-titlebar-overlay] [data-tauri-drag-region] {
     visibility: visible;
   }
-  /* 替身内的按钮/链接/角色按钮:窗控钮 [-口×] 与品牌行的可点形态在替身里恢复命中。 */
+  /* Restore pointer events for buttons/links inside the titlebar overlay. */
   [data-titlebar-overlay] :is(button, a, [role="button"]) {
     visibility: visible;
   }
-  /* 消「暗影环」:设置模态打开时,把真实顶带的 chrome(品牌行 + [-口×])隐去,
-     让本体遮罩的 backdrop-filter 只采样顶带那片均匀背景(糊了看不出);清晰版由
-     z-[90] 替身供给。若留着真实 chrome,它的像素会被糊成一团鬼影,替身清晰版
-     盖上去后鬼影向外晕开,在 Logo/品牌名外围形成一圈暗影。
-     用 visibility:hidden(而非 display:none)——顶带容器保留布局、不触发回流;
-     替身自身不受影响(见下条豁免)。chrome 标在组件根(sidebar-brand/window-controls),
-     替身复用同一组共享组件,其副本会命中下条替身作用域豁免,保持可见。 */
+  /* Prevent dark halo when settings modal is open: hide the real titlebar chrome with
+     visibility:hidden (no reflow) so backdrop-filter only samples uniform background,
+     while the z-[90] overlay renders the crisp copy. */
   body:has([data-settings-overlay]) [data-titlebar-chrome] {
     visibility: hidden;
   }
-  /* 替身副本豁免:替身里的品牌行/窗控条也带 data-titlebar-chrome(同组件),须保持可见。 */
+  /* Keep titlebar chrome visible inside the overlay itself. */
   body:has([data-settings-overlay]) [data-titlebar-overlay] [data-titlebar-chrome] {
     visibility: visible;
   }
-  /* 界面字号缩放:改 <html> 根字号,所有 rem 单位(字号/间距/图标/圆角…)等比同步变化,
-     比例守恒 → 不可能撑破任何布局。变量 --rikkahub-ui-scale 由 root.tsx 从 displaySetting
-     写入,null/未设置时 fallback 为 1,默认根字号 16px 与浏览器默认一致,视觉零差异。
-     不变式(2.0.0 内测修复):UI 文本字号一律 rem(Tailwind 预设或 text-[N.NNrem]),
-     禁用 text-[Npx]/font-size:Npx,否则不随本缩放。px 字号仅允许两类合法场景:
-     exported-image.tsx(导出图与界面缩放无关,需确定性)、iframe srcdoc 内联样式
-     (code-block/workbench-host,独立文档不受主文档根字号影响)。 */
+  /* UI font scale: adjusts <html> root font-size so all rem units scale proportionally.
+     --rikkahub-ui-scale is set by root.tsx from displaySetting (defaults to 1 = 16px).
+     Invariant: UI text must use rem (not px), except in exported-image.tsx and iframe srcdoc. */
   :root {
     font-size: calc(16px * var(--rikkahub-ui-scale, 1));
   }
@@ -1445,9 +1410,8 @@
   font-family: var(--rikkahub-chat-font, inherit);
 }
 
-/* 气泡内长词折行(2.0.0 内测:user 消息含超长无空格串时向右冲出气泡)。
-   overflow-wrap 可继承,覆盖气泡内全部 part;anywhere 参与 min-content 计算,
-   flex/max-w 上下文也能正确收缩。pre(nowrap 滚动)与 truncate(nowrap)不受影响。 */
+/* Wrap long unbroken words inside message bubbles.
+   overflow-wrap: anywhere participates in min-content sizing for flex/max-w; pre and truncate are unaffected. */
 [data-message-bubble] {
   overflow-wrap: anywhere;
 }
@@ -1456,8 +1420,7 @@
   font-family: var(--rikkahub-chat-font, inherit);
 }
 
-/* 详情抽屉(components/detail-drawer.tsx)正文跟随对话字体,与消息区观感一致;
-   其内代码块/JSON 块仍走等宽(pre/code 的 mono 规则优先级更高),不受影响。 */
+/* Detail drawer body follows chat font; code/JSON blocks still use monospace. */
 [data-detail-drawer] {
   font-family: var(--rikkahub-chat-font, inherit);
 }
@@ -1481,14 +1444,13 @@
   background: var(--muted) !important;
   color: var(--primary) !important;
   padding: 0.1rem 0.32rem !important;
-  /* 唯一等宽令牌(全应用单源,见 :root --rikkahub-code-font);连字关闭随 .inline-code
-     组件类走(markdown.css 单源,所有渲染上下文覆盖),不再在此锚定祖先。 */
+  /* Single monospace token (see :root --rikkahub-code-font); ligatures disabled via .inline-code in markdown.css. */
   font-family: var(--rikkahub-code-font) !important;
-  /* 行内代码字号单源:与 markdown.css .inline-code 的 0.92em 对齐(旧值 0.95em 两处打架) */
+  /* Inline code font size: aligned with markdown.css .inline-code (0.92em) */
   font-size: 0.92em !important;
 }
 
-/* 代码块内容使用默认代码字体;块 UI 文字(标题/按钮/标签)继承对话字体,不在这里强制等宽。 */
+/* Code block content uses code font; block chrome (title/buttons/labels) inherits chat font. */
 .message-markdown pre,
 .message-markdown pre code,
 .message-markdown .code-block-content,
@@ -1502,7 +1464,7 @@
   font-family: var(--rikkahub-code-font) !important;
 }
 
-/* 语言标签跟随对话字体,与块 UI 文字观感一致。 */
+/* Language label follows chat font to match block chrome. */
 .message-markdown .code-block-language,
 [data-message-role] .message-markdown .code-block-language {
   font-family: var(--rikkahub-chat-font, var(--font-sans)) !important;
@@ -1516,9 +1478,7 @@
   font-family: var(--rikkahub-chat-font, inherit);
 }
 
-/* 思考区行内代码:仅字号/行高/字重跟随思考小字排版,字体归唯一等宽令牌——
-   与正文行内代码同源(此前强制继承对话字体,思考文本里的代码样式突兀且
-   与正文行为不一致;等宽是行内代码的行业惯例,思考区不是例外)。 */
+/* Reasoning inline code: inherits reasoning size/leading/weight, but uses the standard monospace token. */
 .reasoning-markdown .inline-code,
 .reasoning-markdown code:not(pre code) {
   font-size: inherit !important;
@@ -1666,18 +1626,15 @@
   pointer-events: none;
 }
 
-/* 主题切换走 CSS 变量瞬间切换。曾用 `html.theme-transition *` 给所有元素加 0.3s 过渡
-   来"平滑"切换,但长会话下 DOM 有数万节点,每个都做 transition 会让 style recalc
-   风暴,切主题时整个应用卡死。专业应用(IDE / 设计工具)切主题本就是瞬间的,干脆。 */
+/* Theme switching is instant via CSS variables. Applying global transitions causes
+   massive style recalc stalls on long conversations with thousands of DOM nodes. */
 
 
 @layer components {
-/* ===== DS 组件样式类(前端重构 R1,自参考项目原样移植) =====
-   这些类是视觉还原的通用基座:菜单/弹层容器、工具条按钮、胶囊、语音发送钮等。
-   组件侧(shadcn/Radix)通过挂这些类获得 DS 的材质与动效。 */
+/* ===== DS component style classes =====
+   Shared visual primitives for menus/popovers, toolbar buttons, pills, voice/send buttons, etc. */
 
-/* 菜单容器:所有下拉/右键/弹出面板共用。三层结构由 ::before(垫板)与
-   ::after(白内衬)完成,与参考项目的三 div 结构等效。 */
+/* Menu container: shared by dropdowns/context menus/popovers. ::before (backdrop) and ::after (inset) form the 3-layer surface. */
 .ds-menu {
   position: relative;
   border-radius: 18px;
@@ -1695,8 +1652,8 @@
   z-index: 2;
 }
 
-/* 菜单项:32px 高、12px 圆角、0.8125rem(=13px)字号;active 用品牌色+500 字重。
-   字号/行高用 rem 以跟随界面缩放(uiFontSize),容器尺寸保持 px(固定 chrome)。 */
+/* Menu item: 32px height, 12px radius, 0.8125rem (13px) font; active uses brand color + 500 weight.
+   Font/line-height use rem to follow uiFontSize; container chrome stays px. */
 .ds-menu-item {
   display: flex;
   min-height: 32px;
@@ -1747,7 +1704,7 @@
   background-color: var(--ds-on-surface);
 }
 
-/* 工具条图标钮:输入卡底行的常驻底色钮(参考项目 .toolbar-btn) */
+/* Toolbar icon button: persistent tinted button in input card footer */
 .toolbar-btn {
   background-color: var(--ds-on-surface) !important;
 }
@@ -1755,18 +1712,18 @@
   background-color: var(--ds-on-surface-active) !important;
 }
 
-/* 品牌色胶囊(权限模式/技能 pill) */
+/* Brand-tinted pill (permission mode / skill pill) */
 .skill-pill:not(.skill-pill-solid):hover {
   background-color: color-mix(in srgb, var(--ds-brand-primary) 5%, transparent) !important;
 }
 
-/* 按钮/图标继承文字色(覆盖 lucide 默认) */
+/* Buttons/icons inherit text color (overrides lucide default) */
 .ds-btn svg,
 .ds-icon-inherit svg {
   color: inherit;
 }
 
-/* 输入卡外壳:层叠环形阴影 + focus 抬升(参考项目 .chat-input-box) */
+/* Input card shell: layered ring shadow + focus elevation */
 .chat-input-box {
   box-shadow: var(--ds-chat-composer-shadow);
   transition: box-shadow var(--ds-motion-soft);
@@ -1775,7 +1732,7 @@
   box-shadow: var(--ds-chat-composer-shadow-focus);
 }
 
-/* 语音/发送动作钮:32px 圆钮,发送态品牌色填充,录音态展开(参考项目 .cpd-action-btn) */
+/* Voice/send action button: 32px circle, brand fill when sending, expands while recording */
 .cpd-action-btn {
   transition:
     background-color var(--ds-duration-slow) var(--ds-ease-soft),
@@ -1813,7 +1770,7 @@
   display: flex;
   animation: cpd-icon-in var(--ds-motion-soft) both;
 }
-/* 录音态跳动声纹条(参考项目 .cpd-voice-bars 原样移植) */
+/* Animated voice level bars during recording */
 .cpd-voice-bars {
   display: flex;
   align-items: center;
@@ -1834,7 +1791,7 @@
   50% { transform: scaleY(1); }
 }
 
-/* 白内衬浮层:面板悬浮材质(参考项目 .ds-inset-overlay) */
+/* White inset overlay: floating panel surface */
 .ds-inset-overlay {
   position: relative;
 }
@@ -1847,10 +1804,9 @@
   pointer-events: none;
 }
 
-/* ── 语音模式(Siri 风)────────────────────────────────────────────── */
-/* 胶囊玻璃材质:在 --ds-pill-bg 之上叠真玻璃模糊,四角细高光,动态岛质感。
-   性能加固:@supports 门控——不支持 backdrop-filter 的老 GPU/浏览器退化为半透明
-   纯色底(无模糊采样,零 GPU 合成压力),视觉仍成立。 */
+/* ── Voice mode ─────────────────────────────────────────────────── */
+/* Glass pill material: backdrop blur over --ds-pill-bg with subtle corner highlights.
+   Gated behind @supports so older GPUs fall back to translucent solid background. */
 .vm-pill {
   background-color: var(--ds-pill-bg);
   background-image: linear-gradient(
@@ -1874,7 +1830,7 @@
   );
 }
 
-/* 聆听声纹:五根细条按相位错落弹跳(复用 cpd 声纹的呼吸节奏,色随阶段)。 */
+/* Listening waveform: five staggered bars colored by phase. */
 .vm-wave-bar {
   width: 2px;
   height: 100%;
@@ -1893,7 +1849,7 @@
   50% { transform: scaleY(1); }
 }
 
-/* 朗读声环:两圈由内向外扩散消隐的柔波。 */
+/* Speaking rings: two soft outward-expanding ripples. */
 .vm-ripple {
   position: absolute;
   inset: 0;
@@ -1907,7 +1863,7 @@
   100% { transform: scale(1.6); opacity: 0; }
 }
 
-/* 连接/转写呼吸点:缓慢明暗,表达"在准备/在整理"。 */
+/* Connecting/transcribing breathing dot. */
 .vm-breathe {
   animation: vm-breathe 1.4s ease-in-out infinite;
 }
@@ -1922,38 +1878,29 @@
 
 }
 
-/* ── 设置列表拖拽排序(drag-reorder.ts)────────────────────────────── */
-/* 关键「跟手」坑——根因是**级联层,不是特异性**:行根本身带 Tailwind 的 `transition`
-   工具类(transition-property 含 transform,默认 ~150ms 缓动),而 Tailwind v4 把工具类
-   全放进顶层 `@layer utilities`。本组规则**必须也在顶层**(不能落在 `@layer components`
-   里——那会嵌套成 components>utilities,嵌套层仍排在顶层 utilities 之后、照样输)。
-   与 `transition` 同层后比特异性:双类(.rk-drag-row.rk-drag-row)2-0 压过单类 1-0,
-   transform 才真正移出 transition——否则 JS 写的每帧 translateY 都被缓动,行在指针后面追
-   (实测实锤:lag 随拖动累积到 160px、松手后再补 ~300ms;live trace 见 drag-reorder 记忆)。 */
+/* ── Settings list drag-reorder (drag-reorder.ts) ───────────────── */
+/* Cascade layer note: rows carry Tailwind `transition` (which includes transform) in top-level
+   `@layer utilities`. These rules must also live in top-level `@layer utilities` with double-class
+   specificity (.rk-drag-row.rk-drag-row) to beat single-class utilities and exclude transform from
+   transition, preventing lag behind the pointer. */
 @layer utilities {
-  /* 被拖行:随指针逐帧直写 `translate`(独立合成层属性,无过渡纠缠,跟手),视觉上
-     不浮起、只**轻微变淡 + 提前景**——这是成熟列表排序(dnd-kit useSortable:isDragging
-     → opacity 0.8、zIndex 提前)的观感:被拖行「溶」在指针下,换位全靠兄弟行滑开表达,
-     自身不跳。浮起投影反而会放大「瞬移感」,故弃用。transition 只留 opacity/背景,
-     transform/translate 绝不进 transition(跟手红线,见下方层序注释)。 */
+  /* Dragged row: follows pointer via `translate` with no transform transition.
+     Slightly dimmed and raised in z-index; siblings slide to indicate reorder. */
   .rk-drag-row.rk-drag-row {
     position: relative;
     z-index: 10;
-    pointer-events: none; /* 挤动判定按兄弟行的位置算,被拖行自身不再吃指针 */
+    pointer-events: none; /* Let sibling rows receive hit-testing */
     opacity: 0.8;
     transition-property: opacity, background-color;
     transition-duration: var(--ds-duration-fast);
     transition-timing-function: var(--ds-ease-swift);
   }
-  /* 挤动行(拖拽中的兄弟行):拖动全程 DOM 顺序不动,行只做纯 transform 投影位移
-     (drag-reorder.ts 的 projectShifts 写内联 translateY)。slow+soft 缓动让「让位」
-     渐变成熟——跨界只有一次增量,位移连续;用 --ds-duration-slow(350ms)而非 base,
-     滑开更从容,弱化「瞬间交换」的脆感。 */
+  /* Sibling rows: DOM order stays fixed during drag; rows shift via inline translateY
+     with --ds-duration-slow (350ms) easing for smooth displacement. */
   .rk-drag-shift {
     transition: transform var(--ds-duration-slow) var(--ds-ease-soft), background-color var(--ds-motion-swift);
   }
-  /* prefers-reduced-motion:换位判定与提交照常(信息仍在),位移瞬时(动效退场)。
-     同层双类对齐上面主规则的特异性,确保这里的 transition:none 能压过它。 */
+  /* prefers-reduced-motion: instant displacement while preserving reorder behavior. */
   @media (prefers-reduced-motion: reduce) {
     .rk-drag-row.rk-drag-row,
     .rk-drag-shift {
@@ -1961,14 +1908,14 @@
     }
   }
 }
-/* 拖拽期间全局 grabbing 光标(把手 cursor-grab 在 pointer capture 下不跟随指针移动)。 */
+/* Global grabbing cursor during drag (handle cursor-grab does not follow pointer under capture). */
 body.rk-dragging-cursor,
 body.rk-dragging-cursor * {
   cursor: grabbing !important;
 }
 
-/* 设置搜索选中后的定位高亮(settings-search.tsx):行底一抹 on-surface-active 淡出。
-   外扩用 box-shadow 而非 padding,不改行的布局。 */
+/* Highlight flash for settings search navigation (settings-search.tsx).
+   Uses box-shadow spread instead of padding to avoid layout shifts. */
 [data-settings-flash] {
   border-radius: var(--ds-radius-md);
   animation: settings-flash 1.4s var(--ds-ease-swift);

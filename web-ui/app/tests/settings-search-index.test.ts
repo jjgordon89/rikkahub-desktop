@@ -1,9 +1,8 @@
-// settings-search-index.test.ts — 设置搜索索引的完整性(全覆盖锁)与打分顺序。
+// settings-search-index.test.ts — Completeness (full-coverage lock) and scoring order for settings search index.
 //
-// 全覆盖锁:扫描设置组件源码里 SettingsRow / SettingsSwitchRow / SettingsField / SettingsGroup
-// 标签上的静态标题(label= / title= 的 t("…") 或字面量),每个都必须登记进索引,或在
-// NOT_SEARCHABLE 里写明不进索引的理由。新增设置行忘了登记即红。表驱动渲染的行(开关表、
-// 快捷键、场景模型)扫描抓不到,由索引手工登记 + 「索引不指向已删除的文案」反向检查兜底。
+// Full-coverage lock: scans settings component source for static label=/title= props on SettingsRow /
+// SettingsSwitchRow / SettingsField / SettingsGroup; each must be indexed or explicitly listed in NOT_SEARCHABLE.
+// Table-driven rows (toggles, hotkeys, default models) are registered manually and guarded by a reverse check.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -15,18 +14,18 @@ import { SETTINGS_SEARCH_INDEX, searchSettings } from "~/components/settings/set
 
 const COMPONENTS = join(import.meta.dir, "..", "components");
 
-/** 静态设置行标题里刻意不进索引的,逐条写理由。 */
+/** Static setting row titles intentionally excluded from the search index, with reasons. */
 const NOT_SEARCHABLE: Record<string, string> = {
-  "settings:mcp.name": "世界书条目的名称字段:列表子实体字段,搜到也无法定位到某一条目",
-  "settings:mcp.constant_active": "世界书条目字段(同上)",
-  "settings:mcp.keywords_label": "世界书条目字段(同上)",
-  "settings:mcp.scan_depth": "世界书条目字段(同上)",
-  "settings:mcp.use_regex": "世界书条目字段(同上)",
-  "settings:mcp.case_sensitive": "世界书条目字段(同上)",
-  "settings:mcp.lorebook.desc": "世界书本身的描述:用户内容字段,不是设置项",
-  "settings:mcp.entries_count": "世界书条目列表的计数标题,带动态数字",
-  "settings:mcp.quick.content": "快捷消息的正文:用户内容字段",
-  "settings:mcp.enabled": "模式注入高级区的「启用」:通用词,搜索无意义;详情头同名开关已可见",
+  "settings:mcp.name": "Lorebook entry name field: sub-entity field in a list, cannot scroll to a specific entry",
+  "settings:mcp.constant_active": "Lorebook entry field (same as above)",
+  "settings:mcp.keywords_label": "Lorebook entry field (same as above)",
+  "settings:mcp.scan_depth": "Lorebook entry field (same as above)",
+  "settings:mcp.use_regex": "Lorebook entry field (same as above)",
+  "settings:mcp.case_sensitive": "Lorebook entry field (same as above)",
+  "settings:mcp.lorebook.desc": "Lorebook description: user content field, not a setting",
+  "settings:mcp.entries_count": "Lorebook entry list count header with dynamic number",
+  "settings:mcp.quick.content": "Quick phrase body: user content field",
+  "settings:mcp.enabled": "Generic 'Enabled' toggle in pattern injection advanced section; same toggle is already visible in header",
 };
 
 function sourceFiles(dir: string): string[] {
@@ -37,7 +36,7 @@ function sourceFiles(dir: string): string[] {
 
 const SCANNED_FILES = [...sourceFiles(join(COMPONENTS, "settings")), ...sourceFiles(join(COMPONENTS, "memory"))];
 
-/** 找到 JSX 开始标签的 `>`(跳过 {…} 表达式与字符串里的 `>`)。 */
+/** Find the closing `>` of a JSX opening tag (skipping `{...}` expressions and strings). */
 function tagEnd(source: string, from: number): number {
   let depth = 0;
   let quote: string | null = null;
@@ -54,7 +53,7 @@ function tagEnd(source: string, from: number): number {
   return source.length;
 }
 
-/** 只取标签顶层的 label= / title=(嵌在 control={…} 里的按钮 title 不算)。 */
+/** Extract only top-level label= / title= props (ignores button titles nested inside control={...}). */
 function topLevelTitle(head: string): string | null {
   let depth = 0;
   for (let i = 0; i < head.length; i++) {
@@ -96,8 +95,8 @@ const enT = (key: string) => {
   return typeof value === "string" ? value : key;
 };
 
-describe("索引条目合法", () => {
-  test("section/sub 合法:有二级的一级必须给出属于它的 sub,无二级的不给", () => {
+describe("index entry validity", () => {
+  test("valid section/sub: sections with subsections require a valid sub; others omit sub", () => {
     for (const entry of SETTINGS_SEARCH_INDEX) {
       const subs = settingsSubItems(entry.section);
       if (subs.length === 0) expect(entry.sub).toBeUndefined();
@@ -105,17 +104,17 @@ describe("索引条目合法", () => {
     }
   });
 
-  test("标题 / 同义词 / 页内标签的 key 在 en-US 中存在", () => {
+  test("title, keyword, and tab keys exist in en-US", () => {
     for (const entry of SETTINGS_SEARCH_INDEX) {
       expect(Boolean(entry.titleKey) !== Boolean(entry.label)).toBe(true);
       for (const key of [entry.titleKey, entry.keywordsKey, entry.tabKey]) {
         if (!key) continue;
-        expect(typeof lookup(enSettings, key), `en-US 缺 ${key}`).toBe("string");
+        expect(typeof lookup(enSettings, key), `missing in en-US: ${key}`).toBe("string");
       }
     }
   });
 
-  test("同一页内不重复登记同一标题", () => {
+  test("no duplicate titles within the same page", () => {
     const seen = new Set<string>();
     for (const entry of SETTINGS_SEARCH_INDEX) {
       const id = `${entry.section}/${entry.sub ?? ""}:${entry.titleKey ?? entry.label}:${entry.page ? "page" : "row"}`;
@@ -124,7 +123,7 @@ describe("索引条目合法", () => {
     }
   });
 
-  test("每个页面都有页面级条目", () => {
+  test("every page has a page-level entry", () => {
     const pages = new Set(
       SETTINGS_SEARCH_INDEX.filter((entry) => entry.page).map((entry) => `${entry.section}/${entry.sub ?? ""}`),
     );
@@ -137,31 +136,31 @@ describe("索引条目合法", () => {
   });
 });
 
-describe("全覆盖锁", () => {
+describe("full-coverage lock", () => {
   const scanned = scanStaticTitles();
   const indexed = new Set(SETTINGS_SEARCH_INDEX.map((entry) => entry.titleKey ?? entry.label));
 
-  test("扫描器本身有效(防止正则失效导致全绿)", () => {
+  test("scanner itself works (prevents silent false-green if regex breaks)", () => {
     expect(scanned.size).toBeGreaterThan(80);
     expect(scanned.has("settings:proxy.mode")).toBe(true);
     expect(scanned.has("API Key")).toBe(true);
-    // 嵌在 control={…} 里的按钮 title 不是设置行标题。
+    // Button title nested inside control={...} is not a setting row title.
     expect(scanned.has("settings:models.edit_prompt")).toBe(false);
   });
 
-  test("每个静态设置行标题都已登记或显式排除", () => {
+  test("every static setting row title is indexed or explicitly excluded", () => {
     const missing = [...scanned.keys()].filter((title) => !indexed.has(title) && !(title in NOT_SEARCHABLE));
-    expect(missing, `未登记进 settings-search-index.ts:\n${missing.join("\n")}`).toEqual([]);
+    expect(missing, `not registered in settings-search-index.ts:\n${missing.join("\n")}`).toEqual([]);
   });
 
-  test("排除表不过期、不与索引重叠", () => {
+  test("exclusion list has no stale entries and does not overlap index", () => {
     for (const key of Object.keys(NOT_SEARCHABLE)) {
-      expect(scanned.has(key), `${key} 已不在源码里,从 NOT_SEARCHABLE 删掉`).toBe(true);
-      expect(indexed.has(key), `${key} 既登记又排除`).toBe(false);
+      expect(scanned.has(key), `${key} no longer exists in source; remove from NOT_SEARCHABLE`).toBe(true);
+      expect(indexed.has(key), `${key} is both indexed and excluded`).toBe(false);
     }
   });
 
-  test("索引不指向已删除的文案(表驱动行的反向检查)", () => {
+  test("index does not reference deleted copy (reverse check for table-driven rows)", () => {
     const source = sourceFiles(COMPONENTS)
       .map((file) => readFileSync(file, "utf8"))
       .join("\n");
@@ -174,47 +173,47 @@ describe("全覆盖锁", () => {
       const key = entry.titleKey!;
       const used =
         source.includes(`"${key}"`) ||
-        // 本地工具表只登记前缀,渲染时拼 `${key}.title`;快捷键动作按 action 名拼。
+        // Local tools table registers prefixes and appends `.title` at render; hotkeys append action name.
         (key.endsWith(".title") && source.includes(`"${key.slice(0, -".title".length)}"`)) ||
         (key.startsWith("settings:hotkeys.actions.") && source.includes("settings:hotkeys.actions.${action}"));
-      expect(used, `${key} 在组件源码中已不存在`).toBe(true);
+      expect(used, `${key} no longer exists in component source`).toBe(true);
     }
   });
 });
 
-describe("打分", () => {
-  test("空查询返回空", () => {
+describe("scoring", () => {
+  test("empty query returns empty", () => {
     expect(searchSettings("", enT)).toEqual([]);
     expect(searchSettings("   ", enT)).toEqual([]);
   });
 
-  test("结果按分数降序", () => {
+  test("results are sorted by score descending", () => {
     const results = searchSettings("proxy", enT);
     expect(results.length).toBeGreaterThan(3);
     for (let i = 1; i < results.length; i++) expect(results[i - 1].score).toBeGreaterThanOrEqual(results[i].score);
   });
 
-  test("标题全等 > 前缀 > 包含", () => {
+  test("exact title > prefix > substring", () => {
     const results = searchSettings("proxy", enT);
-    expect(results[0]).toMatchObject({ title: "Proxy", score: 4 }); // 页面「Proxy」
+    expect(results[0]).toMatchObject({ title: "Proxy", score: 4 }); // Page "Proxy"
     expect(results.find((r) => r.title === "Proxy mode")?.score).toBe(3);
     expect(results.find((r) => r.title === "Current proxy")?.score).toBe(2);
   });
 
-  test("面包屑命中次于标题命中", () => {
+  test("breadcrumb match ranks below title match", () => {
     const results = searchSettings("memory", enT);
     const byBreadcrumb = results.find((r) => r.title === "AI write strategy");
     expect(byBreadcrumb?.score).toBe(1);
     expect(results[0].score).toBeGreaterThan(1);
   });
 
-  test("同义词兜底,大小写不敏感", () => {
+  test("keyword fallback is case-insensitive", () => {
     const results = searchSettings("vPn", enT);
     expect(results.map((r) => r.title)).toContain("Proxy");
     expect(results.every((r) => r.score === 0.5)).toBe(true);
   });
 
-  test("高级区条目带面包屑后缀;无二级的一级页面不重复面包屑", () => {
+  test("advanced entries include breadcrumb suffix; top-level pages without subsections omit breadcrumb", () => {
     const temperature = searchSettings("temperature", enT)[0];
     expect(temperature.title).toBe("Temperature");
     expect(temperature.breadcrumb).toBe("Assistants · Advanced settings");

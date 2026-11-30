@@ -3,8 +3,8 @@ import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "~/lib/utils"
 
-// 小号状态徽标(「订阅」「已授权」「使用中」、日志级别…):胶囊、色底与 Notice 同源令牌。
-// 作开关用时(模型能力「工具/推理」)用 StatusBadgeButton,未激活态 = neutral。
+// Compact status badge (Subscription, Authorized, Active, log levels, etc.) sharing Notice tokens.
+// Use StatusBadgeButton for toggleable capability badges (inactive = neutral).
 const statusBadgeVariants = cva(
   "inline-flex h-5 shrink-0 items-center gap-1 rounded-[var(--ds-radius-pill)] px-1.5 text-[11px] leading-none font-medium whitespace-nowrap [&>svg]:size-3 [&>svg]:shrink-0",
   {
@@ -31,7 +31,7 @@ function StatusBadge({
   return <span data-slot="status-badge" className={cn(statusBadgeVariants({ tone }), className)} {...props} />
 }
 
-/** 可切换的徽标:pressed 时取 tone,否则 neutral。 */
+/** Toggleable badge: uses `tone` when pressed, `neutral` otherwise. */
 function StatusBadgeButton({
   className,
   tone = "brand",

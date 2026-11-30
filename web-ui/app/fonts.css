@@ -1,10 +1,9 @@
 /*
- * 本地字体声明(自参考项目原样搬运,均为 OFL 开源字体):
- * - Inter Variable:西文 UI 主字体(可变字重,按 unicode-range 分 7 子集)
- * - Noto Sans SC Variable:中文主字体(98 个 unicode-range 子集,按需加载)
- * - Cascadia Code:代码字体(可变字重,常规+斜体)
- * 字体文件在 public/fonts/(随安装包分发,不依赖网络)。本文件由脚本从参考项目
- * 编译产物抽取生成,除 URL 重写外未改动;新增字体请追加而非改写既有声明。
+ * Local font declarations (all OFL open-source fonts bundled in public/fonts/):
+ * - Inter Variable: primary Latin UI font (variable weight, 7 unicode-range subsets)
+ * - Noto Sans SC Variable: CJK UI font (98 unicode-range subsets, loaded on demand)
+ * - Cascadia Code: monospace code font (variable weight, regular + italic)
+ * Append new fonts rather than modifying existing declarations.
  */
 
 @font-face {
@@ -847,9 +846,8 @@
   src: url(/fonts/inter-latin-wght-normal-Dx4kXJAl.woff2) format('woff2-variations');
   unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
 }
-/* Cascadia Code(可变字重):全应用唯一代码字体(见 app.css --rikkahub-code-font)。
-   常规+斜体两条规则:shiki 高亮的斜体 token 依赖斜体面,缺它会合成假斜体。
-   OFL 1.1,许可文本同目录 LICENSE-CascadiaCode.txt。 */
+/* Cascadia Code (variable weight): app-wide code font (see app.css --rikkahub-code-font).
+   Regular + italic faces so Shiki italic tokens use true italics. OFL 1.1 (LICENSE-CascadiaCode.txt). */
 @font-face {
   font-family: 'Cascadia Code';
   font-style: normal;

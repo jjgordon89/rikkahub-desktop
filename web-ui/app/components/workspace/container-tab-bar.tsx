@@ -49,38 +49,31 @@ import { useTabDragStore } from "~/stores/tab-drag-store";
 import { useWorkspaceStore } from "~/stores/workspace-store";
 import type { WorkspaceDto } from "~/types";
 
-// 一层容器标签栏(工作区 M2-1;前端重构A1 复刻参考项目浏览器式页签):
-// 本组焦点标签白底上圆角、与下方组内容面板连成一体;非焦点标签是画布上的 hover 胶囊。
-// 中键/×关闭(仅收起);拖拽排序;Ctrl+Tab 循环;溢出横滚。
-// L 轮分区模型:每个组分栏各挂一条本组件(group = 本组的标签列表),标签栏只渲染
-// 自己组的成员 —— 与二级分栏"每列一条会话标签栏"完全同构。开着的幽灵容器(不在任何组)
-// 由全局焦点组的条缀在尾部渲染(ghostTabs),点击 = 接替该组席位上屏。
-// 拖拽:悬停标签 = 组内重排/跨组插入(方向感知);落进组的空白处 = 并入该组尾部;
-// 落到组内容区边缘 = 拆出新组(落点区在 conversations.tsx)。
+// Top-level container tab bar (browser-style tabs):
+// Active tab connects seamlessly with the panel below; inactive tabs are canvas hover pills.
+// Supports middle-click/close, drag-reorder, Ctrl+Tab cycling, and horizontal overflow scroll.
+// Partition model: each group column has its own tab bar; ghost tabs (open containers not in
+// any group) appear at the end of the globally focused group bar.
 
-// 焦点标签与下方面板连体用的反圆角半径(参考项目同值):左右各溢出标签 13px,靠 radial-gradient
-// 画出"面板顶边向标签收束"的那道曲线。两处几何都由它推导,故提到模块级共用。
+// Inverted corner radius (13px) connecting the active tab to the panel below via radial-gradient.
 const TAB_CORNER_R = 13;
 
-// 首标签左位:左侧反圆角是在"面板顶边继续向左延伸"的前提下画的,必须落在面板的直边段上才贴合。
-// 面板 rounded-t-[16px] 的圆角吃掉最左 16px,若首标签只右挪 13px(= 反圆角左端顶到面板 x=0),
-// 曲线就压在面板自己的圆角上,两条弧之间夹出一道画布色薄片(用户报的"没自然贴合")。
-  // 右挪到距组左缘 26px 后反圆角左端落在 x=13,那里面板顶边距平直只差 0.3px —— 与参考
-// workspaceHeaderLeftPadding(26)同量。行外层已有 px-1(4px),故本值 = 26 - 4。
+// First tab left inset so the left inverted corner sits on the flat top edge of the panel
+// (past its 16px rounded corner). Outer row has px-1 (4px), so 26 - 4 = 22px.
 const FIRST_TAB_INSET = 22;
 
-/** 点击/循环切换容器:激活并导航到该容器上次停留的会话(无则回"新对话"首页)。 */
+/** Activate a container and navigate to its last active conversation (or home). */
 function navigateToContainer(key: ContainerKey, navigate: (to: string) => void) {
   const store = useContainerTabsStore.getState();
   store.activateContainer(key);
-  // 容器的"上次停留会话" = 聚焦窗格的激活会话。
+  // Container last conversation = active conversation of its focused pane.
   const panes = store.panes[key] ?? [];
   const focused = Math.max(0, Math.min(store.focusedPane[key] ?? 0, panes.length - 1));
   const conversationId = panes[focused]?.active ?? null;
   navigate(conversationId ? `/c/${conversationId}` : "/");
 }
 
-/** 组焦点容器被并入邻组(或换成别的容器)后,把路由/会话选择交还给全局焦点列。 */
+/** Return route/conversation selection to the globally focused column after moving a container. */
 function navigateToActiveContainer(navigate: (to: string) => void) {
   const store = useContainerTabsStore.getState();
   const key = store.activeTab;
@@ -96,13 +89,13 @@ export function ContainerTabBar({
   ghostTabs = [],
   headerTrailing = null,
 }: {
-  /** 本标签栏所属组的标签列表(分区模型:每组分栏一条标签栏,只渲染本组成员)。 */
+  /** Tabs belonging to this group. */
   group: ContainerKey[];
-  /** 本组在 groups 里的下标(拖拽并入/移出按它寻址)。 */
+  /** Index of this group in `groups` (used for drag merge/split). */
   groupIndex: number;
-  /** 缀在本组尾部的幽灵标签(开着的容器不在任何组;点击 = 接替本组席位上屏)。 */
+  /** Ghost tabs appended to this group (open containers not in any group; click activates in this group). */
   ghostTabs?: ContainerKey[];
-  /** 行尾动作位(全局焦点组挂"新建"入口,其余组为 null)。 */
+  /** Trailing action slot ("New" button for the globally focused group, null otherwise). */
   headerTrailing?: React.ReactNode;
 }) {
   const { t } = useTranslation("page");
@@ -115,16 +108,16 @@ export function ContainerTabBar({
   const groupsCount = useContainerTabsStore((state) => state.groups.length);
   const [dragKey, setDragKey] = React.useState<ContainerKey | null>(null);
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false);
-  // 信任门目标 + 拒绝语义:创建流拒绝=删除记录;重开已有未信任工作区拒绝=仅关门。
+  // Trust gate target and decline behavior: creation flow deletes on decline; reopen only closes gate.
   const [trustTarget, setTrustTarget] = React.useState<{ workspace: WorkspaceDto; fromCreate: boolean } | null>(null);
-  // R7 工作区管理:重命名对话框目标 + 输入值(提交 PATCH workspaces/:id)。
+  // Workspace rename dialog target and draft input (submits PATCH workspaces/:id).
   const [renameTarget, setRenameTarget] = React.useState<WorkspaceDto | null>(null);
 
   React.useEffect(() => {
     void refresh();
   }, [refresh]);
 
-  // 工作区被删除(本端或其他窗口)后清理指向它的标签,activeTab 回落由 store 保证。
+  // Clean up tabs pointing to deleted workspaces; store handles activeTab fallback.
   React.useEffect(() => {
     if (!loaded) return;
     useContainerTabsStore
@@ -132,7 +125,7 @@ export function ContainerTabBar({
       .pruneWorkspaces(new Set(workspaces.map((workspace) => workspace.id)));
   }, [loaded, workspaces]);
 
-  // Ctrl+Tab / Ctrl+Shift+Tab 循环切换容器(方案 §4.1)。
+  // Cycle containers with Ctrl+Tab / Ctrl+Shift+Tab.
   React.useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (!event.ctrlKey || event.key !== "Tab") return;
@@ -161,7 +154,7 @@ export function ContainerTabBar({
     [navigate],
   );
 
-  // G4 右键菜单批量关闭:store 更新后按新 activeTab 导航(可能落回原容器,导航幂等)。
+  // Context menu batch close: navigate to new activeTab after store update.
   const closeTabsBatch = React.useCallback(
     (scope: "others" | "right" | "all", anchor: ContainerKey) => {
       useContainerTabsStore.getState().closeContainersBatch(scope, anchor);
@@ -170,8 +163,7 @@ export function ContainerTabBar({
     [navigate],
   );
 
-  // L 轮分区模型:把容器拆到本组左/右侧成新组(右键菜单入口;拖拽入口在内容区落点区)。
-  // 已在屏上的容器先脱离原位再落位(横移);拒绝 = 可见列已满,给出可行动提示。
+  // Split a container into a new group to the left/right of this group.
   const splitContainerBeside = React.useCallback(
     (key: ContainerKey, side: "left" | "right") => {
       const store = useContainerTabsStore.getState();
@@ -186,7 +178,7 @@ export function ContainerTabBar({
     [group, activeTab, navigate, t],
   );
 
-  // 移出分栏:容器脱离本组、回到幽灵态,由焦点组接管显示(标签不关、二层状态保留)。
+  // Unsplit: detach container back to ghost state (keeps tab open and preserves pane state).
   const unsplitContainerTab = React.useCallback(
     (key: ContainerKey) => {
       if (useContainerTabsStore.getState().unsplitContainer(key)) {
@@ -196,7 +188,7 @@ export function ContainerTabBar({
     [navigate],
   );
 
-  // G4 在资源管理器中显示:path 空串 = 工作区根目录本身(explorer /select 选中)。
+  // Reveal in file explorer: empty path targets the workspace root directory.
   const revealWorkspace = React.useCallback(
     (workspace: WorkspaceDto) => {
       void api
@@ -213,8 +205,7 @@ export function ContainerTabBar({
   }, []);
 
 
-  // 激活容器前的信任门(§3.3):folder 型未信任(含设置里撤销信任后)先过门,
-  // 授权成功才真正进入;拒绝仅关门,不删已有工作区。
+  // Trust gate before activating an untrusted folder workspace; declining closes gate without deleting.
   const activateGuarded = React.useCallback(
     (key: ContainerKey) => {
       const workspace =
@@ -228,14 +219,11 @@ export function ContainerTabBar({
     [navigate],
   );
 
-  // 参考项目 getTabWidthCalc:页签宽度随数量在 58~172px 间按容器宽均分(容器查询 cqw),
-  // 预留 64px 给 "+" 钮与边距、外加首标签左位——多开标签时像浏览器一样逐渐收窄。
-  // 幽灵标签不占本组宽度预算(它是过客),只按本组成员数均分,免得把标签无谓拉宽。
+  // Compute tab width between 58px and 172px via container query (cqw), reserving 64px for "+" and margins.
+  // Ghost tabs are excluded from the width budget.
   const tabWidthCalc = `clamp(58px, calc((100cqw - ${64 + FIRST_TAB_INSET + Math.max(0, group.length - 1) * 3}px) / ${Math.max(1, group.length)}), 172px)`;
 
-  // 标签渲染只看 active 一个配色入参:本组焦点标签连体白底,其余(同组非焦点与画布
-  // 幽灵)一律画布色 hover——与旧版一致,不再造"组内胶囊"这条第三视觉态。
-  // 右键菜单的"移出分栏/分栏到左右"由 splitable/unsplitable 决定,与配色无关。
+  // Tab styling depends only on `active`: connected surface for focused tab, canvas hover for all others.
   const renderTab = (key: ContainerKey, opts: { indexInRow: number }) => (
     <ContainerTab
       key={key}
@@ -275,8 +263,7 @@ export function ContainerTabBar({
       }
       onDragStart={() => {
         setDragKey(key);
-        // 载荷入内存 store(dataTransfer 在 dragover 阶段读不到):落到组内容区
-        // 边缘 = 拆新组;落到组标签栏空白处 = 并入该组(见 conversations.tsx)。
+        // Store drag payload in memory (dataTransfer is unreadable during dragover).
         useTabDragStore.getState().setDragging({ kind: "container", container: key });
       }}
       onDragEnd={() => {
@@ -284,7 +271,7 @@ export function ContainerTabBar({
         useTabDragStore.getState().setDragging(null);
       }}
       onDragOverTab={(event) => {
-        // 悬停标签 = 组内重排/跨组插入(方向感知)。事件就地消化,不冒泡成"并入本组"。
+        // Hovering a tab reorders within group or inserts across groups; stop propagation.
         if (!dragKey || dragKey === key) return;
         event.preventDefault();
         event.stopPropagation();
@@ -300,13 +287,12 @@ export function ContainerTabBar({
       className="flex h-full min-w-0 flex-1 items-end gap-[3px]"
       style={{ containerType: "inline-size" }}
     >
-      {/* 首标签右挪 FIRST_TAB_INSET:让激活态左侧反圆角落在面板直边段上(见常量注释) */}
+      {/* Offset first tab by FIRST_TAB_INSET so active left corner aligns with flat panel edge */}
       <div
         className="flex h-full min-w-0 items-end gap-[3px] overflow-x-auto [scrollbar-width:none]"
         style={{ paddingLeft: FIRST_TAB_INSET }}
         onDragOver={(event) => {
-          // 落进本组空白处 = 并入本组尾部(组焦点换成它);等效于点标签,只是顺手一放。
-          // 标签自身的 onDragOver 处理组内重排/跨组插入,已 stopPropagation 不会走到这里。
+          // Dropping on empty tab bar space appends to this group and focuses it.
           const dragging = useTabDragStore.getState().dragging;
           if (dragging?.kind === "container" && !group.includes(dragging.container)) {
             event.preventDefault();
@@ -319,15 +305,14 @@ export function ContainerTabBar({
           useTabDragStore.getState().setDragging(null);
           setDragKey(null);
           const store = useContainerTabsStore.getState();
-          // 并入本组尾部:已在别组 → 组间移动;幽灵态 → 直接并入(不用激活顶替席位)。
+          // Merge into end of this group (from another group or ghost state).
           if (store.moveContainerToGroup(dragging.container, groupIndex)) {
             navigateToActiveContainer(navigate);
           }
         }}
       >
         {group.map((key, index) => renderTab(key, { indexInRow: index }))}
-        {/* 幽灵标签:开着的容器不在任何组。缀在全局焦点组尾部保持可见可点(画布色,
-            点击 = 接替本组席位上屏);不挪进其它组的条,免得用户切焦点组时标签乱飞。 */}
+        {/* Ghost tabs: open containers not in any group, shown at the end of the globally focused group */}
         {ghostTabs.map((key, index) => renderTab(key, { indexInRow: group.length + index }))}
       </div>
 
@@ -389,14 +374,14 @@ function ContainerTab({
   containerKey: ContainerKey;
   workspace: WorkspaceDto | null;
   width: string;
-  /** 本组的焦点标签:与组内容面板连体。 */
+  /** Focused tab of this group (connects to panel). */
   active: boolean;
   closable: boolean;
   hasOthers: boolean;
   hasRight: boolean;
-  /** 可"分栏到左/右":不在本组(含幽灵态)。 */
+  /** Can split left/right (not in this group, including ghosts). */
   splitable: boolean;
-  /** 可"移出分栏":分栏中且是本组成员(幽灵已不在组,无可退)。 */
+  /** Can unsplit (currently split and a member of this group). */
   unsplitable: boolean;
   dragging: boolean;
   onActivate: () => void;
@@ -419,11 +404,8 @@ function ContainerTab({
     ? t("workspace.tabs.chat")
     : (workspace?.name ?? t("workspace.tabs.missing"));
   const Icon = isChat ? MessageSquare : workspace?.type === "folder" ? FolderOpen : Folder;
-  // 参考项目 WorkspaceTab 原样移植:28px 高页签,焦点标签与下方组面板(surface-200)连体——
-  // 底部 3px 连接条 + 两侧 radial-gradient 反圆角(TAB_CORNER_R),白色顶内衬制造受光面。
-  // 非焦点一律画布色 hover(与旧版一致),不再造"组内胶囊"第三视觉态。
-  // 反圆角左右各溢 13px,不论左邻是谁都照画:非焦点标签本身是透明的(只有 hover 才着色),
-  // 溢出盖住的是画布而非邻居内容——这就是"面板边缘收束进标签"的那道曲线,少了就成直角台阶。
+  // 28px tab: active tab connects to surface-200 panel below via 3px bottom bridge and 13px radial-gradient
+  // inverted corners on both sides; inactive tabs use transparent canvas hover.
   const cornerClip = active ? "inset(-2px -15px -2px -15px)" : undefined;
   return (
     <ContextMenu>
@@ -434,7 +416,7 @@ function ContainerTab({
       type="button"
       draggable
       ref={(node) => {
-        // I3:激活标签滚入视野(超过容量收缩下限后靠横向滚动兜底)
+        // Scroll active tab into view when tab bar overflows horizontally
         if (node && active) node.scrollIntoView({ inline: "nearest", block: "nearest" });
       }}
       onClick={onActivate}
@@ -537,9 +519,7 @@ function ContainerTab({
             <ContextMenuSeparator />
           </>
         ) : null}
-        {/* L 轮分区模型:键鼠/无障碍等价路径(拖拽是主交互,但不能是唯一交互)。
-            本组成员 → "移出分栏"(回幽灵态,标签仍开);其它标签(含幽灵)→
-            "分栏到左/右",以本组焦点容器为锚点。 */}
+        {/* Accessible context-menu equivalents for drag split/unsplit */}
         {unsplitable ? (
           <ContextMenuItem onSelect={onUnsplit}>
             <Columns2 className="size-4" strokeWidth={1.75} />

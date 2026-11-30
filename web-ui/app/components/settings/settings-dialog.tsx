@@ -1,6 +1,6 @@
-// 桌面端(md 及以上)的设置承载形态:盖在当前页面上的模态,背后主界面压暗虚化但不卸载
-// (会话、输入框草稿原样保留)。root 常驻挂载,由 settings-dialog-store 开合。
-// 窄屏不渲染模态,开着时被拉窄则把同一位置交接给 /settings 整页(反向交接见 routes/settings.tsx)。
+// Desktop (md+) settings modal: overlays and blurs the main UI without unmounting it
+// (preserving conversations and drafts). Mounted in root and controlled by settings-dialog-store.
+// On narrow viewports, hands off to the full-page /settings route (reverse handoff in routes/settings.tsx).
 import * as React from "react";
 import { Loader2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -47,8 +47,7 @@ export function SettingsDialog() {
     navigate(`/settings${withSettingsLocation(state.search, state.section, currentSettingsSub(state))}`);
   }, [open, isDesktop, navigate]);
 
-  // 登录墙与启动迁移屏是 root 里的普通 fixed 层,排在模态 portal 之下;它们出现时必须让位,
-  // 否则模态会压在登录墙上继续可操作(请求全 401)。
+  // Yield to the login wall and startup migration screen (which sit below the modal portal) so the modal cannot overlay them.
   React.useEffect(() => {
     const disposeAuth = onWebAuthRequired(() => closeSettingsDialog());
     const disposeStartup = onStartupPending(() => closeSettingsDialog());
@@ -68,15 +67,12 @@ export function SettingsDialog() {
       <DialogContent
         showCloseButton={false}
         overlayClassName="backdrop-blur-sm"
-        // 顶带毛玻璃方案:遮罩改为覆盖整屏,让真实顶带(品牌行 + [-口×])随内容一起
-        // backdrop-blur;清晰可点的顶带由替身层复刻(见 titlebar-overlay.tsx 头注)。
-        // 替身与真实顶带逐字同源(共享 SidebarBrandRow / WindowControlsBar),模态开合
-        // 无缝衔接——打开时顶带不变色、不位移,只是从「原生 chrome」换成「替身」。
+        // Full-screen backdrop-blur overlay: blurs the real titlebar underneath while a pixel-identical
+        // overlay copy (see titlebar-overlay.tsx) stays crisp and interactive on top.
         overlayProps={{
           "data-settings-overlay": true,
         } as React.HTMLAttributes<HTMLDivElement>}
-        // 快捷键录制中 Esc 是"取消录制",由录制按钮自己消费;此时不能顺带关掉整个设置。
-        // 侧栏搜索有输入时 Esc 先清空搜索,再按一次才关闭。
+        // Let Esc cancel hotkey recording or clear sidebar search before closing the settings modal.
         onEscapeKeyDown={(event) => {
           if (areHotkeysPaused()) {
             event.preventDefault();
@@ -87,8 +83,7 @@ export function SettingsDialog() {
             setSettingsNavQuery("");
           }
         }}
-        // Radix 默认聚焦第一个可聚焦元素(侧栏首项「通用」):停在别的一级时,焦点环落在一个
-        // 并未选中的项上,像是选错了位置。改为聚焦当前一级的导航项,焦点与选中态一致。
+        // Focus the active section's nav item instead of Radix's default first focusable element.
         onOpenAutoFocus={(event) => {
           const active = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>(
             'nav [aria-current="page"]',
@@ -99,9 +94,7 @@ export function SettingsDialog() {
         }}
         className="flex h-[min(720px,calc(100svh-48px))] w-[min(1060px,calc(100vw-32px))] max-w-none gap-0 overflow-hidden bg-[var(--ds-surface-200)] p-0 duration-(--ds-duration-fast) ease-(--ds-ease-swift) data-[state=closed]:zoom-out-[0.985] data-[state=open]:zoom-in-[0.985] sm:max-w-none motion-reduce:animate-none"
         style={{
-          // 居中基准 = 整视口(遮罩全屏覆盖后,面板不再从顶带下缘起算,回到标准视口居中)。
-          // 居中偏移交给基础类的 translate-x/y-[-50%](tailwind v4 是独立 translate 属性,
-          // 这里若再写 transform 会与之叠加成双重 -50%)。
+          // Centered against the full viewport; offset is handled by base translate-x/y-[-50%] (avoid adding transform).
           top: "50%",
         }}
       >
@@ -143,8 +136,7 @@ function SettingsDialogBody() {
         />
       </aside>
       <div className="relative flex min-w-0 flex-1 flex-col">
-        {/* 页头兼作窗口拖拽区:无边框窗口被遮罩盖住后,它与左栏标题行是仅有的拖拽把手。
-            关闭钮在标题行文档流内(拖拽放行选择器认得 button,不会误触拖拽)。 */}
+        {/* Header doubles as a window drag handle while the modal is open; buttons inside are excluded from dragging. */}
         <SettingsPageHeader
           key={`header:${section}`}
           section={section}
@@ -164,12 +156,9 @@ function SettingsDialogBody() {
           }
         />
         {settings ? (
-          // key=页键:切一级或二级时滚动位置归零并重放淡入,"新页从顶部开始"。
-          // 停靠页(SETTINGS_DOCKED_PAGES,双栏各自内滚)不走 Radix ScrollArea:其内容
-          // 包裹层是 display:table(table 的子元素拿不到受约束高度,栏内滚动链必断),
-          // 改用普通定高容器,栏内滚动自己管;普通页维持 Radix 整页滚动。overflow-y-auto
-          // 双栏形态下无溢出(栏内精确占满),仅堆叠形态(面板主区 <42rem,Split 退单栏时)
-          // 接管滚动——与窄屏整页外壳的停靠分支同款,否则堆叠内容会被 hidden 裁死滚不动。
+          // Keyed by pageKey to reset scroll and replay fade-in on navigation. Docked split pages
+          // bypass Radix ScrollArea (whose display:table wrapper breaks height:100% scrolling) and
+          // use a fixed-height container; overflow-y-auto takes over when stacked on narrow widths.
           docked ? (
             <div
               key={pageKey}
@@ -201,7 +190,7 @@ function SettingsDialogBody() {
   );
 }
 
-/** 标题旁的打开快捷键提示,显示用户当前生效的绑定;绑定被禁用则不显示。 */
+/** Shortcut hint next to the title showing the active binding (hidden when disabled). */
 function OpenSettingsShortcut() {
   const binding = useSettingsStore((state) => state.settings?.keybindings?.openSettings) ??
     DEFAULT_KEYBINDINGS.openSettings;

@@ -1,5 +1,5 @@
-// components/settings/data/backup.tsx — 数据管理 › 备份与恢复:本地备份与恢复、上次云端恢复报告、WebDAV、S3。
-// WebDAV / S3 的配置表单在同目录 webdav.tsx / s3.tsx,远端操作共用 remote.tsx。
+// components/settings/data/backup.tsx — Data › Backup & Restore: local backup/restore,
+// last cloud restore report, WebDAV, and S3 (forms in webdav.tsx / s3.tsx, shared remote ops in remote.tsx).
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -34,19 +34,18 @@ export function BackupSection({
 }) {
   const { t } = useTranslation();
   const importInputRef = React.useRef<HTMLInputElement>(null);
-  // 长任务状态在模块级 store(见 backup-task-store):切到别的页再回来,进度与禁用态仍在。
+  // Long-running task state lives in backup-task-store so progress persists across tab switches.
   const { exporting, importing, importPhase, importProgress, exportLoaded: exportedBytes, exportTotal: exportTotalBytes } =
     useBackupTaskStore();
   const exportProgress = exportTotalBytes > 0 ? Math.round((exportedBytes / exportTotalBytes) * 100) : 0;
   const [schemaStatus, setSchemaStatus] = useSchemaStatus();
-  // 远端备份不含对话的提示徽标:只在 APP端适配卡启用且确认未注册时出现(未知态不画)。
+  // Badge warning that remote backups exclude conversations: shown only when Android compat is enabled and confirmed unregistered.
   const chatUnsyncable = ANDROID_COMPAT_CARD_ENABLED && schemaStatus != null && !schemaStatus.hasAndroidSchema;
 
-  // 导出前确认走全局 confirmDialog:它挂在 root、z 序在设置模态之上。此前手写的
-  // fixed 遮罩渲染在模态 DialogContent 内部,而 DialogContent 带 transform(成为 fixed 的
-  // 包含块)+ overflow-hidden——遮罩被困在面板里,且按 Esc 关掉的是整个设置模态。
+  // Use global confirmDialog (mounted at root above settings modal) instead of a fixed overlay
+  // inside DialogContent, which traps fixed positioning due to transform + overflow-hidden.
   const handleExportClick = async () => {
-    // 描述里的对话数用这里取回的局部值:setSchemaStatus 是异步的,读 state 会拿到旧值。
+    // Use the freshly fetched count for the dialog description since setSchemaStatus is async.
     let status = schemaStatus;
     try {
       const fresh = await fetchSchemaStatus();
@@ -55,7 +54,7 @@ export function BackupSection({
         setSchemaStatus(fresh);
       }
     } catch {
-      // 状态查询失败不阻断导出:按上次已知状态(或 0 条)出确认文案。
+      // Don't block export if status query fails; fall back to last known count (or 0).
     }
     const withSchema = !ANDROID_COMPAT_CARD_ENABLED || status?.hasAndroidSchema === true;
     const confirmed = await confirmDialog({
@@ -68,15 +67,13 @@ export function BackupSection({
     if (confirmed) await doExport();
   };
 
-  // 问题5(2.0.0 内测):桌面端(Tauri)导出用系统保存对话框自选位置。次序是"先选位置、后生成"
-  // ——用户取消对话框时请求根本不会发出,天然满足"没选位置就关掉 → 不留任何文件"。
-  // 生成期间服务端(与壳同机)把 zip 直写目标路径,多 GB 备份零 HTTP 传输、零下载目录中转,
-  // 故无字节进度可展示(构建期本就无进度,与 GET 流程的"准备导出"阶段一致)。
+  // Desktop (Tauri) export prompts for a save path before generating so canceling leaves no files.
+  // Server writes the zip directly to disk (zero HTTP transfer / no byte progress).
   const doExportToPickedPath = async () => {
     let target: string | null = null;
     try {
       const { save } = await import("@tauri-apps/plugin-dialog");
-      // 建议名与服务端 GET 流程同构(时间戳仅为对话框预填,最终名以用户输入为准)。
+      // Suggested filename matches the server GET flow.
       const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace(/T/, "_").replace(/Z$/, "").replace(/-/g, "").slice(0, 15);
       target = await save({
         defaultPath: `rikkahub-backup-${stamp}.zip`,
@@ -86,7 +83,7 @@ export function BackupSection({
       toast.error(err instanceof Error ? err.message : t("settings:data.export_failed"));
       return;
     }
-    if (!target) return; // 用户取消:零生成零残留
+    if (!target) return; // User canceled
     patchBackupTask({ exporting: true });
     const prepToast = toast.loading(t("settings:data.export_preparing"));
     try {
@@ -102,7 +99,7 @@ export function BackupSection({
         throw new Error(data?.error || t("settings:data.export_http_error", { status: res.status }));
       }
       toast.dismiss(prepToast);
-      // 成功文案展示用户选择的完整路径(比 GET 流程的"文件名+去下载目录找"更明确)。
+      // Show the full chosen path in the success message.
       toast.success(t("settings:data.export_done", { name: target }), { duration: 8000 });
       for (const warning of data.warnings ?? []) toast.warning(warning, { duration: 12000 });
     } catch (err) {
@@ -145,7 +142,7 @@ export function BackupSection({
             // X-Export-Filename is set by the server with the canonical zip filename, so we
             // don't have to recompute the timestamp on the client (and risk it drifting).
             const headerName = xhr.getResponseHeader("X-Export-Filename") || "";
-            // B4-①:关键降级项(安卓库失败/附件缺失)随 header 透出,逐条解析成可读文案。
+            // B4-1: Parse degradation warnings (Android DB failure / missing attachments) from response headers.
             let warnings: string[] = [];
             const warningsHeader = xhr.getResponseHeader("X-Export-Warnings");
             if (warningsHeader) {
@@ -181,7 +178,7 @@ export function BackupSection({
       // Long-lived success toast so the user has time to read the filename before it dismisses.
       // 8s is enough to copy the name into a file manager search box if they want.
       toast.success(t("settings:data.export_done", { name: result.fileName }), { duration: 8000 });
-      // B4-①:备份"成功但缺件"(安卓库失败/附件缺失)必须显式警告,不能只在成功 toast 里带过。
+      // B4-1: Show an explicit warning when backup succeeded with missing items.
       for (const warning of result.warnings) {
         toast.warning(warning, { duration: 12000 });
       }
@@ -266,13 +263,13 @@ export function BackupSection({
         const lines = (result.summary ?? []).filter(Boolean);
         toast.success(
           lines.length
-            ? t("settings:data.import_android_lines", { lines: lines.join("；") })
+            ? t("settings:data.import_android_lines", { lines: lines.join("; ") })
             : t("settings:data.import_android"),
         );
       } else {
         toast.success(t("settings:data.import_done"));
       }
-      // 安全告警（如导入携带 custom_js 可执行脚本）：停留时间加长，确保用户看到
+      // Security warning (e.g. imported custom_js): longer toast duration so user sees it
       for (const warning of result.warnings ?? []) {
         toast.warning(warning, { duration: 15000 });
       }
@@ -355,15 +352,15 @@ export function BackupSection({
         <WebDavBackupCard config={settings.webDavConfig} chatUnsyncable={chatUnsyncable} />
         <S3BackupCard config={settings.s3Config} chatUnsyncable={chatUnsyncable} />
       </SettingsStack>
-      {/* 恢复卡自带扫描门控:无缺失时不渲染,放在栈尾不占健康用户的视野 */}
+      {/* Recovery card self-gates on scan results; placed at bottom so healthy users never see it */}
       <AssistantRecoveryCard />
     </>
   );
 }
 
 /**
- * 上次云端恢复的降级报告。只在确有跳过/降级时显示(全部成功已有恢复完成 toast,不常驻;
- * 附件去重属正常现象,单独存在不触发)。「知道了」由后端清除,刷新不再出现。
+ * Degradation report from the last cloud restore. Shown only when items were skipped/degraded
+ * (attachment deduplication alone does not trigger it). Dismissing clears it on the backend.
  */
 function RestoreReport({ report }: { report: Settings["lastRestoreReport"] }) {
   const { t } = useTranslation();

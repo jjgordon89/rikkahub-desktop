@@ -1,7 +1,7 @@
-// 应用错误通道 store(P2-1 批2):订阅错误事件,按 severity 路由 toast,
-// 并持有错误中心快照(批3 在日志页展示)。
-// 契约:连接快照只入 store 不弹 toast(重连不重复打扰);增量 app_error 才路由 toast。
-// 风暴抑制在后端做(30s 同 domain+message 合并,窗口内不重复广播),前端无需再去抖。
+// Application error channel store: subscribes to error events, routes toasts by severity,
+// and holds the error center snapshot for the logs page.
+// Initial snapshots populate the store silently; only incremental app_error events toast.
+// Storm suppression (30s dedup per domain+message) is handled on the backend.
 import { useEffect } from "react";
 import { create } from "zustand";
 import { toast } from "sonner";
@@ -17,14 +17,13 @@ interface AppErrorsStoreState {
   pushError: (entry: AppErrorDto) => void;
   clearErrors: () => Promise<void>;
   /**
-   * 前端自身 catch 到的错误走同一中心(不回传后端,仅本地聚合)。
-   * R6-4:复用后端"同 domain+message 30s 合并计数"语义——窗口内只累加计数不新增条目。
-   * 返回是否为新条目(false = 已合并,调用方据此跳过重复 toast,避免循环失败风暴)。
+   * Record a frontend-caught error locally using the same 30s domain+message dedup window.
+   * Returns true if a new entry was added, false if merged (so callers can skip duplicate toasts).
    */
   reportLocalError: (entry: AppErrorDto) => boolean;
 }
 
-/** 与后端错误中心的风暴抑制窗口(observability/app-errors)对齐。 */
+/** Matches the backend error center storm-suppression window (observability/app-errors). */
 const LOCAL_MERGE_WINDOW_MS = 30_000;
 
 export const useAppErrorsStore = create<AppErrorsStoreState>((set) => ({
@@ -36,14 +35,14 @@ export const useAppErrorsStore = create<AppErrorsStoreState>((set) => ({
     try {
       await api.post("errors/clear", {});
     } catch {
-      // 清空是尽力而为;后端不可达时本地已清,重连快照会再同步
+      // Best-effort clear; local state clears immediately and reconnect snapshot reconciles
     }
   },
   reportLocalError: (entry) => {
     let merged = false;
     set((s) => {
-      // 只看最新一条同 domain+message(列表新在前);窗口锚定在该条目的 at,
-      // 不随合并滑动——持续风暴每 30s 至多产生一条新条目 + 一次 toast。
+      // Check the latest matching domain+message entry; window anchors on its `at` (non-sliding)
+      // so a sustained storm produces at most one new entry + toast every 30s.
       const index = s.errors.findIndex(
         (item) => item.domain === entry.domain && item.message === entry.message,
       );
@@ -60,8 +59,7 @@ export const useAppErrorsStore = create<AppErrorsStoreState>((set) => ({
   },
 }));
 
-/** 错误条目的用户可见文案:有 code 按当前界面语言渲染(切语言即时生效),
- *  无 code(前端本地兜底/后端动态文本)或文案键缺失时回退服务端 message 原文。 */
+/** User-visible text for an error entry: renders by i18n code when present, falling back to raw message. */
 export function appErrorText(entry: AppErrorDto): string {
   if (!entry.code) return entry.message;
   return i18n.t(`settings:app_errors.codes.${entry.code}`, {
@@ -75,11 +73,11 @@ function routeToast(entry: AppErrorDto) {
   const suffix = entry.count > 1 ? ` (×${entry.count})` : "";
   if (entry.severity === "error") toast.error(text + suffix);
   else if (entry.severity === "warn") toast.warning(text + suffix);
-  // info 级只进错误中心,不打扰
+  // Info-level entries go to the error center only without toasting
 }
 
-/** 订阅应用错误事件(根组件调用一次)。走单一 /api/events 通道(连接预算纪律,见
- *  services/app-events.ts)。快照事件通道内会重放,app_error 增量不重放(防重复 toast)。 */
+/** Subscribe to app error events (called once in root) over the shared /api/events channel.
+ *  Snapshots replay on reconnect; incremental app_error events do not (avoiding duplicate toasts). */
 export function useAppErrorsSubscription() {
   const setErrors = useAppErrorsStore((s) => s.setErrors);
   const pushError = useAppErrorsStore((s) => s.pushError);

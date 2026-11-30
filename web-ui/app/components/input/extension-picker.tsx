@@ -32,8 +32,7 @@ import { SettingsLink } from "~/components/settings/settings-link";
 import { McpPanel, useMcpBadge } from "./mcp-picker";
 import { PickerErrorAlert } from "./picker-error-alert";
 
-// 拓展选择器(前端重构A2,用户拍板"MCP和拓展入口合一"):MCP 以第一个标签页并入,
-// 本组件成为输入行上 MCP+拓展 的唯一入口;徽标计数 = 拓展选中数 + MCP 选中数。
+// Unified extension & MCP picker in the input bar (MCP is the first tab; badge count = extensions + MCP).
 
 export interface ExtensionPickerButtonProps {
   disabled?: boolean;
@@ -78,7 +77,7 @@ function getQuickMessages(source: unknown): QuickMessage[] {
 
 type ActiveTab = "mcp" | "quickmessages" | "mode" | "lorebook" | "skills";
 
-// 「管理」深链:选择器的 tab → 设置里的二级页(模式注入与世界书同在提示词注入页,tab 选板块)。
+// "Manage" deep-link mapping: picker tab -> settings subsection.
 const SETTINGS_LINK_BY_ACTIVE_TAB: Record<ActiveTab, string> = {
   mcp: "?section=extensions&sub=mcp",
   quickmessages: "?section=extensions&sub=quick",
@@ -96,14 +95,11 @@ export function ExtensionPickerButtonImpl({ disabled = false, className }: Exten
   const { t } = useTranslation("input");
   const { settings, currentAssistant } = useCurrentAssistant();
 
-  // 专题9：独立对话提示词注入（对齐安卓 ExtensionSelector）——助手开启
-  // allowConversationPromptInjection 且当前在某个会话里时，注入/世界书的勾选读写
-  // 会话上的同名字段；快捷消息与 Skills 始终是助手级。
+  // Per-conversation prompt injection: when allowConversationPromptInjection is enabled and inside a conversation,
+  // injection/lorebook toggles read/write the conversation fields; quick phrases & Skills stay assistant-level.
   const { id: routeConversationId } = useParams();
-  // D1(专题9复查):窄订阅——本组件只消费"会话是否存在 + 两个 id 集"三个标量。
-  // 订阅整个 entry 会让常驻输入区在流式期间随每帧 text_delta 重渲染(entry 每帧重建),
-  // 违反 D 族“流式帧只重渲染正在生成的节点”的纪律。id 集经 useShallow 浅比较,
-  // 内容不变时保持引用稳定,变化时才触发重渲染。
+  // Narrow subscription: only read conversation existence + the two id sets via useShallow so streaming
+  // text_delta frames don't re-render the input bar.
   const conversationId = routeConversationId ?? null;
   const conversationExists = useConversationStore((s) =>
     Boolean(conversationId && s.entries[conversationId]?.detail),
@@ -221,8 +217,7 @@ export function ExtensionPickerButtonImpl({ disabled = false, className }: Exten
     skills.length,
   ]);
 
-  // 助手级写入。端点为部分更新语义:只覆盖提交的数组,省略字段不动——
-  // 调用方只发自己改的那一个集,无需回填其余现值(回填取错作用域曾导致交叉污染)。
+  // Assistant-level partial update: only sends the modified array so omitted fields remain untouched.
   const updateExtensionsMutation = useMutation({
     mutationFn: ({
       assistantId,
@@ -251,7 +246,7 @@ export function ExtensionPickerButtonImpl({ disabled = false, className }: Exten
     },
   });
 
-  // 会话级写入：成功后不刷 settings（数据在会话上），后端会广播快照更新 store。
+  // Conversation-level write: backend broadcasts updated snapshot to the store (no settings refresh needed).
   const updateConversationInjectionsMutation = useMutation({
     mutationFn: ({
       conversationId,
@@ -294,7 +289,7 @@ export function ExtensionPickerButtonImpl({ disabled = false, className }: Exten
     },
   });
 
-  // 注入/世界书/快捷消息的写入可能走助手级或会话级两条 mutation，合并展示态。
+  // Combine pending state across assistant-level and conversation-level mutations.
   const extensionsPending =
     updateExtensionsMutation.isPending || updateConversationInjectionsMutation.isPending;
   const pendingExtensionKey = updateExtensionsMutation.isPending
@@ -736,5 +731,5 @@ export function ExtensionPickerButtonImpl({ disabled = false, className }: Exten
   );
 }
 
-// memo:disabled/className 在打字时不变,跳过重渲染。
+// memo: disabled/className stay stable while typing, skipping re-renders.
 export const ExtensionPickerButton = React.memo(ExtensionPickerButtonImpl);

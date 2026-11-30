@@ -30,7 +30,7 @@ import { PickerErrorAlert } from "./picker-error-alert";
 
 const SEARCH_TOOL_NAME = "search";
 
-// 顺序同 settings 的 SEARCH_SERVICE_TYPE_LABELS / APP SearchServiceOptions.TYPES。
+// Same order as SEARCH_SERVICE_TYPE_LABELS / Android SearchServiceOptions.TYPES.
 const SEARCH_SERVICE_LABELS: Record<string, string> = {
   bing_local: "Bing",
   rikkahub: "RikkaHub",
@@ -113,7 +113,7 @@ function getServiceType(service: SearchServiceOption): string | null {
 }
 
 // A service shows up in the chat picker only when it's a preset (Bing/RikkaHub) or the user
-// has run "测试" successfully on it. Mirrors Android, where unverified API keys never reach
+// has run "Test" successfully on it. Mirrors Android, where unverified API keys never reach
 // the chat. The `testPassed` flag is set/cleared by the backend in settings.tsx.
 const ALWAYS_AVAILABLE_TYPES = new Set(["bing_local", "rikkahub"]);
 function isServiceUsable(service: SearchServiceOption): boolean {
@@ -362,7 +362,7 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
                                   passed ? "bg-success" : "bg-muted-foreground/40",
                                 )}
                                 title={
-                                  passed ? (isPreset ? "预置可用" : "已通过测试") : "未通过测试"
+                                  passed ? (isPreset ? "Preset ready" : "Test passed") : "Not tested"
                                 }
                               />
                               {switching ? (
@@ -388,6 +388,5 @@ export function SearchPickerButtonImpl({ disabled = false, className }: SearchPi
   );
 }
 
-// memo:props 只有 disabled(布尔)+ className(常量字符串),输入框打字时不会变,
-// 因此本组件能跳过重渲染,不随 ChatInput 的 value 变化一起重跑。
+// Memoized: props are only `disabled` and constant `className`, skipping re-renders while typing in ChatInput.
 export const SearchPickerButton = React.memo(SearchPickerButtonImpl);

@@ -1,11 +1,9 @@
-// tests/exported-image.test.tsx — 导出图双开关语义(对齐 APP b2d73a65 / 9023945 的行为锁)
+// tests/exported-image.test.tsx — Export image dual-toggle semantics (aligned with Android b2d73a65 / 9023945)
 //
-// 「包含思考过程」(includeReasoning)管思考段落去留,「展开思考」(expandReasoning)只管
-// 保留下来卡片的形态(展开全文 vs 折叠头)。此前实现把两档压成一个 prop(&& 折叠),
-// include=开/expand=关 时思考在图里完全消失——第二档形同虚设,与安卓
-// ExportedReasoningStep(expanded=false) 渲染折叠卡的语义不符。此测试钉住三层语义:
-//   include=false → 无思考痕迹;include=true+expand=false → 折叠头(有标题无正文);
-//   include=true+expand=true → 折叠头+正文。
+// includeReasoning controls whether reasoning appears at all; expandReasoning controls whether it renders
+// expanded or as a collapsed header. Locks all three states:
+//   include=false -> omitted; include=true+expand=false -> collapsed header only;
+//   include=true+expand=true -> header + body.
 import { describe, expect, test } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -19,8 +17,8 @@ const messages: MessageDto[] = [
     role: "ASSISTANT",
     modelId: "test-model",
     parts: [
-      { type: "reasoning", reasoning: "先想想结构", createdAt: "2026-10-05T00:00:00Z", finishedAt: "2026-10-05T00:00:02Z" },
-      { type: "text", text: "答案在这里" },
+      { type: "reasoning", reasoning: "Let me think about the structure", createdAt: "2026-10-05T00:00:00Z", finishedAt: "2026-10-05T00:00:02Z" },
+      { type: "text", text: "Here is the answer" },
     ],
   } as unknown as MessageDto,
 ];
@@ -37,28 +35,28 @@ function render(includeReasoning: boolean, expandReasoning: boolean): string {
   );
 }
 
-// 折叠头的可见特征:message_parts.deep_thinking 标题行(英语单语,渲染 en-US 文案)。
+// Visible marker for collapsed header: message_parts.deep_thinking title (en-US).
 const HEADER_MARK = "Deep Thinking";
 
-describe("导出图双开关(包含思考/展开思考)", () => {
-  test("include=false:思考段落整体消失——既无折叠头也无正文", () => {
+describe("exported image dual toggles (includeReasoning / expandReasoning)", () => {
+  test("include=false: omits reasoning completely (no header or body)", () => {
     const html = render(false, true);
     expect(html).not.toContain(HEADER_MARK);
-    expect(html).not.toContain("先想想结构");
-    expect(html).toContain("答案在这里");
+    expect(html).not.toContain("Let me think about the structure");
+    expect(html).toContain("Here is the answer");
   });
 
-  test("include=true + expand=false:折叠头形态——标题在、正文不在", () => {
+  test("include=true + expand=false: collapsed header only (title present, body omitted)", () => {
     const html = render(true, false);
     expect(html).toContain(HEADER_MARK);
-    expect(html).not.toContain("先想想结构");
-    expect(html).toContain("答案在这里");
+    expect(html).not.toContain("Let me think about the structure");
+    expect(html).toContain("Here is the answer");
   });
 
-  test("include=true + expand=true:展开形态——标题与正文都在", () => {
+  test("include=true + expand=true: expanded (both title and body present)", () => {
     const html = render(true, true);
     expect(html).toContain(HEADER_MARK);
-    expect(html).toContain("先想想结构");
-    expect(html).toContain("答案在这里");
+    expect(html).toContain("Let me think about the structure");
+    expect(html).toContain("Here is the answer");
   });
 });

@@ -53,7 +53,7 @@ export function WorkspaceEditDialog({
   const [saving, setSaving] = React.useState(false);
   const [availableBackends, setAvailableBackends] = React.useState<SandboxBackendItem[]>([]);
 
-  // 同步工作区当前属性
+  // Sync current workspace properties
   React.useEffect(() => {
     if (workspace && open) {
       setName(workspace.name);
@@ -63,7 +63,7 @@ export function WorkspaceEditDialog({
     }
   }, [workspace, open]);
 
-  // 获取可用的沙箱后端状态
+  // Fetch available sandbox backend status
   React.useEffect(() => {
     if (!open) return;
     let active = true;
@@ -74,7 +74,7 @@ export function WorkspaceEditDialog({
         }
       })
       .catch(() => {
-        // 后端可能离线或版本不匹配，默认降级
+        // Backend may be offline or version-mismatched; fall back to default
       });
     return () => {
       active = false;
@@ -143,7 +143,7 @@ export function WorkspaceEditDialog({
         </DialogHeader>
 
         <div className="min-w-0 space-y-4 py-1">
-          {/* 名称 */}
+          {/* Name */}
           <div className="space-y-1.5">
             <label className="text-compact font-medium text-[var(--ds-text-secondary)]">
               {t("workspace.menu.name_label")}
@@ -158,7 +158,7 @@ export function WorkspaceEditDialog({
             />
           </div>
 
-          {/* 路径 */}
+          {/* Path */}
           <div className="space-y-1.5">
             <label className="text-compact font-medium text-[var(--ds-text-secondary)]">
               {t("workspace.menu.path_label")}
@@ -195,7 +195,7 @@ export function WorkspaceEditDialog({
             )}
           </div>
 
-          {/* 沙箱隔离等级 (PRoot Equivalence) */}
+          {/* Sandbox isolation level (PRoot Equivalence) */}
           <div className="space-y-1.5 pt-1 border-t border-[var(--ds-border-subtle)]">
             <div className="flex items-center justify-between">
               <label className="text-compact font-medium text-[var(--ds-text-secondary)] flex items-center gap-1.5">
@@ -244,7 +244,7 @@ export function WorkspaceEditDialog({
               </SelectContent>
             </Select>
 
-            {/* WSL2 子配置: 发行版名称 */}
+            {/* WSL2 sub-config: distro name */}
             {sandboxBackend === "wsl" ? (
               <div className="space-y-1 pt-1.5">
                 <span className="text-xs text-[var(--ds-text-secondary)]">
@@ -277,7 +277,7 @@ export function WorkspaceEditDialog({
               </div>
             ) : null}
 
-            {/* Docker 子配置: 镜像名称 */}
+            {/* Docker sub-config: image name */}
             {sandboxBackend === "docker" ? (
               <div className="space-y-1 pt-1.5">
                 <span className="text-xs text-[var(--ds-text-secondary)]">

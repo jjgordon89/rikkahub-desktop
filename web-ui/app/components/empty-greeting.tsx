@@ -2,8 +2,7 @@ import { useTranslation } from "react-i18next";
 
 import { cn } from "~/lib/utils";
 
-// 空态时段问候(前端重构A3,参考首页形态):按本地时间选问候词,与固定后半句
-// 组成大标题。渲染时取当前时刻即可——空态停留期间跨时段不值得起定时器实时刷新。
+// Time-of-day empty-state greeting computed at render time (no live interval needed).
 
 type Period = "morning" | "noon" | "afternoon" | "evening" | "night";
 

@@ -1,7 +1,6 @@
-// hooks/use-available-commands.ts — 斜杠指令:可用清单获取
+// hooks/use-available-commands.ts — Fetch available slash commands
 //
-// 可用性由服务端权威判定(GET /api/commands,引擎路由材料在服务端;方案 §3.3),
-// 前端只消费。切会话自动重取;取失败按空清单处理(指令面整体关闭,不打扰输入)。
+// Availability is determined by the server (GET /api/commands); refetches on conversation change and falls back to empty list on error.
 
 import * as React from "react";
 

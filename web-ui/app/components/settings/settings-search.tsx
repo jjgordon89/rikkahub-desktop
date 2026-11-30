@@ -1,6 +1,5 @@
-// 设置侧栏的搜索:输入框 + 结果列表(有输入时整体替换导航列表),以及选中后在页面里定位
-// 设置项的 hook。两套外壳(模态 / 窄屏整页)共用,外壳只负责「跳到哪一页」。
-// 索引与打分见 settings-search-index.ts。
+// Settings sidebar search: input, results list, and locate-and-highlight hook.
+// Shared by modal and full-page shells; indexing/scoring lives in settings-search-index.ts.
 import * as React from "react";
 import { SearchX } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -19,8 +18,8 @@ import {
 } from "~/stores/settings-dialog-store";
 
 /**
- * 侧栏导航区:搜索框在上,下面是导航列表或搜索结果。`onLocate` 由外壳实现跳页;
- * `focusShortcut` 开启 Ctrl+F 聚焦搜索框(仅模态——整页形态下 Ctrl+F 留给浏览器查找)。
+ * Sidebar navigation with search input above nav list / search results.
+ * `focusShortcut` binds Ctrl+F to focus the search input (modal only; full-page leaves Ctrl+F to browser find).
  */
 export function SettingsSidebarNav({
   active,
@@ -61,7 +60,7 @@ export function SettingsSidebarNav({
   React.useEffect(() => {
     if (!query) return;
     document.getElementById(optionId(highlight))?.scrollIntoView({ block: "nearest" });
-    // optionId 只依赖稳定的 listId。
+    // optionId only depends on stable listId.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [highlight, query]);
 
@@ -77,7 +76,7 @@ export function SettingsSidebarNav({
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Escape") {
-      // 模态里由 Radix 的 Esc 守卫先清空(见 settings-dialog.tsx);整页形态在这里清。
+      // Modal clears via Radix Esc guard (settings-dialog.tsx); full-page clears here.
       if (query) {
         event.preventDefault();
         setSettingsNavQuery("");
@@ -144,7 +143,7 @@ export function SettingsSidebarNav({
                     "flex w-full cursor-pointer items-center gap-3 rounded-[var(--ds-radius-md)] px-3 py-2 text-left",
                     selected && "bg-[var(--ds-on-surface)]",
                   )}
-                  // mousedown 阻止输入框失焦:键盘与鼠标可以混用,选完焦点仍在原处。
+                  // Prevent input blur on mousedown so keyboard and mouse selection mix seamlessly.
                   onMouseDown={(event) => event.preventDefault()}
                   onMouseMove={() => setHighlight(index)}
                   onClick={() => pick(result.entry, result.title)}
@@ -171,7 +170,7 @@ const LOCATE_TIMEOUT_MS = 2000;
 const LOCATE_INTERVAL_MS = 50;
 
 function isVisible(element: Element): boolean {
-  // hidden / display:none 祖先下的元素没有布局盒(提示词注入页两个编辑器常驻挂载、hidden 切换)。
+  // Elements inside hidden / display:none ancestors have no layout box.
   return element.getClientRects().length > 0;
 }
 
@@ -180,8 +179,8 @@ function textOf(element: Element): string {
 }
 
 /**
- * 按标题文字找设置项:设置行标题(data-settings-label)> 按钮式设置项 / 页内标签的文字。
- * 先全等,再允许设置行标题带后缀(「请求地址 — 必填」、标题旁的状态徽标)。
+ * Find a setting element by label text: prefers data-settings-label, then buttons/tabs;
+ * tries exact match first, then prefix match for labels with suffixes/badges.
  */
 function findSettingsItem(panel: HTMLElement, title: string): HTMLElement | null {
   const candidates = Array.from(
@@ -200,7 +199,7 @@ function findSettingsItem(panel: HTMLElement, title: string): HTMLElement | null
 function flashSettingsItem(element: HTMLElement): void {
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   element.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
-  // 连续选中同一项:先摘掉再强制回流,动画才会重放。
+  // Force reflow when re-selecting the same item so the highlight animation replays.
   element.removeAttribute(FLASH_ATTR);
   void element.offsetWidth;
   element.setAttribute(FLASH_ATTR, "");
@@ -208,9 +207,8 @@ function flashSettingsItem(element: HTMLElement): void {
 }
 
 /**
- * 搜索选中后在当前页里定位设置项:按需切到页内标签、展开高级设置,找到后滚到视区中央并闪烁。
- * 页面内容可能异步到达(设置快照、列表详情),所以短轮询直到找到或超时;超时静默放弃
- * (例如列表页还没有任何条目,详情里自然没有这一行)。
+ * Locate and highlight a setting after search selection (switches sub-tabs and expands advanced sections
+ * as needed). Polls briefly for async content and silently gives up on timeout.
  */
 export function useSettingsSearchFocus(pageKey: string): void {
   const target = useSettingsDialogStore((state) => state.focusTarget);
@@ -231,7 +229,7 @@ export function useSettingsSearchFocus(pageKey: string): void {
             tabDone = true;
             if (tab.getAttribute("aria-selected") !== "true") {
               tab.click();
-              // 切标签后等下一轮再找:被切出来的编辑器这时才有布局盒。
+              // Wait for next tick after switching tab so the revealed panel has a layout box.
               timer = window.setTimeout(step, LOCATE_INTERVAL_MS);
               return;
             }

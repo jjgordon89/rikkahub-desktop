@@ -1,5 +1,5 @@
-// components/settings/proxy.tsx — 网络 › 代理 与 网络 › 端口与请求 两页。
-// 两页同写 settings/proxy(代理五项 / UA),后端字段级合并,各页只提交自己的字段。
+// components/settings/proxy.tsx — Network › Proxy and Network › Port & Request pages.
+// Both write to settings/proxy using backend field-level merge, each submitting only its own fields.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -28,21 +28,20 @@ interface ProxyStatus {
   activeUrl: string | null;
   source: "manual" | "system" | "env" | "none";
   detectedSystemProxy: string | null;
-  // 当前 mode 与容器标记(后端 proxyStatusPayload 返回)。containerMode=true 时 UI 锁定 mode=env 只读。
+  // Current mode and container flag from proxyStatusPayload. containerMode=true locks mode=env read-only.
   mode: ProxyMode;
   containerMode: boolean;
-  // 实际运行端口(顺延后可能与 preferredPort 不同), 端口 Card 显示
+  // Actual listening port (may differ from preferredPort if incremented), shown in Port card
   runningPort: number | null;
-  // 平台默认端口(容器 8080/桌面冷门默认,后端 proxyStatusPayload 下发)——端口说明与
-  // 输入框占位符的唯一来源,前端不写死端口号
+  // Platform default port from proxyStatusPayload (single source of truth for descriptions/placeholders)
   defaultPort: number;
-  // 品牌默认 UA(后端 proxyStatusPayload 返回),UA 输入框占位符/重置目标。
+  // Brand default User-Agent from proxyStatusPayload (used as placeholder and reset target).
   defaultUserAgent: string;
 }
 
 function isValidProxyUrl(url: string): boolean {
-  // 允许 "host:port" / "http://host:port" / "https://..."。先补 scheme 再用 WHATWG URL 校验,
-  // 与后端 composeProxyUrl 的容错保持一致(用户可不填 scheme)。
+  // Accepts "host:port", "http://host:port", or "https://..."; prepends scheme before WHATWG URL validation
+  // to match backend composeProxyUrl.
   const withScheme = /^https?:\/\//i.test(url) ? url : `http://${url}`;
   try {
     const u = new URL(withScheme);
@@ -52,9 +51,8 @@ function isValidProxyUrl(url: string): boolean {
   }
 }
 
-// 设置侧边栏导航项「网络」右侧的状态点(P2-7),由 settings-panel 的导航列表渲染:用户打开
-// 设置任意页即可看到代理运行态,不必点进代理页。绿=走代理 / 灰=直连(无代理)。
-// 独立轮询,不依赖 ProxySection(后端状态接口有 TTL 缓存,轮询成本趋零)。
+// Status dot on the Network sidebar nav item: green = proxy active, gray = direct.
+// Polls independently (backend status endpoint has TTL cache).
 export function ProxyNavDot() {
   const { t } = useTranslation();
   const [st, setSt] = React.useState<{ activeUrl: string | null } | null>(null);
@@ -64,7 +62,7 @@ export function ProxyNavDot() {
         const s = await api.get<{ activeUrl: string | null }>("settings/proxy/status");
         setSt({ activeUrl: s.activeUrl });
       } catch {
-        // 后端未起或请求失败时静默, 不显示点
+        // Stay silent and hide dot if backend is unreachable
       }
     };
     void refresh();
@@ -79,9 +77,7 @@ export function ProxyNavDot() {
   return <span className={`ml-auto size-2 shrink-0 rounded-full ${cls}`} title={tip} />;
 }
 
-// 测试 URL 是纯 UI 偏好 (不属于代理配置), 存 localStorage 即可 — 不进 settings/备份,
-// 避免 APP↔PC 备份兼容性波纹。代理页切走即卸载, 必须持久化,
-// 否则用户填的测试 URL 切走再回来就丢了。
+// Test URL is a UI-only preference persisted in localStorage (excluded from settings/backups).
 const PROXY_TEST_URL_KEY = "rikkahub:proxy-test-url";
 const DEFAULT_PROXY_TEST_URL = "https://www.gstatic.com/generate_204";
 
@@ -112,9 +108,8 @@ function statusOf(result: ProxySaveResult): ProxyStatus {
 }
 
 /**
- * 代理运行态(当前生效代理、容器标记、端口、默认 UA)。挂载即拉、之后 3s 轮询——后端
- * readSystemProxy 有 2s TTL 缓存,轮询命中缓存的成本几乎为零,用户开关 Clash 后状态最多
- * ~5s 更新。setStatus 供保存响应直接写回(响应里带着最新状态,不必等下一轮)。
+ * Live proxy runtime status (active proxy, containerMode, port, default UA). Fetches on mount
+ * and polls every 3s (backend caches system proxy for 2s). setStatus applies save responses immediately.
  */
 function useProxyStatus() {
   const [status, setStatus] = React.useState<ProxyStatus | null>(null);
@@ -138,14 +133,14 @@ function useProxyStatus() {
   return { status, setStatus };
 }
 
-/** 两页共用的保存:只 POST 本页拥有的字段(后端字段级合并),乐观更新基于 store 最新快照。 */
+/** Shared save helper: POSTs only fields owned by this page (backend merges), with optimistic store update. */
 async function saveProxyFields(fields: Partial<ProxyConfig>): Promise<ProxySaveResult> {
   const result = await api.post<ProxySaveResult>("settings/proxy", fields);
   patchSettingsLocal({ proxyConfig: result.config });
   return result;
 }
 
-/** 网络 › 代理:代理模式、手动地址与认证、绕过规则、当前代理、连通性测试。 */
+/** Network › Proxy: mode, manual address/auth, bypass rules, active proxy, connectivity test. */
 export function ProxySection({ settings }: { settings: Settings; onSettings: (settings: Settings) => void }) {
   const { t } = useTranslation();
   const addressId = React.useId();
@@ -169,17 +164,15 @@ export function ProxySection({ settings }: { settings: Settings; onSettings: (se
   });
   const updateTestUrl = React.useCallback((v: string) => {
     setTestUrl(v);
-    try { window.localStorage.setItem(PROXY_TEST_URL_KEY, v); } catch { /* 隐私模式/SSR */ }
+    try { window.localStorage.setItem(PROXY_TEST_URL_KEY, v); } catch { /* Private mode / SSR */ }
   }, []);
   const [testResult, setTestResult] = React.useState<{ ok: boolean; status?: number; latencyMs?: number; error?: string } | null>(null);
 
-  // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
+  // R8-2: Debounced autosave via shared hook (preserves keystrokes during save window).
   const autosave = useAutosaveDraft(
     async () => {
-      // P0-2: Bun fetch 静默丢弃 SOCKS 代理(表现成直连失败), 在保存前拦截 ——
-      // 否则用户保存后看到"已保存"却所有请求失败, 极难排查。仅 manual 模式需校验
-      // (其它模式 url 字段被后端忽略)。校验不过就抛出:状态行显示保存失败而不是
-      // "已自动保存",用户继续补全 URL 会重新置脏触发下一轮。
+      // P0-2: Reject SOCKS proxies before saving in manual mode (Bun fetch silently drops SOCKS).
+      // Throwing surfaces a save error instead of "Saved"; editing the URL re-dirties and retries.
       if (draft.mode === "manual") {
         const trimmedUrl = draft.url.trim();
         if (/^socks/i.test(trimmedUrl)) throw new Error(t("settings:proxy.socks_not_supported"));
@@ -220,7 +213,7 @@ export function ProxySection({ settings }: { settings: Settings; onSettings: (se
         patch({ url: result.detected });
         toast.success(t("settings:proxy.detected_filled", { url: result.detected }));
       } else if (result.pac) {
-        // 专题10-②:系统只配了 PAC 自动配置脚本(应用不支持解析),指路去代理工具查端口手动填写。
+        // System only has a PAC script (unsupported); guide user to enter manual proxy port.
         toast.message(t("settings:proxy.pac_detected"), {
           description: t("settings:proxy.pac_detected_desc"),
         });
@@ -440,18 +433,17 @@ function parsePort(raw: string): number | null | "invalid" {
   return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : "invalid";
 }
 
-/** 网络 › 端口与请求:服务端口(重启生效)、出站 User-Agent。 */
+/** Network › Port & Request: server port (requires restart) and outbound User-Agent. */
 export function PortRequestSection({ settings }: { settings: Settings; onSettings: (settings: Settings) => void }) {
   const { t } = useTranslation();
   const uaId = React.useId();
   const portId = React.useId();
   const { status, setStatus } = useProxyStatus();
-  // 状态到达前不知道是否在容器里(容器内端口由部署方决定、不可改),输入框先禁用。
+  // Disable port input until status loads and confirms we are not in container mode.
   const portLocked = status === null || status.containerMode;
 
-  // ── 服务端口 ──────────────────────────────────────────────────────────
-  // 端口是启动期配置:写入后要重启应用才生效。600ms 防抖自动保存,走独立的 settings/port
-  // 端点(它做范围校验并返回 requiresRestart 提示)。
+  // ── Server Port ───────────────────────────────────────────────────────
+  // Startup-only setting (requires restart); 600ms debounced autosave via settings/port.
   const initialPort = settings.preferredPort ?? null;
   const [portDraft, setPortDraft] = React.useState<string>(initialPort == null ? "" : String(initialPort));
   const portAutosave = useAutosaveDraft(
@@ -468,14 +460,14 @@ export function PortRequestSection({ settings }: { settings: Settings; onSetting
     },
   );
   React.useEffect(() => {
-    // 用户正在输入时不让 SSE 回推覆盖,避免吞掉刚敲的字符。
+    // Don't let SSE echo overwrite while the user is typing.
     if (portAutosave.isDirty()) return;
     setPortDraft(initialPort == null ? "" : String(initialPort));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPort]);
 
   // ── User-Agent ───────────────────────────────────────────────────────
-  // 与代理同在 proxyConfig 里,但本页只提交 userAgent 一个字段(后端字段级合并)。
+  // Lives in proxyConfig, but this page only submits userAgent (backend merges).
   const initialUa = settings.proxyConfig.userAgent ?? "";
   const [uaDraft, setUaDraft] = React.useState(initialUa);
   const uaAutosave = useAutosaveDraft(
@@ -498,13 +490,9 @@ export function PortRequestSection({ settings }: { settings: Settings; onSetting
     setUaDraft(value);
   };
 
-  // ── 专题10-⑤:立即重启(仅 Tauri 桌面壳渲染按钮) ────────────────────
-  // 端口是启动期配置,此前改完只能手动退出再启动。顺序至关重要:
-  // 1) 先拿到 relaunch 再停机——若插件不可用,绝不能先把后端停掉造成死页面;
-  // 2) 冲刷未到期的端口草稿(600ms 防抖),否则重启丢本次修改;
-  // 3) POST app/shutdown 让后端体面停机(全部状态落盘,200 后 ~100ms 自退,
-  //    释放端口与数据目录实例锁)——直接 relaunch 会让新旧 sidecar 竞争锁与端口;
-  // 4) 短暂等待后 relaunch,旧壳退出钩子发现 sidecar 已退,kill 是空操作。
+  // ── Restart Now (Tauri desktop only) ──────────────────────────────────
+  // Order matters: 1) load relaunch plugin first, 2) flush pending port draft,
+  // 3) POST app/shutdown so backend releases port & data lock cleanly, 4) relaunch.
   const isTauri = isTauriEnvironment();
   const [restarting, setRestarting] = React.useState(false);
   const restartApp = async () => {
@@ -512,7 +500,7 @@ export function PortRequestSection({ settings }: { settings: Settings; onSetting
     try {
       const { relaunch } = await import("@tauri-apps/plugin-process");
       if (portAutosave.isDirty()) {
-        // 重启前预检草稿合法性:非法端口下保存会失败,若继续重启用户会错过提示且白重启一次。
+        // Validate port draft before restarting so invalid ports don't trigger a wasted restart.
         if (parsePort(portDraft) === "invalid") {
           toast.error(t("settings:proxy.port_invalid"));
           setRestarting(false);
@@ -523,7 +511,7 @@ export function PortRequestSection({ settings }: { settings: Settings; onSetting
       try {
         await api.post("app/shutdown", {});
       } catch {
-        // 停机请求可能因服务端立即退出而断开——属预期,继续重启。
+        // Shutdown request may disconnect as the server exits; proceed with relaunch.
       }
       await new Promise((resolve) => window.setTimeout(resolve, 600));
       await relaunch();

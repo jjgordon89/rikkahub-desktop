@@ -1,14 +1,10 @@
-// components/exposed-banner.tsx — 对外暴露无密码警示横幅(P1,2026-09-19)
+// components/exposed-banner.tsx — Warning banner when exposed externally without a password
 //
-// Docker/反代把服务暴露到本机之外时,若未设访问密码,同网络任何人都能读全部会话与 API Key
-// (容器默认绑 0.0.0.0,server.ts)。唯一旧提示是容器日志里一条没人看的 warn。这里在 UI 顶部
-// 弹醒目横幅把风险摆到用户面前,附「去设置密码」直达。
+// Surfaces a top warning banner with a link to set a password when the server is reachable
+// outside localhost without web auth enabled (e.g. Docker / reverse proxy).
 //
-// 显示判据(克制,不误伤桌面/localhost 用户):
-//   - 未启用鉴权(web-auth/status.enabled === false),且
-//   - 当前是非安全上下文(http 裸 IP)或 hostname 非 localhost —— 即服务确可被本机之外访问。
-// localhost + HTTPS/桌面形态不弹。可本次会话关闭(不重弹),不写入持久偏好——风险仍在,
-// 不该让用户「永久忽略」。
+// Shown only when web-auth is disabled AND context is insecure (plain HTTP IP) or non-localhost hostname.
+// Dismissible for the current session only (not persisted, since the risk remains).
 
 import * as React from "react";
 import { TriangleAlert, X } from "lucide-react";
@@ -20,13 +16,12 @@ import { Button } from "~/components/ui/button";
 
 function isLocalhostHost(): boolean {
   if (typeof window === "undefined") return true;
-  // URL 规范里 IPv6 的 hostname 带方括号("[::1]")——服务端回环意图下也在 ::1 上监听,
-  // 从 http://[::1]:端口 打开同样是本机。
+  // IPv6 loopback hostname includes brackets ("[::1]"), which is also localhost.
   const host = window.location.hostname.toLowerCase();
   return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
 }
 
-/** 服务是否可能被本机之外访问:非安全上下文(http 裸 IP)或 hostname 已是局域网/公网地址。 */
+/** Whether the server may be reachable outside localhost (insecure context or non-loopback hostname). */
 function isPotentiallyExposed(): boolean {
   if (typeof window === "undefined") return false;
   return window.isSecureContext === false || !isLocalhostHost();
@@ -45,7 +40,7 @@ export function ExposedBanner() {
         if (!cancelled && !status.enabled) setVisible(true);
       })
       .catch(() => {
-        // 探测失败(网络抖动等)→ 不弹,宁缺毋滥;风险横幅不该误报。
+        // Probe failed (e.g. transient network error) -> do not show to avoid false positives.
       });
     return () => {
       cancelled = true;

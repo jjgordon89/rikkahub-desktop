@@ -1,6 +1,5 @@
-// 域10-1(交互审查 4A):导出文件编排层。桌面壳(与后端同机)走后端落盘到 dataDir/exports/,
-// 成功 toast 携带"在文件夹中显示"按钮(reveal);浏览器部署维持原下载通道(download*)。
-// 两条路径的成功 toast 文案/时长一致,区别只在桌面壳多一个定位 action。
+// File export orchestrator: desktop writes to dataDir/exports/ via backend with a
+// reveal-in-folder toast action; browser uses standard file download.
 
 import { toast } from "sonner";
 
@@ -13,9 +12,9 @@ function t(key: string, params?: Record<string, unknown>): string {
 }
 
 export interface ExportFileResult {
-  /** 桌面壳为落盘后的实际文件名(可能带冲突序号);浏览器即请求的文件名。 */
+  /** Actual saved filename on desktop (may include collision suffix); requested filename in browser. */
   filename: string;
-  /** 桌面壳的绝对路径;浏览器为 null(下载目录不可知)。 */
+  /** Absolute file path on desktop; null in browser. */
   path: string | null;
 }
 
@@ -46,7 +45,7 @@ function fallbackDownload(content: string | Blob, filename: string): void {
   URL.revokeObjectURL(url);
 }
 
-/** 导出文本(Markdown)。桌面壳落盘 + 定位;浏览器下载。 */
+/** Export text (Markdown): save + reveal on desktop, download in browser. */
 export async function exportTextFile(content: string, filename: string): Promise<ExportFileResult> {
   if (isDesktopShell()) {
     const saved = await saveExportFile(filename, content);
@@ -58,10 +57,10 @@ export async function exportTextFile(content: string, filename: string): Promise
   return { filename, path: null };
 }
 
-/** 导出 dataURL(PNG 截图)。桌面壳落盘 + 定位;浏览器下载。 */
+/** Export dataURL (PNG screenshot): save + reveal on desktop, download in browser. */
 export async function exportDataUrlFile(dataUrl: string, filename: string): Promise<ExportFileResult> {
   if (isDesktopShell()) {
-    // dataURL 的 base64 部分直接交给后端解码落盘,前端不用再转 Blob。
+    // Send base64 payload directly to backend for decoding/saving without Blob conversion.
     const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
     const saved = await saveExportFile(filename, base64, "base64");
     toastSuccess(saved.filename, saved.path);

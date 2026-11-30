@@ -1,29 +1,29 @@
 import { create } from "zustand";
 
-// ===== 双层标签页导航状态(工作区 M2-1;J 轮窗格分栏;L 轮分区模型一级分栏) =====
-// 一层标签 = 容器("chat" 固定键 = 对话模式;其余键 = workspaceId);
-// 二层标签 = 各容器内已打开的会话,按"窗格"分组:每容器有自己的窗格组与激活会话。
-// L 轮起一级分栏与二级窗格完全同构:屏幕被切成若干"组",groups: ContainerKey[][],
-// 每组持完整、有序的一级标签列表与自己的焦点标签(activeTab 落在哪组,哪组就显示它),
-// 各组拥有自己的一级标签栏与内容区 —— 就像二级分栏后每列有自己的会话标签栏。
-// 屏幕列 = Σ(各组焦点容器的窗格数),一级与二级共用同一个 MAX_PANES 上限。
-// 纯前端 UI 状态,localStorage 持久化——服务端只关心 conversation.workspaceId 归属。
+// ===== Two-level tab navigation state (Workspace M2-1; Round J pane splits; Round L partitioned primary splits) =====
+// Level-1 tabs = containers (fixed key "chat" = chat mode; other keys = workspaceId);
+// Level-2 tabs = open conversations per container, grouped into panes: each container has its own panes and active conversation.
+// From Round L, level-1 splits mirror level-2 panes: the screen is split into groups (groups: ContainerKey[][]),
+// each holding a full ordered list of level-1 tabs and its own focused tab (whichever group contains activeTab displays it),
+// with its own level-1 tab bar and content area — just like each column in a level-2 split has its own conversation tab bar.
+// Screen columns = sum of pane counts of each group's focused container; level-1 and level-2 share the same MAX_PANES limit.
+// Pure frontend UI state persisted in localStorage — the server only cares about conversation.workspaceId ownership.
 //
-// 不变量:
-// - openTabs 非空、无重复 = 各组成员 + 幽灵标签(不在任何组);次序 = 组次序 × 组内
-//   次序,幽灵按上次激活先后在尾部。屏幕顺序 = 标签顺序:亮的标签从左到右就是屏幕
-//   上的组,不存在两套次序。
-// - groups 非空、组非空、无重复成员、成员 ⊆ openTabs;activeTab ∈ openTabs,且在组里
-//   时必是该组成员。
-// - 可见总列数 Σ|panes[c]|(c = 各组焦点标签)≤ MAX_PANES。
-// - 每容器窗格数 1..MAX_PANES;同一会话在一个容器内只出现一次(跨窗格去重);
-//   空窗格只允许在该容器窗格数为 1 时存在(多窗格下最后一个标签关闭即收起该窗格)。
-// - focusedPane[c] ∈ [0, |panes[c]|)。
-// 关闭 ≠ 删除:容器收起(或仅移出分栏)后其二层状态保留,重开即恢复。
+// Invariants:
+// - openTabs is non-empty and unique = all group members + ghost tabs (not in any group); order = group order x in-group
+//   order, with ghosts at the tail ordered by last activation. Screen order = tab order: highlighted tabs left-to-right
+//   match the groups on screen, with no dual ordering.
+// - groups is non-empty, each group is non-empty with unique members, members ⊆ openTabs; activeTab ∈ openTabs, and when in a group
+//   must be a member of that group.
+// - Total visible columns Σ|panes[c]| (c = each group's focused tab) <= MAX_PANES.
+// - Panes per container: 1..MAX_PANES; a conversation appears at most once per container (deduped across panes);
+//   an empty pane is only allowed when the container has 1 pane (closing the last tab in a multi-pane container collapses that pane).
+// - focusedPane[c] ∈ [0, |panes[c]|).
+// Close != delete: collapsing a container (or unsplit) preserves its level-2 state and restores it on reopen.
 
 export const CHAT_CONTAINER = "chat";
 
-/** 可见列数上限(= Σ 各组焦点容器的窗格数):双栏是常规交互,三栏留给宽屏。 */
+/** Max visible columns (= sum of pane counts of each group's focused container): 2 columns for normal use, 3 for widescreen. */
 export const MAX_PANES = 3;
 
 export type ContainerKey = string;
@@ -33,75 +33,74 @@ export interface ConversationPane {
   active: string | null;
 }
 
-/** 屏幕上的一列:某容器的某个窗格。列的左右顺序 = 组顺序 × 组焦点容器的窗格顺序。 */
+/** A single column on screen: a pane of a container. Left-to-right order = group order x focused container's pane order. */
 export interface PaneColumn {
   container: ContainerKey;
-  /** 容器内窗格下标(不是全局列号)——所有 store 方法都按容器内下标寻址。 */
+  /** Pane index within the container (not global column index) — all store methods address by per-container index. */
   paneIndex: number;
   pane: ConversationPane;
 }
 
 interface ContainerTabsState {
   openTabs: ContainerKey[];
-  /** 各组的一级标签列表(左→右;每组非空、有序)。组数 >1 即分栏。 */
+  /** Level-1 tab lists per group (left-to-right; each non-empty and ordered). More than 1 group means split. */
   groups: ContainerKey[][];
-  /** 全局焦点容器:路由 /c/:id、侧栏、热键跟随它。在组里时 = 该组的焦点标签;
-      不在组里(幽灵态被激活)= 独占整屏,布局原样保留。 */
+  /** Globally focused container: /c/:id route, sidebar, and hotkeys follow it. When in a group = that group's focused tab;
+      when not in any group (activated ghost) = takes over full screen while preserving group layout. */
   activeTab: ContainerKey;
-  /** 容器 → 窗格数组(有序,左→右)。缺省视作单个空窗格。 */
+  /** Container -> ordered panes array (left-to-right). Defaults to a single empty pane. */
   panes: Record<ContainerKey, ConversationPane[]>;
-  /** 容器 → 聚焦窗格下标(路由/侧栏/快捷键跟随焦点列)。 */
+  /** Container -> focused pane index (route/sidebar/hotkeys follow the focused column). */
   focusedPane: Record<ContainerKey, number>;
 
   activateContainer: (key: ContainerKey) => void;
-  /** 打开并激活容器(已开则仅激活;不在屏上则接替焦点组席位)。 */
+  /** Open and activate a container (if already open, just activate; if off-screen, take the focused group's slot). */
   openContainer: (key: ContainerKey) => void;
-  /** 收起容器标签。关闭激活容器:若它在某个组里,焦点先给同组右邻(无则左邻),
-      该组空了即整组消失;关的是独占的幽灵时依次尝试各组焦点、其余幽灵,最后回落
-      对话模式。 */
+  /** Close a container tab. When closing the active container: if in a group, focus moves to right neighbor (or left);
+      if the group becomes empty it is removed. If closing an exclusive ghost, falls back to group focuses, other ghosts,
+      then chat mode. */
   closeContainer: (key: ContainerKey) => void;
-  /** 批量收起容器标签(右键菜单):others=只留 anchor;right=关 anchor 右侧(同组优先,
-      同组没有向右跨组/跨幽灵);all=全关(回落对话模式)。 */
+  /** Batch-close container tabs (context menu): others = keep only anchor; right = close tabs to the right of anchor
+      (same group first, then across groups/ghosts); all = close all (fall back to chat mode). */
   closeContainersBatch: (scope: "others" | "right" | "all", anchor: ContainerKey) => void;
 
-  /** 在容器内打开会话标签并激活(容器随之打开、进入分栏并聚焦)。已在其他窗格
-      打开则聚焦过去。路由是权威,本方法由路由同步调用。 */
+  /** Open and activate a conversation tab in a container (opens/focuses the container as needed). If already open in another
+      pane, focuses that pane. The route is authoritative; called synchronously by routing. */
   openConversation: (container: ContainerKey, conversationId: string) => void;
-  /** 聚焦窗格回到"新对话"态(不动已开标签)。 */
+  /** Reset the focused pane to the "new chat" state without closing open tabs. */
   clearActiveConversation: (container: ContainerKey) => void;
-  /** 聚焦指定容器的指定窗格(容器随之成为激活容器)。返回该窗格的激活会话(便于调用方导航)。 */
+  /** Focus a specific pane of a container (also activates the container). Returns that pane's active conversation for navigation. */
   focusPane: (container: ContainerKey, index: number) => string | null;
-  /** 关闭会话标签(自动定位所在窗格;多窗格下窗格随最后一个标签关闭而收起)。
-      返回焦点列随之应激活的会话(undefined = 焦点列的激活标签未受影响,无需导航)。 */
+  /** Close a conversation tab (locates its pane automatically; collapses the pane if it was the last tab in a multi-pane container).
+      Returns the conversation that should become active in the focused column (undefined = unaffected, no navigation needed). */
   closeConversation: (container: ContainerKey, conversationId: string) => string | null | undefined;
-  /** 批量关闭会话标签(右键菜单,作用于 anchor 所在窗格)。返回语义同 closeConversation。 */
+  /** Batch-close conversation tabs (context menu, scoped to anchor's pane). Return semantics match closeConversation. */
   closeConversationsBatch: (container: ContainerKey, scope: "others" | "right" | "all", anchor: string) => string | null | undefined;
-  /** J 轮分栏:把会话标签拖出为新窗格(插入到 toIndex 位置)并聚焦。
-      源窗格只剩它一个标签、或可见列已达上限时拒绝。返回是否成功。 */
+  /** Round J split: tear a conversation tab out into a new pane at toIndex and focus it.
+      Rejected if it's the only tab in its source pane or if visible columns are at MAX_PANES. Returns success. */
   splitConversation: (container: ContainerKey, conversationId: string, toIndex: number) => boolean;
-  /** J 轮跨栏移动:把会话标签移入既有窗格尾部并激活聚焦;源窗格空了即收起。 */
+  /** Round J cross-pane move: move a conversation tab to the end of an existing pane and focus it; collapses empty source pane. */
   moveConversationToPane: (container: ContainerKey, conversationId: string, toPane: number) => void;
 
-  /** 一级分栏:把容器拆为 anchor 容器所在组左/右侧的新组(它"带着"自己的会话标签)。
-      与二级 splitConversation 同构:目标从原组移除(原组空了即消失)再自成新组;
-      超额/未打开/anchor 不在屏上时拒绝。 */
+  /** Level-1 split: split a container into a new group left/right of anchor's group (carrying its conversation tabs).
+      Isomorphic to level-2 splitConversation: removes target from its old group (removing empty group) into a new group;
+      rejected if over column limit, not open, or anchor not on screen. */
   splitContainerBeside: (key: ContainerKey, anchor: ContainerKey, side: "left" | "right") => boolean;
-  /** 把容器移入既有组的尾部并激活(组间移动;已在该组内 = 组内挪到尾部);
-      原组空了即整组消失;幽灵态(开过但不在任何组)= 直接并入目标组。
-      key 未打开时无操作。 */
+  /** Move a container to the end of an existing group and activate it (if already in that group, moves to end);
+      removes empty source group; ghosts join the target group directly. No-op if key is not open. */
   moveContainerToGroup: (key: ContainerKey, toGroupIndex: number) => boolean;
-  /** 把容器挪到 anchor 的左/右侧:同组 = 组内重排;跨组 = 移到 anchor 所在组的
-      对应位置(原组空了即消失)。组内落点就是自身时无操作也返回 true。 */
+  /** Move a container left/right of anchor: same group = reorder; cross-group = move into anchor's group at that position
+      (removing empty source group). Dropping on self in the same group is a no-op returning true. */
   moveContainerBeside: (key: ContainerKey, anchor: ContainerKey, side: "left" | "right") => boolean;
-  /** 移出分栏:容器退出所在组、变回幽灵态(标签仍开,二层状态保留);原组空了即整组
-      消失,焦点移交规则同 closeContainer。不在任何组、或它是唯一组(无"外"可退)时无操作。 */
+  /** Unsplit: remove container from its group into ghost state (tab stays open, level-2 state preserved); removes empty group
+      with the same focus handoff as closeContainer. No-op if not in a group or if it's the only group. */
   unsplitContainer: (key: ContainerKey) => boolean;
-  /** 分栏是否放得下该容器(拖拽中决定落点高亮;与 splitContainerBeside 同一判据)。 */
+  /** Whether the split layout can fit this container (used for drag drop-zone highlighting; same check as splitContainerBeside). */
   canSplitContainer: (key: ContainerKey) => boolean;
 
-  /** 会话被删除时从所有容器所有窗格中移除。 */
+  /** Remove a deleted conversation from all panes in all containers. */
   forgetConversation: (conversationId: string) => void;
-  /** 工作区被删除后清理其容器标签与二层状态。 */
+  /** Clean up container tab and level-2 state after a workspace is deleted. */
   pruneWorkspaces: (validWorkspaceIds: ReadonlySet<string>) => void;
 }
 
@@ -117,12 +116,11 @@ interface PersistedShape {
 
 const emptyPane = (): ConversationPane => ({ tabs: [], active: null });
 
-/** flattenColumns 的兜底列(容器暂无窗格时占一列)。仅供读取,勿写入。 */
+/** Fallback pane for flattenColumns when a container has no panes yet. Read-only. */
 const FALLBACK_PANES: readonly ConversationPane[] = [emptyPane()];
 
-/** 把"各组 × 组焦点容器的窗格"摊平成屏幕列(渲染与列计数的唯一口径;纯函数便于单测)。
-    activeTab 落在哪组,哪组的焦点就是它(该组正显示它);activeTab 不在任何组(幽灵态
-    独占)时不参与摊平。 */
+/** Flatten "groups x focused container's panes" into screen columns (single source of truth for rendering and column counting).
+    Whichever group contains activeTab uses it as focus; when activeTab is an exclusive ghost, it is not flattened here. */
 export function flattenColumns(
   groups: readonly ContainerKey[][],
   panes: Readonly<Record<ContainerKey, ConversationPane[]>>,
@@ -139,10 +137,9 @@ export function flattenColumns(
   return columns;
 }
 
-/** 同组的另一个成员(任一即可)——"把某容器从本组拆出去"要用同组兄弟当锚点:
-    屏上的列都属于各组焦点容器,拖焦点标签时它悬停到的就是自己的列;自我落点由
-    `splitContainerBeside` 的 `key === anchor` 守卫统一拦下。返回 null = 本组只有它
-    自己(已是独立组,无可拆)。落点按组粒度计算(锚点组的左/右),取哪个兄弟都等价。 */
+/** Another member of the same group (any) — splitting a container out of its group needs a sibling as anchor:
+    on-screen columns belong to each group's focused container, so dragging the focused tab hovers its own column,
+    which `splitContainerBeside`'s `key === anchor` guard blocks. Returns null if solo in its group. */
 export function groupSiblingOf(
   groups: readonly ContainerKey[][],
   key: ContainerKey,
@@ -151,18 +148,18 @@ export function groupSiblingOf(
   return group?.find((member) => member !== key) ?? null;
 }
 
-/** 读取容器窗格(缺省单个空窗格)。返回值仅供读取,写入前须拷贝。 */
+/** Read container panes (defaults to a single empty pane). Read-only; copy before mutating. */
 function panesOf(state: Pick<ContainerTabsState, "panes">, container: ContainerKey): ConversationPane[] {
   const panes = state.panes[container];
   return panes && panes.length > 0 ? panes : [emptyPane()];
 }
 
-/** 容器占用的屏幕列数(= 其窗格数;缺省窗格算 1 列)。 */
+/** Number of screen columns occupied by a container (= its pane count; default counts as 1). */
 function columnsOf(state: Pick<ContainerTabsState, "panes">, container: ContainerKey): number {
   return Math.max(1, state.panes[container]?.length ?? 1);
 }
 
-/** 各组的焦点标签(activeTab 所在组 = activeTab,其余组 = 组首)。 */
+/** Focused tab of each group (activeTab for its group, first tab for other groups). */
 function groupFocusKeys(
   groups: readonly ContainerKey[][],
   activeTab: ContainerKey,
@@ -170,7 +167,7 @@ function groupFocusKeys(
   return groups.map((group) => (group.includes(activeTab) ? activeTab : group[0]!));
 }
 
-/** 分栏占用的总列数(受 MAX_PANES 约束的唯一口径)。 */
+/** Total columns occupied by splits (single source of truth for MAX_PANES). */
 function visibleColumns(
   state: Pick<ContainerTabsState, "panes">,
   groups: readonly ContainerKey[][],
@@ -179,8 +176,8 @@ function visibleColumns(
   return groupFocusKeys(groups, activeTab).reduce((sum, key) => sum + columnsOf(state, key), 0);
 }
 
-/** openTabs 次序 = 组次序 × 组内次序,幽灵缀在尾部。任一变化都经它重建,
-    保证"屏幕顺序 = 标签顺序"这一单一排序源。 */
+/** openTabs order = group order x in-group order, with ghosts at the tail. Rebuilt on every change
+    to maintain "screen order = tab order" as the single ordering source. */
 function flattenOpenTabs(
   groups: readonly ContainerKey[][],
   ghosts: readonly ContainerKey[],
@@ -188,7 +185,7 @@ function flattenOpenTabs(
   return [...groups.flat(), ...ghosts];
 }
 
-/** 从各组移除 key(空组整组删除)。返回 [新 groups, 原组下标, 组内下标](未在组里时后两者 -1)。 */
+/** Remove key from all groups (dropping empty groups). Returns [newGroups, oldGroupIdx, oldInGroupIdx] (-1 if not in any group). */
 function removeFromGroups(
   groups: readonly ContainerKey[][],
   key: ContainerKey,
@@ -210,10 +207,10 @@ function removeFromGroups(
   return { groups: next, fromGroup, fromIndex };
 }
 
-/** 让容器可见并聚焦。与二级"打开会话进聚焦窗格"同构:
-    - 已在某个组里 = 仅聚焦(该组焦点换成它);
-    - 幽灵态(开过但不在任何组)= 接替焦点组席位(被顶容器退幽灵、标签仍开);
-    - 完全没开过 = 追加进焦点组(不把现有容器踢下屏)。 */
+/** Make a container visible and focused. Isomorphic to level-2 "open conversation in focused pane":
+    - Already in a group = just focus (becomes that group's focused tab);
+    - Ghost (open but not in any group) = takes the focused group's slot (displaced container becomes ghost, stays open);
+    - Not open yet = append to focused group (without kicking existing containers off screen). */
 function ensureVisible(
   state: Pick<ContainerTabsState, "openTabs" | "groups" | "activeTab" | "panes">,
   key: ContainerKey,
@@ -221,14 +218,14 @@ function ensureVisible(
   const inGroup = state.groups.some((group) => group.includes(key));
   if (inGroup) return { openTabs: state.openTabs, groups: state.groups, activeTab: key };
 
-  // 焦点组 = activeTab 所在组(activeTab 自己是幽灵则是最右组)。
+  // Focused group = group containing activeTab (or rightmost group if activeTab is a ghost).
   const seatIndex = (() => {
     const own = state.groups.findIndex((group) => group.includes(state.activeTab));
     return own >= 0 ? own : state.groups.length - 1;
   })();
 
   if (state.openTabs.includes(key)) {
-    // 幽灵态被激活:接替焦点组席位,被顶容器退幽灵(标签仍开,二层状态保留)。
+    // Activating a ghost: take the focused group's slot; displaced container becomes ghost (tab stays open, level-2 state preserved).
     const displaced = state.groups[seatIndex]?.filter((tab) => tab !== key) ?? [];
     const groups = state.groups.map((group, gi) => (gi === seatIndex ? [key] : [...group]));
     const openTabs = [
@@ -238,20 +235,20 @@ function ensureVisible(
     ];
     return {
       openTabs,
-      // 接替后仍超额(被替容器只占 1 列、新容器自己是多窗格)→ 退化为独占显示。
+      // Still over column limit after replacing (e.g. replaced 1-pane with multi-pane) -> fall back to exclusive display.
       groups: visibleColumns(state, groups, key) <= MAX_PANES ? groups : [[key]],
       activeTab: key,
     };
   }
 
-  // 新容器:追加进焦点组,不动现有席位。
+  // New container: append to focused group without displacing existing slots.
   const groups = state.groups.map((group, gi) =>
     gi === seatIndex ? [...group, key] : [...group],
   );
   const openTabs = [...state.openTabs, key];
   return {
     openTabs,
-    // 追加后仍超额(焦点组原焦点只占 1 列、新容器自己是多窗格)→ 退化为独占显示。
+    // Still over column limit after appending (e.g. multi-pane container) -> fall back to exclusive display.
     groups: visibleColumns(state, groups, key) <= MAX_PANES ? groups : [[key]],
     activeTab: key,
   };
@@ -272,8 +269,8 @@ function sanitizePane(raw: unknown): ConversationPane | null {
   return { tabs, active };
 }
 
-/** localStorage 反序列化 + 自愈(含 v1→…→v5 迁移)。导出供迁移测试直接喂样本数据:
-    存量用户的标签布局要能无损升级,这条路径出错等于开机丢工作区。 */
+/** Deserialize + self-heal from localStorage (including v1..v5 migrations). Exported for migration tests:
+    existing users' tab layouts must upgrade losslessly. */
 export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
   if (!raw || typeof raw !== "object") return null;
   const value = raw as Record<string, unknown>;
@@ -294,7 +291,7 @@ export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
   const focusedPane: Record<string, number> = {};
 
   if (value.panes && typeof value.panes === "object") {
-    // v2 起形状(J 轮):窗格数组直存。
+    // v2+ shape (Round J): panes array stored directly.
     for (const [key, rawPanes] of Object.entries(value.panes as Record<string, unknown>)) {
       if (!Array.isArray(rawPanes)) continue;
       const seen = new Set<string>();
@@ -302,12 +299,12 @@ export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
       for (const rawPane of rawPanes.slice(0, MAX_PANES)) {
         const pane = sanitizePane(rawPane);
         if (!pane) continue;
-        // 跨窗格去重:同一会话只保留首个出现的窗格。
+        // Dedup across panes: keep only the first occurrence of each conversation.
         const tabs = pane.tabs.filter((id) => (seen.has(id) ? false : (seen.add(id), true)));
         const active = pane.active !== null && tabs.includes(pane.active) ? pane.active : (tabs[0] ?? null);
         list.push({ tabs, active });
       }
-      // 多窗格下剔除空窗格(不变量);全空则回落单空窗格。
+      // Drop empty panes in multi-pane mode (invariant); fall back to a single empty pane if all empty.
       const nonEmpty = list.filter((pane) => pane.tabs.length > 0);
       panes[key] = nonEmpty.length > 0 ? nonEmpty : [list[0] ?? emptyPane()];
     }
@@ -319,7 +316,7 @@ export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
       }
     }
   } else if (value.conversationTabs && typeof value.conversationTabs === "object") {
-    // v1 迁移:单标签组 → 单窗格。
+    // v1 migration: single tab list -> single pane.
     const activeConversation =
       value.activeConversation && typeof value.activeConversation === "object"
         ? (value.activeConversation as Record<string, unknown>)
@@ -333,8 +330,8 @@ export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
     }
   }
 
-  // v5 起:groups 是 ContainerKey[][];v3/v4 是焦点容器一维数组(语义 = 各自单容器组),
-  // v2 无布局字段 = 激活容器独占。统一落成"组列表",再按 openTabs 归一化。
+  // v5+: groups is ContainerKey[][]; v3/v4 used a 1D array of focused containers (each a 1-container group),
+  // v2 had no layout field = active container only. Normalize all into a list of groups, then align with openTabs.
   const rawGroups: unknown[][] = (() => {
     if (Array.isArray(value.groups)) {
       return value.groups.map((entry) => (Array.isArray(entry) ? entry : [entry]));
@@ -354,7 +351,7 @@ export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
     }
     if (group.length > 0) groups.push(group);
   }
-  // 恢复时守住可见列上限:旧数据可能存着 3 窗格的容器,与另一容器并排会超额。
+  // Enforce visible column limit on restore: legacy data may have a 3-pane container that exceeds MAX_PANES alongside another.
   const capped: ContainerKey[][] = [];
   let used = 0;
   for (const group of groups) {
@@ -367,7 +364,7 @@ export function sanitizePersistedTabs(raw: unknown): PersistedShape | null {
   const inGroups = new Set(capped.flat());
   const finalGroups: ContainerKey[][] =
     capped.length > 0 ? capped : [[inGroups.has(activeTab) ? activeTab : openTabs[0]!]];
-  // 被挤出分栏/从未进组的标签保持开启(幽灵态),次序 = 组 × 组内,幽灵在尾部。
+  // Tabs pushed out of splits or never grouped remain open as ghosts; order = groups x in-group, ghosts at tail.
   const finalOpenTabs = flattenOpenTabs(
     finalGroups,
     openTabs.filter((tab) => !finalGroups.some((group) => group.includes(tab))),
@@ -392,7 +389,7 @@ function loadPersisted(): PersistedShape {
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
-    // 结构变了,顺手清掉旧键,免得老数据在本地常驻。
+    // Schema changed; clean up old storage keys.
     localStorage.removeItem("rikkahub.container-tabs.v1");
     return sanitizePersistedTabs(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "")) ?? fallback;
   } catch {
@@ -428,8 +425,8 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
           activeTab: CHAT_CONTAINER,
         };
       }
-      // 焦点交接:关的是激活容器才需要;同组右邻 → 同组左邻 → 组空则下一组焦点/上一组
-      // 焦点;关的是独占幽灵时依次尝试各组焦点与其余幽灵。
+      // Focus handoff when closing the active container: right neighbor -> left neighbor -> next/prev group focus if empty;
+      // when closing an exclusive ghost, try group focuses then remaining ghosts.
       const activeTab = (() => {
         if (state.activeTab !== key) return state.activeTab;
         if (removal.fromGroup >= 0) {
@@ -438,7 +435,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
           if (right !== undefined) return right;
           const left = group[removal.fromIndex - 1];
           if (left !== undefined) return left;
-          // 该组空了:焦点交给它的后继组(焦点 = 组首),无后继给前驱。
+          // Group is now empty: hand focus to next group (its first tab), or previous group if none.
           if (removal.groups.length < state.groups.length) {
             const next = removal.groups[Math.min(removal.fromGroup, removal.groups.length - 1)];
             if (next) return next[0]!;
@@ -467,7 +464,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
       const anchorGroup = state.groups.findIndex((group) => group.includes(anchor));
       const keep = (tab: ContainerKey): boolean => {
         if (scope === "others") return tab === anchor;
-        // right:同组内关右侧;幽灵/独占时关全局右侧。
+        // right: close tabs to the right in the same group; for ghosts/exclusive, close globally to the right.
         if (anchorGroup < 0) return state.openTabs.indexOf(tab) <= index;
         const group = state.groups[anchorGroup]!;
         const at = group.indexOf(tab);
@@ -495,8 +492,8 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     const state = get();
     if (key === anchor) return false;
     if (!state.openTabs.includes(key) || !state.openTabs.includes(anchor)) return false;
-    // 先把 key 从原组摘出来(原组空了即整组消失),anchor 若与 key 同组会留在 removal 里。
-    // anchorGroup 直接在 removal.groups 里定位,天然已随"原组抽空"前移,无需再调。
+    // Remove key from its old group first (dropping empty group); anchor stays in removal if in the same group.
+    // Locating anchorGroup in removal.groups already accounts for any index shift.
     const removal = removeFromGroups(state.groups, key);
     const anchorGroup = removal.groups.findIndex((group) => group.includes(anchor));
     let groups: ContainerKey[][];
@@ -508,8 +505,8 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
         ...removal.groups.slice(insertAt),
       ];
     } else {
-      // anchor 是幽灵(开过但不在任何组):把它立成新组(放在最右,即焦点组席位),
-      // key 落到它左/右 —— "拆到它旁边"对它而言就是"上屏成组"。
+      // anchor is a ghost: promote it into a new group at the right (focused slot),
+      // and place key to its left/right.
       const seat: ContainerKey[][] = [...removal.groups, [anchor]];
       const insertAt = side === "left" ? seat.length - 1 : seat.length;
       groups = [...seat.slice(0, insertAt), [key], ...seat.slice(insertAt)];
@@ -530,8 +527,8 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     const target = state.groups[toGroupIndex];
     if (!target) return false;
     const removal = removeFromGroups(state.groups, key);
-    // 原组被抽空(消失)且在目标组之前时,目标组下标前移一位;原组没空、或 key 是
-    // 幽灵(从没在组里)时,目标组下标不动。
+    // If the source group became empty and preceded targetGroupIdx, shift targetGroupIdx left by 1;
+    // otherwise (non-empty or ghost) keep targetGroupIdx unchanged.
     const sourceEmptied = removal.groups.length < state.groups.length;
     const adjusted =
       sourceEmptied && removal.fromGroup < toGroupIndex ? toGroupIndex - 1 : toGroupIndex;
@@ -552,7 +549,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     if (key === anchor) return true;
     const removal = removeFromGroups(state.groups, key);
     if (removal.fromGroup < 0) return false;
-    // anchorGroup 直接在 removal.groups 里定位,天然已随"原组抽空"前移,无需再调。
+    // Locating anchorGroup in removal.groups already accounts for any index shift.
     const adjustedGroup = removal.groups.findIndex((group) => group.includes(anchor));
     if (adjustedGroup < 0) return false;
     const anchorIndex = removal.groups[adjustedGroup]!.indexOf(anchor);
@@ -582,7 +579,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
       key,
     ];
     const openTabs = flattenOpenTabs(groups, ghosts);
-    // 焦点交接与 closeContainer 同源:本组还有成员就给同组右/左邻,本组空了交给后继组。
+    // Focus handoff matches closeContainer: right/left neighbor in same group, or next/prev group if empty.
     const activeTab = (() => {
       if (state.activeTab !== key) return state.activeTab;
       const group = state.groups[removal.fromGroup]!;
@@ -601,7 +598,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     const state = get();
     if (!state.openTabs.includes(key)) return false;
     const removal = removeFromGroups(state.groups, key);
-    // 已在屏上的容器横移不增列;只有"不在屏上 → 拆成新组"才需要检查列额。
+    // Moving an already on-screen container adds no columns; only splitting an off-screen container needs the column check.
     if (removal.fromGroup >= 0) return true;
     return visibleColumns(state, [...removal.groups, [key]], key) <= MAX_PANES;
   },
@@ -612,7 +609,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
       let focus = clampFocus(state, container, panes.length);
       const existing = panes.findIndex((pane) => pane.tabs.includes(conversationId));
       if (existing >= 0) {
-        // 已在某窗格打开:聚焦该窗格并激活,不建重复标签。
+        // Already open in a pane: focus that pane and activate without creating a duplicate tab.
         focus = existing;
         panes[existing]!.active = conversationId;
       } else {
@@ -660,7 +657,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     const paneIdx = panes.findIndex((pane) => pane.tabs.includes(conversationId));
     if (paneIdx < 0) return undefined;
     const focused = clampFocus(state, container, panes.length);
-    // 导航只在"焦点列"上发生:分栏时另一容器/另一窗格的关闭不该改路由。
+    // Only navigate when the focused column is affected: closing in another container/pane shouldn't change the route.
     const isFocusedColumn = state.activeTab === container && paneIdx === focused;
     const pane = panes[paneIdx]!;
     const tabIdx = pane.tabs.indexOf(conversationId);
@@ -668,7 +665,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     const wasActive = pane.active === conversationId;
 
     if (nextTabs.length === 0 && panes.length > 1) {
-      // 多窗格下最后一个标签关闭 → 窗格收起。
+      // Closing the last tab in a multi-pane container collapses that pane.
       const nextPanes = panes.filter((_, i) => i !== paneIdx);
       const nextFocus =
         focused === paneIdx
@@ -728,7 +725,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
   splitConversation: (container, conversationId, toIndex) => {
     const state = get();
     const panes = panesOf(state, container);
-    // 上限按"屏幕可见列总数"算:各组焦点容器的窗格都占列,二级分栏不能越过总额。
+    // Limit is total visible screen columns across all groups' focused containers.
     const onScreen = state.groups.some((group) => group.includes(container));
     if (
       (onScreen ? visibleColumns(state, state.groups, state.activeTab) : panes.length) >= MAX_PANES
@@ -738,7 +735,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     const fromIdx = panes.findIndex((pane) => pane.tabs.includes(conversationId));
     if (fromIdx < 0) return false;
     const from = panes[fromIdx]!;
-    // 源窗格只剩这一个标签:移出即空(多窗格下空窗格立即收起),分栏无意义。
+    // Source pane only has this one tab: moving it out would collapse the pane immediately, so splitting is meaningless.
     if (from.tabs.length <= 1) return false;
     const tabPos = from.tabs.indexOf(conversationId);
     const fromTabs = from.tabs.filter((id) => id !== conversationId);
@@ -763,11 +760,11 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     const fromIdx = panes.findIndex((pane) => pane.tabs.includes(conversationId));
     const target = Math.max(0, Math.min(toPane, panes.length - 1));
     if (fromIdx < 0) return;
-    // 落点容器成为激活容器(分栏时把焦点交给用户放手的那一列)。
+    // Target container becomes active (hand focus to the column where the user dropped).
     const inGroup = state.groups.some((group) => group.includes(container));
     const focusContainer = inGroup && state.activeTab !== container ? { activeTab: container } : {};
     if (fromIdx === target) {
-      // 同窗格:只激活聚焦。
+      // Same pane: just activate and focus.
       const nextPanes = panes.map((p, i) => (i === fromIdx ? { ...p, active: conversationId } : p));
       set({
         ...focusContainer,
@@ -790,7 +787,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
     });
     let nextFocus = target;
     if (fromTabs.length === 0) {
-      // 源窗格空了即收起。
+      // Collapse source pane if empty.
       nextPanes = nextPanes.filter((_, i) => i !== fromIdx);
       if (fromIdx < target) nextFocus = target - 1;
     }
@@ -824,7 +821,7 @@ export const useContainerTabsStore = create<ContainerTabsState>((set, get) => ({
           return { tabs, active };
         });
         if (next.length > 1) {
-          // 多窗格不变量:空窗格收起;全空回落单空窗格。
+          // Multi-pane invariant: collapse empty panes; fall back to a single empty pane if all empty.
           const nonEmpty = next.filter((pane) => pane.tabs.length > 0);
           next = nonEmpty.length > 0 ? nonEmpty : [emptyPane()];
           const focusedIdx = clampFocus(state, key, panes.length);
@@ -883,7 +880,7 @@ if (typeof localStorage !== "undefined") {
         } satisfies PersistedShape),
       );
     } catch {
-      /* 配额/隐私模式:标签状态退化为会话级 */
+      /* Quota/private mode: degrade tab state to session-only */
     }
   });
 }

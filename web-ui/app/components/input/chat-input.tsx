@@ -45,29 +45,28 @@ export interface ChatInputProps {
   onSuggestionClick?: (suggestion: string) => void;
   onExportConversation?: (includeReasoning: boolean) => void;
   onCompressConversation?: () => void;
-  /** 语音模式切换(仅当选中的 ASR 服务支持 server-VAD 时由父级传入;否则不显示入口)。 */
+  /** Toggle voice mode (passed by parent only when the selected ASR service supports server-VAD; otherwise hidden). */
   onToggleVoiceMode?: () => void;
-  /** 语音模式是否激活(控制入口高亮)。 */
+  /** Whether voice mode is active (controls button highlight). */
   voiceModeActive?: boolean;
-  /** 斜杠指令:当前环境可用清单(服务端 GET /api/commands 权威判定;缺省/空 =
-   *  指令面整体关闭,推荐列表/染色/拦截均不生效)。 */
+  /** Slash commands available in the current environment (authoritative from GET /api/commands; omitted/empty =
+   *  command surface disabled, no suggestions/highlighting/interception). */
   slashCommands?: SlashCommandDto[];
-  /** 斜杠指令拦截执行(完整指令提交时调用;输入框随即清空,不发消息)。执行中的
-   *  状态与结果反馈由执行器自理(压缩中提示/toast),不占用发送按钮。 */
-  /** 域5-1(3F):返回 Promise<boolean>;true/undefined=已受理(输入框维持清空),
-   *  false/抛错=未受理(输入框回填原始指令文本)。 */
+  /** Intercept and execute a slash command (called on full command submit; clears input without sending a message).
+   *  In-flight status and feedback are handled by the executor (e.g. compacting notice/toast), not the send button.
+   *  Returns Promise<boolean>: true/undefined = accepted (keep input cleared),
+   *  false/throw = rejected (restore original command text to input). */
   onSlashCommand?: (name: string, argument: string) => Promise<boolean | void> | boolean | void;
-  /** 产品决策①:安卓"清除上下文"对齐(切换语义,再点一次撤销)。 */
-  // 提示词优化时,返回最近几轮对话的纯文本作为上下文(让优化模型理解模糊指代)。
-  // 无对话(首条消息)时返回空串。只在用户点击"优化提示词"时调用。
+  /** Toggle clear-context action (aligned with Android: click again to undo). */
+  // Returns plain text of recent turns as context for prompt optimization (so the optimizer resolves references).
+  // Returns empty string when there is no prior conversation. Called only on "Optimize prompt" click.
   getOptimizeContext?: () => string;
-  /** 当前会话 id(提示词优化未配置专属模型时,后端回退此会话的模型;新对话页为 null
-   *  → 后端兜底全局默认聊天模型)。与 getOptimizeContext 同属"点击时才消费"的会话
-   *  上下文,传静态值即可,不参与渲染。 */
+  /** Current conversation ID (backend falls back to this conversation's model if no dedicated optimizer model is configured;
+   *  null on new chat page -> falls back to global default chat model). Consumed only on click, not during render. */
   conversationId?: string | null;
-  /** 消息发送队列预览(生成中补发的排队项)。队空/无会话时父级传 null,不渲染贴片。
-   *  刻意作为 children 式插槽由父级构造:队列面板渲染在输入卡上沿外侧的贴片层里
-   *  (见下方渲染处注释),但它的数据源与 API 调用属于会话层,不该穿透进纯输入组件。 */
+  /** Message send queue preview (items queued while generating). Parent passes null when empty/no conversation.
+   *  Passed as a slot from the parent: rendered in the attached strip above the input card,
+   *  while its data source and API calls stay in the conversation layer. */
   queueSlot?: React.ReactNode;
   className?: string;
 }
@@ -79,7 +78,7 @@ const EMPTY_SLASH_COMMANDS: SlashCommandDto[] = [];
 
 function websocketApiUrl(path: string) {
   const base = window.location.origin.replace(/^http/i, "ws");
-  // WebSocket 无法携带 Authorization header，启用 web 鉴权时 token 走 access_token query
+  // WebSocket cannot send an Authorization header; pass token via access_token query param when web auth is enabled
   return `${base}${appendWebAuthQuery(`/api/${path.replace(/^\/+/, "")}`)}`;
 }
 
@@ -118,14 +117,13 @@ function getPartFileId(part: UIMessagePart): number | null {
   return typeof value === "number" ? value : null;
 }
 
-// 专题4:PC 端"长文本粘贴转文件"固定开启、阈值 5000 字(用户决策)。刻意不读
-// displaySetting.pasteLongTextAsFile/pasteLongTextThreshold——那是安卓端的设置,
-// 会随备份导入被安卓的值覆盖(安卓默认关);PC 行为不受安卓备份影响。两个字段
-// 仍照常存储并随备份透传,安卓端自用。
+// PC always enables "paste long text as file" with a 5000-char threshold. Intentionally ignores
+// displaySetting.pasteLongTextAsFile/pasteLongTextThreshold (Android-only settings that may be
+// overwritten by Android backup imports). Both fields are still persisted and preserved in backups.
 const PASTE_LONG_TEXT_THRESHOLD = 5000;
 
-/** 专题4:确定性进度圆圈。percent=null 转不定圈(准备阶段/无逐页进度的格式),
- *  有值时按百分比画弧——成熟应用的"小圆圈一段一段加载到闭合"。 */
+/** Determinate progress ring. percent=null spins indeterminately (preparing or formats without per-page progress);
+ *  otherwise draws an arc proportional to percent. */
 function ProgressRing({ percent }: { percent: number | null }) {
   const radius = 5;
   const circumference = 2 * Math.PI * radius;
@@ -165,8 +163,8 @@ function ProgressRing({ percent }: { percent: number | null }) {
   );
 }
 
-/** 专题4:附件的后台提取状态轮询。上传即时返回后,服务端在子进程里提取全文,
- *  这里每 600ms 轮询 files/:id/extraction 直到终态(done/empty/failed/none)。 */
+/** Polls background text-extraction status for an attachment. After upload returns, the server extracts text
+ *  in a child process; this polls files/:id/extraction every 600ms until a terminal state (done/empty/failed/none). */
 function useExtractionStatus(fileId: number | null, isDocument: boolean): ExtractionStatusDto | null {
   const [status, setStatus] = React.useState<ExtractionStatusDto | null>(null);
   React.useEffect(() => {
@@ -180,7 +178,7 @@ function useExtractionStatus(fileId: number | null, isDocument: boolean): Extrac
         setStatus(next);
         if (next.status === "pending") timer = setTimeout(poll, 600);
       } catch {
-        // 文件已删/网络抖动:停止轮询,chip 恢复普通样式即可,发送走既有降级
+        // File deleted or network error: stop polling, restore normal chip style, and let send fall back
         if (!cancelled) setStatus(null);
       }
     };
@@ -193,10 +191,9 @@ function useExtractionStatus(fileId: number | null, isDocument: boolean): Extrac
   return status;
 }
 
-/** 专题4:附件 chip 上的提取指示。解析中 = 进度圆圈(PDF 有逐页百分比,其他格式
- *  不定圈);失败/无文本 = 可悬停的警示角标;done/none = 不渲染,chip 恢复普通样子。
- *  域9-1(3B):解析状态同步进 chat-input store 的 parsingFileIds——发送门禁(按钮灰 +
- *  发送键短路)读同一份数据,与本 chip 的进度圆圈严格同源,不另造轮询。 */
+/** Extraction status indicator on an attachment chip: parsing = progress ring (per-page % for PDF, indeterminate
+ *  otherwise); failed/empty = hoverable warning badge; done/none = nothing rendered.
+ *  Syncs parsing state into chat-input store's parsingFileIds so the send gate shares the exact same source. */
 function ExtractionBadge({ part }: { part: UIMessagePart }) {
   const { t } = useTranslation("input");
   const fileId = getPartFileId(part);
@@ -206,7 +203,7 @@ function ExtractionBadge({ part }: { part: UIMessagePart }) {
   React.useEffect(() => {
     if (fileId == null) return;
     setPartParsing(fileId, parsing);
-    if (parsing) return () => setPartParsing(fileId, false); // 卸载(附件被移除)即解除
+    if (parsing) return () => setPartParsing(fileId, false); // clear on unmount (attachment removed)
   }, [fileId, parsing, setPartParsing]);
   if (!status) return null;
   if (status.status === "pending") {
@@ -295,16 +292,16 @@ function ChatInputInner({
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
 
-  // ── 输入框高度拖拽 ──────────────────────────────────────────────────
-  // 用户可上下拖动输入框上沿调整高度（左右不拖），高度持久化到 displaySetting，
-  // 切换会话 / 重启后保留。拖拽过程中只改本地 dragHeight（流畅），松手才提交一次，
-  // 避免 POST 风暴；store 由 SSE 推回更新，无需手动同步。
+  // ── Input height resize handle ──────────────────────────────────────
+  // Users can drag the top edge vertically to resize the input (persisted to displaySetting across
+  // sessions/restarts). Updates local dragHeight smoothly during drag and commits once on release;
+  // store updates via SSE.
   const chatInputHeight = useSettingsStore(
     (state) => state.settings?.displaySetting.chatInputHeight ?? null,
   );
   const [dragHeight, setDragHeight] = React.useState<number | null>(null);
   const dragStartRef = React.useRef<{ startY: number; startHeight: number } | null>(null);
-  // 拖拽中用 dragHeight，否则用持久化值；都为 null 时回退默认 60。
+  // Use dragHeight while dragging, otherwise persisted height; fallback to 60 when both are null.
   const effectiveHeight = dragHeight ?? chatInputHeight;
   const inputMinHeight = effectiveHeight ?? 60;
   const inputMaxHeight = Math.max(
@@ -321,7 +318,7 @@ function ChatInputInner({
   const onResizePointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const start = dragStartRef.current;
     if (!start) return;
-    // 向下拖（dy > 0）→ 高度减小；向上拖（dy < 0）→ 高度增大。
+    // Drag down (dy > 0) -> shrink height; drag up (dy < 0) -> grow height.
     const next = start.startHeight - (event.clientY - start.startY);
     const min = 60;
     const max = typeof window !== "undefined" ? window.innerHeight * 0.7 : 600;
@@ -348,21 +345,20 @@ function ChatInputInner({
   const [error, setError] = React.useState<string | null>(null);
   const [asrListening, setAsrListening] = React.useState(false);
   const asrSocketRef = React.useRef<WebSocket | null>(null);
-  // 麦克风采集由共享 mic-capture 承担(与语音模式同一实现),这里只持有其清理句柄。
+  // Microphone capture is handled by shared mic-capture (same as voice mode); only hold its cleanup handle here.
   const asrCaptureRef = React.useRef<{ stop: () => void } | null>(null);
-  // 提示词优化:点击后把输入框原文发给"提示词优化模型",返回的优化版直接替换输入框。
-  // 优化成功后在优化按钮旁显示常驻"撤销"按钮(不走 toast —— toast 几秒就消失,用户来不及点
-  // 或事后想反悔就没机会了)。originalBeforeOptimize 保存原文,点撤销即恢复;重新优化 / 发送
-  // 消息时清空。optimizeHint:超过 8s 还在转时以小字内嵌在优化按钮旁显示"模型响应较慢"
-  // (原方案放页面底部会把整个输入区往下挤,破坏布局)。
+  // Prompt optimization: sends draft text to the optimizer model and replaces the input with the result.
+  // Shows a persistent Undo button next to the optimize button (instead of a transient toast).
+  // originalBeforeOptimize stores the original text and clears on re-optimize or send.
+  // optimizeHint shows a subtle "model responding slowly" hint if still running after 8s.
   const [optimizing, setOptimizing] = React.useState(false);
   const [optimizeHint, setOptimizeHint] = React.useState<string | null>(null);
   const [originalBeforeOptimize, setOriginalBeforeOptimize] = React.useState<string | null>(null);
 
   const isEmpty = value.trim().length === 0 && attachments.length === 0;
 
-  // 域9-1(3B):任一草稿附件仍在解析 → 发送整体门禁(按钮灰 + 发送键短路,换行键保留)。
-  // 只阻塞"进行中";failed/empty 不阻塞——用户可自行决定带失败附件发送(走服务端降级)。
+  // Block sending while any draft attachment is still parsing (dims button + short-circuits send key; newline still works).
+  // Only blocks in-progress parsing; failed/empty attachments can still be sent with server fallback.
   const parsingFileIds = useChatInputStore((state) => state.parsingFileIds);
   const hasParsingAttachments = React.useMemo(() => {
     if (parsingFileIds.length === 0) return false;
@@ -372,9 +368,9 @@ function ChatInputInner({
     });
   }, [attachments, parsingFileIds]);
 
-  // ── 斜杠指令(方案 tmp_doc/指令体系方案-2026-09-05.md §4/§5) ──────────────
-  // 指令面开关:带附件不拦截(附件+文本=用户想发消息);编辑历史消息不触发;
-  // 生成中禁用(与压缩互斥同语义)。清单为空 = 指令在此环境不存在(禁用不可见)。
+  // ── Slash commands ──────────────────────────────────────────────────
+  // Disabled when attachments are present, when editing a past message, while generating,
+  // or when the available command list is empty.
   const [imeComposing, setImeComposing] = React.useState(false);
   const commandOverlayRef = React.useRef<HTMLDivElement | null>(null);
   const slashEnabled =
@@ -386,14 +382,14 @@ function ChatInputInner({
     enabled: slashEnabled,
     onCompleteText: onValueChange,
   });
-  // 完整指令判定(拦截与染色共用同一判据);IME 组合中暂停染色——组合串只存在于
-  // textarea 层,文字透明会让组合过程不可见。
+  // Full command match (shared by interception and highlighting); pause highlighting during IME composition
+  // because transparent textarea text would hide the composition string.
   const parsedCommand = React.useMemo(
     () => (slashEnabled ? parseSlashCommand(value, availableSlashCommands) : null),
     [availableSlashCommands, slashEnabled, value],
   );
   const commandPainted = parsedCommand !== null && !imeComposing;
-  // 镜像挂载/文本变化时同步滚动位置(textarea 打字会自滚动)。
+  // Sync mirror scroll position when mounted or text changes (textarea auto-scrolls while typing).
   React.useEffect(() => {
     const overlay = commandOverlayRef.current;
     const textarea = textareaRef.current;
@@ -401,13 +397,11 @@ function ChatInputInner({
   }, [commandPainted, value]);
 
   const canStop = ready && Boolean(onStop) && isGenerating && !disabled;
-  // 域9-1:解析中门禁并入 canSend——canSend=false 时 actionDisabled 让发送按钮置灰,
-  // handlePrimaryAction 顶部 return 短路键盘路径;canStop(停止生成)不受附件解析影响。
-  // 消息发送队列:生成中仍允许发送——此时发送=把消息排入队列(服务端 FIFO,当前流收尾后续跑),
-  // 不再打断在跑的生成。故 canSend 不再以 !isGenerating 为门。
+  // Fold parsing gate into canSend (dims send button and short-circuits keyboard send); canStop is unaffected.
+  // Send queue: sending while generating queues the message (server FIFO) without interrupting the active stream.
   const canSend = ready && !disabled && !isEmpty && !hasParsingAttachments;
-  // 生成中允许上传:用户常在模型输出时准备下一轮的 prompt 和附件,加文件到草稿和打字
-  // 一样都不打断当前生成。submitting(发送的一瞬间)和 uploading 仍保留互斥。
+  // Allow uploads while generating so users can prepare the next prompt/attachments without interrupting the stream.
+  // submitting and uploading remain mutually exclusive.
   const canUpload = ready && !disabled && !uploading && !submitting;
   const canSwitchModel = ready && !disabled && !isGenerating && !uploading && !submitting;
   const canUseQuickMessage = ready && !disabled && !uploading && !submitting;
@@ -434,18 +428,17 @@ function ChatInputInner({
     setError(null);
 
     try {
-      // 消息发送队列:输入非空时优先「发送(=生成中则排队)」,只有空输入才退到「停止生成」。
-      // 用户打着字时的意图是「补一句」,不是「停掉当前」;停止键在空输入时仍独占(红色)。
+      // Send queue: non-empty input prefers Send (queues if generating); empty input falls back to Stop.
+      // Typing means adding a follow-up, not stopping; the red stop button remains dedicated when input is empty.
       if (canSend) {
-        // 斜杠指令是即时动作(压缩/清空等),不可排队:生成中禁用并提示,等当前流收尾再用。
+        // Slash commands are immediate actions (compact/clear, etc.) and cannot be queued while generating.
         if (parsedCommand && onSlashCommand) {
           if (isGenerating) {
             toast.info(t("chat.command_queue_blocked"));
             return;
           }
-          // 完整指令不作为消息发送,清空输入框交执行器(方案 §3.5)。
-          // 域5-1(3F):执行器返回 false / 抛错 = 未受理(如压缩占用),把原始指令文本回填
-          // 输入框,用户键入的参数不丢。受理(默认 true)则维持"已清空"。
+          // Execute full slash command instead of sending a message, clearing the input.
+          // If the executor returns false or throws (e.g. busy), restore the original command text.
           const { command, argument } = parsedCommand;
           const originalText = value;
           onValueChange("");
@@ -479,14 +472,13 @@ function ChatInputInner({
     if (!original || optimizing) return;
     setOptimizing(true);
     setOptimizeHint(null);
-    // 8s 后还在转 → 显示"模型响应较慢",给用户感知(不然一直转圈不知道是卡死还是在想)。
-    // 完成或出错时在 finally 里清掉。配合下方的 60s 超时,保证不会无限转。
+    // Show a "slow response" hint if still running after 8s; cleared in finally alongside the 60s timeout.
     const slowTimer = setTimeout(() => setOptimizeHint(t("optimize.slow_hint")), 8_000);
     try {
       const context = getOptimizeContext?.() ?? "";
       const res = await api.post<{ text: string }>(
         "prompt/optimize",
-        // conversationId:未配置优化模型时后端回退此会话的模型;新对话页可省略。
+        // conversationId: backend falls back to this conversation's model if no optimizer model is set; omit on new chat.
         { text: value, context, ...(conversationId ? { conversationId } : {}) },
         { timeout: 60_000 },
       );
@@ -499,7 +491,7 @@ function ChatInputInner({
       setOriginalBeforeOptimize(original);
       toast.success(t("optimize.success"));
     } catch (err) {
-      // 区分超时和其他错误,给更可操作的提示。AbortError/TimeoutError 是 ky 超时抛的。
+      // Distinguish timeout (ky AbortError/TimeoutError) from other errors for clearer feedback.
       const isTimeout =
         err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
       toast.error(
@@ -522,7 +514,7 @@ function ChatInputInner({
       if (error) {
         setError(null);
       }
-      // 用户开始编辑后,撤销入口就不再有意义(原文已和当前内容脱节)——收起撤销按钮。
+      // Hide Undo once the user starts editing (the saved original is no longer relevant).
       if (originalBeforeOptimize !== null) {
         setOriginalBeforeOptimize(null);
       }
@@ -596,7 +588,7 @@ function ChatInputInner({
       socket.onopen = async () => {
         socket.send(JSON.stringify({ type: "start", providerId: provider.id }));
         try {
-          // 采集与 PCM 编码走共享实现(与语音模式同一份),帧直接推进本 socket。
+          // Mic capture and PCM encoding use the shared implementation; push frames directly to this socket.
           const capture = await startMicCapture(targetSampleRate, (frame) => {
             if (socket.readyState === WebSocket.OPEN) socket.send(frame);
           });
@@ -677,11 +669,10 @@ function ChatInputInner({
 
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      // 斜杠推荐菜单优先消费(↑↓/Tab/Enter/Esc;菜单打开时 Enter=补全,绝不发送)。
+      // Slash suggestion menu consumes keys first (Up/Down/Tab/Enter/Esc; Enter completes, never sends).
       if (slash.handleMenuKeyDown(event)) return;
 
-      // 域9-2(3D):编辑模式 Esc = 点"取消"按钮。菜单开着时上面已消费(第一次 Esc 只关
-      // 菜单);IME 组合输入中(isComposing)不响应,避免中/日文输入法取词 Esc 误退编辑。
+      // In edit mode, Esc cancels editing (after slash menu if open); ignored during IME composition.
       if (event.key === "Escape") {
         if (isEditing && !event.nativeEvent.isComposing) {
           event.preventDefault();
@@ -693,14 +684,13 @@ function ChatInputInner({
       if (event.key !== "Enter") return;
       if (event.nativeEvent.isComposing) return;
 
-      // 镜像逻辑：
-      // sendOnEnter = true: Enter 发送，Shift+Enter 换行
-      // sendOnEnter = false: Shift+Enter 发送，Enter 换行
+      // Mirror logic:
+      // sendOnEnter = true: Enter sends, Shift+Enter inserts newline
+      // sendOnEnter = false: Shift+Enter sends, Enter inserts newline
       const shouldSend = sendOnEnter ? !event.shiftKey : event.shiftKey;
-      if (!shouldSend) return; // 换行角色的组合始终放行(域9-1:解析中也不动换行)
+      if (!shouldSend) return; // always allow newline key combos even while parsing
 
-      // 域9-1:发送角色的组合在附件解析中短路(不换行、不发送、不 preventDefault);
-      // 按钮侧已由 actionDisabled 置灰。toast 提示避免"按了没反应"的困惑。
+      // Short-circuit send key combo while attachments are parsing and show a toast hint.
       if (hasParsingAttachments) {
         toast.info(t("chat.parsing_send_blocked"));
         return;
@@ -714,8 +704,7 @@ function ChatInputInner({
 
   const handleUploadInputChange = React.useCallback(
     async (event: React.ChangeEvent<HTMLInputElement>) => {
-      // React 的 currentTarget 只在同步分发阶段有值,await 恢复后为 null;先同步抓住
-      // input 元素再清空 value(不清空则同一文件二次选择不触发 change)。
+      // Capture currentTarget synchronously before await, then reset value so re-selecting the same file fires change.
       const input = event.currentTarget;
       const result = await uploadFilesToDraft(input.files, onAddParts);
       if (result.error) setError(result.error);
@@ -728,7 +717,7 @@ function ChatInputInner({
     async (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
       if (!canUpload) return;
 
-      // 粘贴长文本自动转换为文件(专题4:PC 端固定开启,阈值 5000 字,见常量注释)
+      // Auto-convert pasted long text into a file attachment (always on for PC, 5000-char threshold)
       {
         const text = event.clipboardData.getData("text/plain");
         if (text.length > PASTE_LONG_TEXT_THRESHOLD) {
@@ -765,8 +754,7 @@ function ChatInputInner({
   return (
     <div className={className}>
       <div className="mx-auto w-full max-w-3xl px-4 py-4">
-        {/* 可拖拽的上沿手柄：上下拖改变输入框高度（左右锁定）。对标微信等桌面聊天
-            应用，让用户按需放大/收起输入区，尺寸跨会话与重启保留。 */}
+        {/* Draggable top-edge handle to resize input height vertically (persisted across sessions/restarts). */}
         <div
           className="flex h-3 cursor-ns-resize touch-none items-center justify-center"
           onPointerDown={onResizePointerDown}
@@ -779,23 +767,18 @@ function ChatInputInner({
           <div className="h-1 w-10 rounded-full bg-border/70 transition-colors hover:bg-primary/50" />
         </div>
 
-        {/* 消息发送队列贴片:Codex 同款「附着」形态——不属于输入框,而是贴在输入卡上沿
-            外侧的一层:mx-2 左右内缩、-mb-3 让卡片盖住贴片下沿,读作「卡片上方压了一张
-            便签」。--ds-queue-surface 半透明叠色负责与卡片/对话区的色差。必须在卡外而非
-            卡内:卡内满宽会读作「输入框自己长出一截」(用户反馈「与编辑框合为一体」的
-            根因)。父级仅在队列非空时给出插槽(空插槽会留下一条空贴片),面板自身的队空
-            守卫是第二道防线。 */}
+        {/* Attached send-queue strip above the input card (inset with mx-2 and tucked under with -mb-3).
+            Parent passes null when empty; the panel's own empty guard is a second defense. */}
         {queueSlot ? (
           <div className="mx-2 -mb-3 rounded-t-[var(--ds-chat-composer-radius)] bg-[var(--ds-queue-surface)] px-3 pb-4.5 pt-1.5">
             {queueSlot}
           </div>
         ) : null}
 
-        {/* @container/composer:输入卡自身作为容器查询基准。分栏时窗格变窄,工具条要按
-            「卡片实际宽度」而非视口宽度收起标签——视口断点(sm:/lg:)在分栏下永远为真,
-            正是「元素挤在一起」的根因(issue:分栏排版元素重叠)。 */}
+        {/* @container/composer: container query root so toolbar labels collapse based on card width
+            (not viewport width) in split-pane layouts. */}
         <div className="chat-input-box @container/composer relative flex flex-col gap-2 rounded-[var(--ds-chat-composer-radius)] bg-[var(--ds-surface-input)] p-3">
-          {/* 斜杠指令推荐列表:锚定输入卡片上方,随输入实时过滤(方案 §4.2)。 */}
+          {/* Slash command suggestion popup anchored above the input card. */}
           {slash.menuOpen ? (
             <SlashCommandMenu
               id={SLASH_MENU_ID}
@@ -806,7 +789,7 @@ function ChatInputInner({
               onPick={slash.pick}
             />
           ) : null}
-          {/* 待确认记忆提醒角标:浮在输入框右上角外沿,像消息提醒。仅有待确认项时渲染。 */}
+          {/* Pending memory confirmation badge floating at top-right of the input card. */}
           <div className="absolute -top-4 right-2 z-10">
             <MemoryBadge />
           </div>
@@ -839,8 +822,7 @@ function ChatInputInner({
           ) : null}
 
           {attachments.length > 0 ? (
-            // issue #51:附件多且文件名长时,无界 flex-wrap 把 textarea 挤出可视区。
-            // 限高两行 chip + 区内滚动,输入框本体高度不受附件数量影响。
+            // Cap attachment chips to two scrollable rows so many/long filenames don't push textarea out of view.
             <div className="flex max-h-[68px] flex-wrap gap-2 overflow-y-auto px-2 pt-1">
               {attachments.map((part, index) => {
                 const key = `${part.type}-${index}`;
@@ -892,8 +874,8 @@ function ChatInputInner({
           ) : null}
 
           <div className="relative">
-            {/* 指令染色镜像层:命中完整指令时 textarea 文字透明化(光标保留),
-                由镜像以完全相同的度量渲染文本并把指令段染 --command 蓝。 */}
+            {/* Command highlight mirror layer: makes textarea text transparent (keeping caret) on full command match
+                and renders the command segment in --command blue with identical metrics. */}
             {commandPainted && parsedCommand ? (
               <CommandHighlightOverlay
                 ref={commandOverlayRef}
@@ -932,9 +914,8 @@ function ChatInputInner({
               style={{ minHeight: `${inputMinHeight}px`, maxHeight: `${inputMaxHeight}px` }}
             />
           </div>
-          {/* 工具条两组都允许收缩(min-w-0 + 各自 shrink):此前两组内的 Button 都带
-              shrink-0,窄容器下无人让位,右组被左组顶出去形成重叠(分栏排版 bug)。
-              收缩后由各控件自己的 @max-2xl/composer 变体收起文字标签,只留图标。 */}
+          {/* Allow both toolbar groups to shrink (min-w-0) so narrow split panes collapse text labels via
+              @max-2xl/composer instead of overlapping. */}
           <div className="flex items-center justify-between gap-1">
             <div className="flex min-w-0 shrink items-center gap-1">
               <DropdownMenu open={uploadMenuOpen} onOpenChange={setUploadMenuOpen}>
@@ -1045,7 +1026,7 @@ function ChatInputInner({
               <WorkspacePermissionPicker />
             </div>
             <div className="relative flex min-w-0 shrink items-center gap-1">
-              {/* 优化较慢提示:浮在按钮组上方,绝对定位不挤占布局(原方案放底部会把整个输入区往下顶)。 */}
+              {/* Slow-optimization hint floating above the button group so it doesn't shift layout. */}
               {optimizeHint ? (
                 <span className="animate-pulse absolute -top-8 right-0 z-10 whitespace-nowrap rounded-md border bg-popover px-2 py-1 text-mini text-muted-foreground shadow-sm">
                   {optimizeHint}
@@ -1085,9 +1066,8 @@ function ChatInputInner({
                 </Button>
               ) : null}
               <ModelList disabled={!canSwitchModel} />
-              {/* cpd-action-btn:语音/发送合一——空文本=麦克风(常驻底色),有文本=
-                  品牌色上箭头,录音=红底声纹条,生成中=红底停止。状态切换带宽度/配色过渡。
-                  消息发送队列:生成中且有文本 → 上箭头=「发送并排队」(不打断当前流);仅空文本才落红停止。 */}
+              {/* Unified voice/send/stop button: empty = mic, non-empty = send (or queue while generating),
+                  recording = red waveform, generating + empty = red stop. */}
               <Button
                 type="button"
                 variant="ghost"
@@ -1148,7 +1128,7 @@ function ChatInputInner({
             </div>
           </div>
         </div>
-        {/* 建议问题 chips:置于输入卡下方,pill-bg 胶囊 + 品牌色 */}
+        {/* Suggested follow-up chips below the input card */}
         {suggestions.length > 0 ? (
           <div className="flex gap-1.5 overflow-x-auto px-1 pt-2">
             {suggestions.map((suggestion, index) => (

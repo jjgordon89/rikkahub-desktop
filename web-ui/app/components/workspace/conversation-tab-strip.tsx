@@ -27,20 +27,16 @@ import { useConversationStore } from "~/stores/conversation-store";
 import { useTabDragStore } from "~/stores/tab-drag-store";
 import type { ConversationListDto } from "~/types";
 
-// 二层会话标签(工作区 M2-1;前端重构A1 复刻参考项目):白色内容面板的顶缘胶囊行,
-// 激活项奶油底胶囊,非激活幽灵态。标签题目用会话自动标题;"＋"回到本列的"新对话"态。
-// trailing 是行尾动作位(如会话级自定义提示词入口)。状态在 container-tabs-store,
-// 路由 /c/:id 是权威,这里只发导航,由路由同步效应回写状态。
-// G4:右键菜单五项(重命名/关闭/关闭其他/关闭右侧/关闭全部,参考项目对位);
-// G5:悬停用自定义 Tooltip 展示完整标题(替代原生 title)。
-// L 轮分区模型:一级分栏后同屏有多个容器的标签行,容器归属由 props 显式传入,
-// 不读全局 activeTab —— 非聚焦列的标签行也要能正确寻址自己的窗格。
+// Secondary conversation tab strip along the top edge of the content panel.
+// Active tab uses a pill style; "+" opens a new chat in this pane; `trailing` holds row-end actions.
+// State lives in container-tabs-store with /c/:id as the source of truth.
+// Supports a 5-item context menu (rename/close/close others/close right/close all) and custom hover tooltips.
+// Container ownership is passed explicitly via props so unfocused split panes address themselves accurately.
 
 const EMPTY_TABS: string[] = [];
 
-/** 域4-1(交互审查 2A):标签页审批等待点。琥珀脉冲 = 有工具审批挂起等待用户裁决;
-    生成中但非等待态不显示(避免与激活态高亮叠加成常驻噪音)。独立组件 = 窄选择器
-    只订阅本标签会话的瞬态状态,其它会话的 engine-status 帧不触发本组件重渲染。 */
+/** Pending approval indicator dot on a tab (amber pulse when a tool awaits user approval).
+    Isolated component with a narrow selector so other conversations' engine-status frames do not re-render it. */
 function TabApprovalDot({ conversationId }: { conversationId: string }) {
   const { t } = useTranslation();
   const awaiting = useConversationStore(
@@ -56,9 +52,8 @@ function TabApprovalDot({ conversationId }: { conversationId: string }) {
   );
 }
 
-/** 悬停卡内容(H4):标题 + 本会话累计缓存命中率(专题11-P1-3 的口径:已加载消息窗口内
-    选中分支的 cached/prompt 总和;本地估算 usage 无缓存信息,计入会稀释命中率,跳过;
-    厂商不回报命中数据时整行隐藏)。独立组件 = Tooltip 打开才挂载、才订阅 store。 */
+/** Hover tooltip content: full title + cumulative prompt cache hit rate across loaded messages
+    (excluding locally estimated usage; hidden if provider reports no cache data). Mounts only when open. */
 function TabTooltipBody({ conversationId, title }: { conversationId: string; title: string }) {
   const { t } = useTranslation("page");
   const hitRate = useConversationStore((state) => {
@@ -97,15 +92,15 @@ export function ConversationTabStrip({
   trailing,
   onRename,
 }: {
-  /** 本标签行所属容器(L 轮分区模型:同屏可有多个容器)。 */
+  /** Container owning this tab strip (multiple containers may be visible in split view). */
   container: ContainerKey;
   conversations: ConversationListDto[];
-  /** 本标签行在所属容器内的窗格下标。 */
+  /** Pane index of this tab strip within its container. */
   paneIndex: number;
-  /** 本列是否为焦点列(路由/侧栏跟随它)。 */
+  /** Whether this pane is currently focused (route and sidebar follow it). */
   focused: boolean;
   trailing?: React.ReactNode;
-  /** 重命名会话(G4 右键菜单):由路由层注入 PATCH title 的实现。 */
+  /** Rename conversation handler (context menu), injected by the route layer. */
   onRename?: (conversationId: string, title: string) => Promise<void>;
 }) {
   const { t } = useTranslation("page");
@@ -157,14 +152,14 @@ export function ConversationTabStrip({
     }
   };
 
-  // 无标签 = 本列的"新对话"态:整行不渲染,首屏保持干净。
+  // No tabs = new-chat state for this pane: omit the strip to keep the initial view clean.
   if (tabs.length === 0) return null;
 
   return (
     <div
       className="flex h-9 shrink-0 items-center gap-1 px-2"
       onDragOver={(event) => {
-        // 只接同容器的会话标签:跨容器拖动等于改会话归属,不是布局操作。
+        // Only accept tabs from the same container; cross-container drops would change ownership.
         const dragging = useTabDragStore.getState().dragging;
         if (dragging?.kind === "conversation" && dragging.container === container) {
           event.preventDefault();
@@ -192,12 +187,11 @@ export function ConversationTabStrip({
                 <ContextMenuTrigger asChild>
                   <div
                     ref={(node) => {
-                      // I3:激活标签滚入视野(inline nearest 幂等,可见时零开销)
+                      // Scroll active tab into view (inline nearest is a no-op when already visible)
                       if (node && active) node.scrollIntoView({ inline: "nearest", block: "nearest" });
                     }}
-                    // 本元素自带"换焦点 + 改路由"语义,父级的"点非聚焦列即聚焦"捕获处理器
-                    // 要让开它:否则 mousedown 先切到本列旧会话、click 再切到目标会话,
-                    // 中间闪一帧别的内容。
+                    // Yield to this element's own focus+navigate behavior so the parent's pane-focus
+                    // capture handler does not flash the previous conversation on mousedown.
                     data-tab-nav="1"
                     className={cn(
                       "group relative flex h-[26px] min-w-14 shrink basis-44 cursor-pointer select-none items-center gap-1 rounded-lg px-2.5 text-compact transition-colors duration-150",
@@ -206,10 +200,9 @@ export function ConversationTabStrip({
                         : "text-[var(--ds-text-secondary)] hover:bg-[var(--ds-on-surface)]",
                     )}
                     onClick={() => {
-                      if (active && focused) return; // 已经在看它:不重复压历史栈
-                      // 先夺焦(幂等):点标签 = "我要看这一栏的这个会话"。只靠 navigate
-                      // 不够——若目标标签恰好就是当前路由会话,URL 不变则没有任何效应会把
-                      // 焦点搬过来,点击就成了哑操作。
+                      if (active && focused) return; // Already viewing it; avoid duplicate history entry
+                      // Focus this pane first (idempotent): if the clicked tab matches the current route URL,
+                      // navigate alone would be a no-op and wouldn't move focus.
                       useContainerTabsStore.getState().focusPane(container, paneIndex);
                       navigate(`/c/${conversationId}`);
                     }}
@@ -218,8 +211,7 @@ export function ConversationTabStrip({
                     }}
                     draggable
                     onDragStart={(event) => {
-                      // 拖会话标签 → 列的 drop 区分栏/移动(载荷走内存 store,
-                      // dataTransfer 在 dragover 阶段读不到)。
+                      // Dragging a tab to a pane drop zone splits/moves it (payload stored in memory since dataTransfer is unreadable during dragover).
                       event.dataTransfer.effectAllowed = "move";
                       useTabDragStore
                         .getState()
@@ -293,7 +285,7 @@ export function ConversationTabStrip({
         aria-label={t("workspace.tabs.new_conversation")}
         data-tab-nav="1"
         onClick={() => {
-          // 先聚焦本列,"新对话"态才落在正确的列上。
+          // Focus this pane first so the new-chat state lands in the right pane.
           useContainerTabsStore.getState().focusPane(container, paneIndex);
           useContainerTabsStore.getState().clearActiveConversation(container);
           navigate("/");
@@ -305,7 +297,7 @@ export function ConversationTabStrip({
       </div>
       {trailing ? <div className="flex shrink-0 items-center">{trailing}</div> : null}
 
-      {/* G4 重命名会话 */}
+      {/* Rename conversation dialog */}
       <Dialog
         open={renameTarget !== null}
         onOpenChange={(open) => {

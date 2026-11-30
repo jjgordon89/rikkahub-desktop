@@ -28,11 +28,11 @@ import { ScrollArea } from "~/components/ui/scroll-area";
 import { useTranslation } from "react-i18next";
 import { confirmDialog } from "~/stores/confirm-store";
 
-// 通用 CSS 栈选项(无字体文件,前端固定)。id 保持稳定以兼容老用户已存的 uiFontFamily 值。
+// Generic CSS font stack options (no font files). Keep IDs stable for existing saved uiFontFamily values.
 interface GenericFontOption {
   id: string;
   labelKey: string;
-  /** 抽 i18n key 前的原中文 label。老版本可能把它存进 uiFontFamily,匹配时必须继续认。 */
+  /** Legacy Chinese label from before i18n extraction; older versions may have saved it in uiFontFamily. */
   legacyLabel: string;
   family: string;
 }
@@ -62,8 +62,8 @@ const GENERIC_FONTS: GenericFontOption[] = [
 
 const FONT_ACCEPT = ".ttf,.otf,.woff,.woff2,.ttc";
 
-// 由当前选中的 value(可能是 id / cssName / 旧 family 名)解析出实际 CSS family 链。
-// 未命中任何字体 → 返回 fallback。供 FontPickerPair 的预览复用。
+// Resolve selected value (id / cssName / legacy family name) to actual CSS family chain;
+// falls back if unmatched. Reused by FontPickerPair preview.
 function resolveFamilyForValue(
   value: string,
   catalog: { builtin: FontEntry[]; custom: FontEntry[]; system: FontEntry[] } | undefined,
@@ -85,7 +85,7 @@ interface FontPickerProps {
   value: string;
   fallbackFamily: string;
   onChange: (value: string, family: string) => void;
-  /** 单选器是否自带单行预览。被 FontPickerPair 包裹时设 false,预览由 Pair 统一渲染。 */
+  /** Whether single picker renders its own preview; set false inside FontPickerPair. */
   showPreview?: boolean;
 }
 
@@ -321,7 +321,7 @@ export function FontManagerDialog({ open, onClose, onChanged }: FontManagerDialo
   }
 
   async function handleDelete(fileName: string) {
-    // R8-1 同模式收口:自定义字体文件删除也是破坏性动作,必须确认
+    // R8-1: confirm destructive deletion of custom font files
     if (!(await confirmDialog({ title: t("font_picker.delete_confirm", { name: fileName }), danger: true }))) return;
     setDeletingName(fileName);
     try {
@@ -423,15 +423,15 @@ export function FontManagerDialog({ open, onClose, onChanged }: FontManagerDialo
   );
 }
 
-// 中英文分别设置(Word 式):英文字体 + 中文字体双栏,中文可选;下方分项预览。
-// 预览三行:纯英文(用英文字体)、纯中文(用组合链)、中英混排(真实场景)。
+// Separate Latin + optional CJK font pickers with three-line preview (Latin, CJK, mixed).
+
 interface FontPickerPairProps {
   label: string;
   enValue: string;
   cjkValue: string;
   fallbackFamily: string;
-  /** 中文覆盖合成族名(UI_CJK_OVERRIDE_FAMILY / CHAT_CJK_OVERRIDE_FAMILY),
-   *  与 root.tsx 实际渲染共用同一 @font-face(FontFaceInjector 注入),预览即所得。 */
+  /** Synthetic CJK override family name (UI_CJK_OVERRIDE_FAMILY / CHAT_CJK_OVERRIDE_FAMILY),
+   *  sharing the @font-face injected by FontFaceInjector for WYSIWYG preview. */
   cjkOverrideFamily: string;
   onChangeEn: (value: string, family: string) => void;
   onChangeCjk: (value: string, family: string) => void;
@@ -450,10 +450,10 @@ export function FontPickerPair({
   const { data } = useFontCatalog();
   const enFamily = resolveFamilyForValue(enValue, data, fallbackFamily);
   const cjkFamily = resolveFamilyForValue(cjkValue, data, "");
-  // 组合链(供混排行和中文行):中文覆盖族在链首拦截 CJK 字形,拉丁字形穿透到英文字体。
-  // 与 root.tsx 的组合逻辑一致(lib/font-chain.ts 单一事实源)。
+  // Combined chain (mixed & CJK preview): CJK override family first, Latin falls through (see lib/font-chain.ts).
+  
   const merged = composeFontChain(enFamily, cjkOverrideFamily, Boolean(cjkFamily));
-  // 没设中文字体时,组合链=纯英文链,中文字形落到英文链兜底——真实反映"不分开"的效果。
+  // Without a CJK font, combined chain equals Latin chain so preview reflects actual fallback.
   const previewRows = [
     { tag: t("font_picker.tag_en"), text: t("font_picker.preview_en_text"), family: enFamily },
     { tag: t("font_picker.tag_cjk"), text: t("font_picker.preview_cjk_text"), family: merged },

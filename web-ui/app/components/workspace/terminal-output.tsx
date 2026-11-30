@@ -4,11 +4,9 @@ import { useTranslation } from "react-i18next";
 import { CopyButton } from "~/components/ui/copy-button";
 import { cn } from "~/lib/utils";
 
-// 终端输出块(工作区 M2-3,方案 §4.3/§4.5):bash 动作卡的流式输出区。
-// 有界渲染纪律:流式期间只 slice 尾部 MAX_VISIBLE_LINES 行进普通 <pre>——
-// 不进 Markdown/shiki 管线(终端输出无语法可言),每帧渲染成本与累计输出解耦。
-// 限高+内滚动+跟随到底(用户上滚则暂停跟随,回底自动恢复);全量看详情抽屉。
-// 域4-5:hover 出复制按钮,复制全量原始输出(非截断后的 200 行窗口)。
+// Streaming terminal output block for bash tool cards.
+// Renders only the last MAX_VISIBLE_LINES in a plain <pre> (no Markdown/shiki) with
+// auto-follow scroll (pauses when user scrolls up); hover copy button copies full raw output.
 
 const MAX_VISIBLE_LINES = 200;
 

@@ -70,10 +70,10 @@ export function TtsPlayBar() {
   const statusLabel = state.errorMessage
     ? state.errorMessage
     : isBuffering
-      ? "合成中..."
+      ? "Synthesizing..."
       : isPaused
-        ? "已暂停"
-        : "朗读中";
+        ? "Paused"
+        : "Speaking";
 
   return (
     <AnimatePresence>
@@ -163,7 +163,7 @@ export function TtsPlayBar() {
                 size="icon"
                 className="size-9"
                 onClick={() => ttsController.seekBy(-5_000)}
-                title="后退 5 秒"
+                title="Back 5s"
               >
                 <Rewind className="size-4" />
               </Button>
@@ -173,7 +173,7 @@ export function TtsPlayBar() {
                 size="icon"
                 className="size-10"
                 onClick={togglePlayPause}
-                title={isPlaying || isBuffering ? "暂停" : "继续"}
+                title={isPlaying || isBuffering ? "Pause" : "Resume"}
               >
                 {isPlaying || isBuffering ? (
                   <Pause className="size-5" />
@@ -187,7 +187,7 @@ export function TtsPlayBar() {
                 size="icon"
                 className="size-9"
                 onClick={() => ttsController.seekBy(5_000)}
-                title="前进 5 秒"
+                title="Forward 5s"
               >
                 <FastForward className="size-4" />
               </Button>
@@ -229,7 +229,7 @@ export function TtsPlayBar() {
                 size="icon"
                 className="size-9"
                 onClick={() => ttsController.stop()}
-                title="停止"
+                title="Stop"
               >
                 <X className="size-4" />
               </Button>

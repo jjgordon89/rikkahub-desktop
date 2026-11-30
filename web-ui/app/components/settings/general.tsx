@@ -1,5 +1,5 @@
-// components/settings/general.tsx — 通用(个人资料 / 应用)与个性化(外观 / 快捷键)四页。
-// 四页共用 displaySetting,全部经 lib/settings-patch 只提交自己改动的字段。
+// components/settings/general.tsx — General (Profile / App) and Personalization (Appearance / Shortcuts) pages.
+// All four share displaySetting and patch only their own modified fields via lib/settings-patch.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -31,8 +31,7 @@ interface PageProps {
   onSettings: (settings: Settings) => void;
 }
 
-// 「显示思考内容」不在此列:思考卡流式中恒展开(字段保留透传,PC 不再读取)。
-// 「Enter 发送」在快捷键页。
+// "Show reasoning" is omitted (always expanded while streaming); "Enter to send" is on the Shortcuts page.
 const DISPLAY_TOGGLES = [
   ["showUserAvatar", "settings:general.opt.show_user_avatar"],
   ["showModelName", "settings:general.opt.show_model_name"],
@@ -44,10 +43,7 @@ const DISPLAY_TOGGLES = [
 
 const FONT_PREVIEW_FALLBACK = '"Noto Sans SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif';
 
-/** 通用 › 个人资料:头像 + 昵称。分节纵排(标题在上、内容在下),头像点按即换,
- *  昵称行内编辑(显式提交,不走防抖自动保存)。不用 SettingsRow 的左右分栏——
- *  头像行与文字行高差大,左右分栏会把右侧控件顶到行中央、上下错落,右侧也形
- *  不成统一对齐列;纵排让两节共享同一条左基线,标题与内容垂直相邻,读起来顺。 */
+/** General > Profile: avatar + nickname stacked vertically for clean left alignment. */
 export function ProfileSection({ settings }: PageProps) {
   const { t } = useTranslation();
   const display = settings.displaySetting;
@@ -88,17 +84,15 @@ export function ProfileSection({ settings }: PageProps) {
   );
 }
 
-/** 通用 › 应用:对话显示、终端(Bash,仅 Windows)、应用窗口(仅桌面壳)。 */
+/** General > App: chat display, terminal (Bash, Windows-only), and window behavior (desktop-only). */
 export function AppSection({ settings }: PageProps) {
   const { t } = useTranslation();
   const shellPathId = React.useId();
   const display = settings.displaySetting;
 
-  // --- 关闭时最小化到托盘 —— 仅桌面壳渲染 ---
-  // 该设置存在 Rust 侧的 user-config.json(跟数据目录同处),不走后端 API/SSE,
-  // 因为窗口关闭的瞬间需要 Rust 直接读到它,而不是等前端回传。
-  // 是否桌面壳同步可知,首帧即决定板块在不在;开关真值异步读,读到之前禁用、不显示勾选态
-  // (否则关过托盘的用户会先看到 ON 再跳 OFF)。
+  // --- Minimize to tray on close (desktop-only) ---
+  // Stored in Rust-side user-config.json so the close handler can read it directly.
+  // Disabled until async load finishes to avoid flashing a wrong toggle state.
   const tauri = isTauriEnvironment();
   const [minimizeToTray, setMinimizeToTray] = React.useState<boolean | null>(null);
   React.useEffect(() => {
@@ -118,9 +112,8 @@ export function AppSection({ settings }: PageProps) {
     };
   }, [tauri]);
 
-  // --- 终端(Bash)路径:仅 Windows 渲染(Linux/Mac 用系统 shell,无此设置) ---
-  // shellPath 是机器级绝对路径,存后端 settings(走 SSE 同步);输入框本地受控,
-  // 提交(失焦/回车)才 POST。后端校验 .exe + existsSync,失败 toast 并回滚到上次值。
+  // --- Terminal (Bash) path (Windows-only) ---
+  // Stored in backend settings; submitted on blur/Enter and rolled back if backend validation fails.
   const [isWindows, setIsWindows] = React.useState(isWindowsPlatform());
   const [shellPath, setShellPath] = React.useState(settings.shellPath ?? "");
   const [shellBusy, setShellBusy] = React.useState(false);
@@ -133,21 +126,21 @@ export function AppSection({ settings }: PageProps) {
       cancelled = true;
     };
   }, []);
-  // SSE 推送/外部改动时同步回输入框(用户没在编辑时)。
+  // Sync external/SSE updates back into the input when not editing.
   React.useEffect(() => {
     setShellPath(settings.shellPath ?? "");
   }, [settings.shellPath]);
 
   const submitShellPath = async () => {
     const trimmed = shellPath.trim();
-    if (trimmed === (settings.shellPath ?? "")) return; // 无变化不打扰
+    if (trimmed === (settings.shellPath ?? "")) return; // No change
     setShellBusy(true);
     try {
       await api.post("settings/shell-path", { shellPath: trimmed });
       patchSettingsLocal({ shellPath: trimmed });
       toast.success(t("settings:general.shell_recheck_ok"));
     } catch (err) {
-      setShellPath(settings.shellPath ?? ""); // 回滚
+      setShellPath(settings.shellPath ?? ""); // Rollback
       toast.error(extractErrorMessage(err, t("settings:general.shell_path_invalid")));
     } finally {
       setShellBusy(false);
@@ -213,7 +206,7 @@ export function AppSection({ settings }: PageProps) {
               checked={minimizeToTray === true}
               disabled={minimizeToTray === null}
               onCheckedChange={async (checked) => {
-                // 乐观更新:先改 UI,失败回滚。invoke 走 Tauri command 写 user-config.json。
+                // Optimistic update with rollback on failure; writes user-config.json via Tauri command.
                 const prev = minimizeToTray;
                 setMinimizeToTray(checked);
                 try {
@@ -233,14 +226,12 @@ export function AppSection({ settings }: PageProps) {
   );
 }
 
-/** 个性化 › 外观:字体与字号。 */
+/** Personalization > Appearance: fonts and font sizes. */
 export function AppearanceSection({ settings }: PageProps) {
   const { t } = useTranslation();
   const display = settings.displaySetting;
 
-  // 界面字号滑块的本地镜像值。受控 Slider 的 value 若等 POST→SSE 往返才更新,松手时 thumb 会
-  // 被旧 value 弹回(用户体验为"拖过去又弹回来")。改用:onValueChange 只动本地(立即跟随),
-  // onValueCommit(松手)才提交后端。display 变化时(重置按钮 / SSE 推送 / Ctrl+滚轮)同步回本地。
+  // Local mirror for UI font scale slider so dragging is immediate and commits on release.
   const uiFontSizeValue = display.uiFontSize ?? 1;
   const [uiFontSlider, setUiFontSlider] = React.useState(uiFontSizeValue);
   React.useEffect(() => {
@@ -260,8 +251,7 @@ export function AppearanceSection({ settings }: PageProps) {
             onChangeEn={(value, family) => patchDisplay({ uiFontFamily: value, uiFontFamilyCss: family })}
             onChangeCjk={(value, family) => patchDisplay({ uiFontFamilyCjk: value, uiFontFamilyCjkCss: family })}
           />
-          {/* 预览兜底固定为默认链,不跟随界面字体——否则改界面字体时对话预览块跟着变,
-              用户会误以为两个设置联动(内测反馈)。未设对话字体时实际聊天区仍继承界面字体。 */}
+          {/* Preview fallback stays on default stack so changing UI font does not appear linked to chat font */}
           <FontPickerPair
             label={t("settings:general.chat_font")}
             enValue={textValue(display.chatFontFamily)}
@@ -303,8 +293,7 @@ export function AppearanceSection({ settings }: PageProps) {
             onValueChange={(value) => setUiFontSlider(value[0])}
             onValueCommit={(value) => {
               const next = value[0];
-              // 1.00 视为"默认",存 null 以保持根字号完全等同于浏览器默认,
-              // 避免任何浮点误差引入的默认态视觉偏差。
+              // Treat 1.00 as default (store null) to match browser default root font size exactly.
               const normalized = Math.abs(next - 1) < 0.001 ? null : Number(next.toFixed(2));
               patchDisplay({ uiFontSize: normalized });
             }}
@@ -315,7 +304,7 @@ export function AppearanceSection({ settings }: PageProps) {
   );
 }
 
-/** 个性化 › 快捷键:Enter 发送 + 快捷键表。 */
+/** Personalization > Shortcuts: Enter-to-send + shortcut reference. */
 export function ShortcutsSection({ settings }: PageProps) {
   const { t } = useTranslation();
   return (

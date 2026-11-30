@@ -57,7 +57,7 @@ function DialogContent({
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
   overlayClassName?: string
-  /** 透传给遮罩的属性(如 data-* 标记、事件处理器)。 */
+  /** Props forwarded to the overlay (e.g. data-* attributes, event handlers). */
   overlayProps?: React.HTMLAttributes<HTMLDivElement>
 }) {
   return (
@@ -66,7 +66,7 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          // 参考项目 DsDialog 材质:popover 底 + elevation-300 层叠投影,无边框,入场 0.96 缩放
+          // DsDialog surface: popover background + elevation-300 shadow, borderless, 0.96 enter scale
           "bg-[var(--ds-popover)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.96] data-[state=open]:zoom-in-[0.96] fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-[var(--ds-radius-lg)] p-6 shadow-[var(--ds-elevation-300)] duration-200 outline-none sm:max-w-lg",
           className
         )}
@@ -131,8 +131,7 @@ function DialogTitle({
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
-      // issue#53:确认框 title 会内嵌无空格的长文件名(如 backup_20260916_224956_….zip)。
-      // break-words 让长 token 在任意字符处断行;leading-none 会让硬折的多行叠行,放宽到 snug。
+      // Allow long unbroken filenames in confirmation titles to wrap cleanly with snug line-height.
       className={cn("text-lg leading-snug font-semibold break-words", className)}
       {...props}
     />

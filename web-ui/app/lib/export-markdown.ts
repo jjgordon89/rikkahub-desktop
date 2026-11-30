@@ -11,9 +11,8 @@ function roleLabel(role: string): string {
   return `**${t("md_role_system")}**`;
 }
 
-// 把图片 url 转成 data URL(base64 内联),让导出的 md 离开 app 后图片仍可见。
-// 对齐 APP Export.kt 的 encodeBase64 内联策略 —— 否则 /api/files/... 在分享出去的 md 里全是死链。
-// fetch 失败(跨域/网络/404)时返回 null,调用方回退到原始 url。
+// Convert image URL to inline base64 data URL so exported Markdown images work outside the app.
+// Returns null on fetch failure (CORS/network/404) so caller falls back to original URL.
 async function toInlineDataUrl(url: string): Promise<string | null> {
   const trimmed = url.trim();
   if (!trimmed) return null;
@@ -38,7 +37,7 @@ async function imageMarkdown(url: string): Promise<string> {
   return `![${t("copy_image")}](${dataUrl ?? url})`;
 }
 
-// ToolPart.input 已是 JSON 字符串;美化失败则原样返回
+// ToolPart.input is already a JSON string; return as-is if pretty-printing fails
 function formatToolInput(input: string): string {
   try {
     return JSON.stringify(JSON.parse(input), null, 2);
@@ -94,7 +93,7 @@ async function partToLines(part: UIMessagePart, includeReasoning: boolean): Prom
       if (!includeReasoning) return [];
       const trimmed = part.reasoning.trim();
       if (!trimmed) return [];
-      // 对齐 APP:每行加 > 前缀(纯引用块),不加 "Thinking:" 标题
+      // Aligned with Android: prefix each line with > (plain blockquote), no "Thinking:" heading
       return [...trimmed.split("\n").map((l) => `> ${l}`), ""];
     }
     case "image":

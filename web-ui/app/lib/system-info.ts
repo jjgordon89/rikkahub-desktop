@@ -1,8 +1,7 @@
-// 真实操作系统信息。桌面壳内走 Tauri 的 OS 插件(取到 Windows/Linux 真实版本),
-// 浏览器 dev 模式回退到 navigator。集中一处,避免各组件各自判断 Tauri 环境。
+// OS info helper: uses Tauri OS plugin in desktop shell, falls back to navigator in browser dev mode.
 
 export interface SystemInfo {
-  /** 显示用一行摘要,如 "Windows 11 Home China 26200 · x86_64"。 */
+  /** One-line display summary, e.g. "Windows 11 Home 26200 · x86_64". */
   summary: string;
 }
 
@@ -27,7 +26,7 @@ function platformLabel(platform: string): string {
   }
 }
 
-// navigator.userAgentData / userAgent 仅作 dev 浏览器兜底,不追求精确。
+// Browser dev fallback via navigator.userAgentData / userAgent (approximate).
 function fallbackInfo(): SystemInfo {
   if (typeof navigator === "undefined") return { summary: "Web" };
   const ua = navigator.userAgent;
@@ -41,8 +40,7 @@ function fallbackInfo(): SystemInfo {
 
 let cached: SystemInfo | null = null;
 
-/** 是否 Windows 平台(shell 路径等 Windows-only 设置的渲染开关)。
- *  同步快照:summary 以 Windows 开头即视为 Windows;异步首判经 getSystemInfo 预热缓存。 */
+/** Whether running on Windows (gates Windows-only settings such as shell path). */
 export function isWindowsPlatform(): boolean {
   return (cached ?? fallbackInfo()).summary.startsWith("Windows");
 }

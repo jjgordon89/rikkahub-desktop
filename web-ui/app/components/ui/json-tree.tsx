@@ -3,8 +3,8 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "~/components/ui/dialog";
 import { cn } from "~/lib/utils";
 
-// 可折叠 JSON 树,复刻移动端 LogPage 的 JsonTree:递归渲染、默认展开前 N 层、
-// 折叠时显示 `{...}(n)`、字符串值过长可点击放大、按类型着色(key 蓝/字符串绿/数字蓝/布尔橙/null 灰)。
+// Collapsible JSON tree (ported from mobile LogPage JsonTree): recursive rendering, auto-expand
+// first N levels, `{...}(n)` when collapsed, expandable long strings, type-based coloring.
 type JsonValue = string | number | boolean | null | undefined | JsonValue[] | { [key: string]: JsonValue };
 
 function escapePreviewString(value: string): string {
@@ -139,7 +139,7 @@ export function JsonTree({
   );
 }
 
-// 把字符串尝试解析为 JSON:成功返回可喂给 JsonTree 的对象,失败返回 undefined(调用方降级为纯文本)。
+// Try parsing string as JSON for JsonTree; returns undefined on failure (caller falls back to plain text).
 export function tryParseJson(text: string): unknown {
   if (!text) return undefined;
   try {

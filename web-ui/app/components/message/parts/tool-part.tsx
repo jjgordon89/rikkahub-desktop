@@ -62,12 +62,11 @@ import { VideoPart as VideoPartRenderer } from "./video-part";
 interface ToolPartProps {
   tool: UIToolPart;
   loading?: boolean;
-  /** 域3-1 耗时计时基准(消息级,由 message-part.tsx 统一透传)。 */
+  /** Message-level elapsed timer baseline (passed down from message-part.tsx). */
   messageCreatedAt?: string;
   messageFinishedAt?: string | null;
-  /** 会话级"审批等待仍在挂起"(engineStatus awaiting_approval,域4-1 信号)。
-   *  pending 卡据此判定计时存活——等用户期间秒数照走是 #59 的刻意语义;重启后
-   *  遗留的死 pending 卡(挂起已不存在)按孤儿卡隐藏时长,不再无限走表。 */
+  /** Session-level signal that an approval wait is still active (engineStatus awaiting_approval).
+   *  Pending cards keep ticking while waiting for user input; orphaned pending cards after restart hide duration. */
   awaitingApproval?: boolean;
   onToolApproval?: (
     toolCallId: string,
@@ -270,9 +269,9 @@ function SearchResultMiniList({ items }: { items: unknown[] }) {
 }
 
 function getToolIcon(toolName: string, action?: string) {
-  // 工作区 read(M2-3):文件图标。write/edit/bash 已被抽出为顶层动作卡,不走本分派。
+  // Workspace read: file icon. write/edit/bash are extracted as top-level action cards.
   if (workspaceToolKind(toolName) === "read") return FileText;
-  // 兜底检索工具(grep/find/ls):与 read 同属侦察类,折叠组内用专属图标
+  // Fallback search tools (grep/find/ls): read-only reconnaissance tools with dedicated icons
   if (toolName === "grep") return FileSearch;
   if (toolName === "find") return FileSearch;
   if (toolName === "ls") return FolderOpen;
@@ -307,10 +306,10 @@ function getToolTitle(toolName: string, args: unknown, t: TFunction): string {
   const action = getStringField(args, "action");
 
   {
-    // 工作区 read(M2-3):相对路径+offset/limit 徽标(方案 §4.3 单行步骤形态)。
+    // Workspace read: relative path + offset/limit badge (single-line step format).
     const readTitle = workspaceReadTitle(toolName, JSON.stringify(args ?? {}), t);
     if (readTitle) return readTitle;
-    // 兜底检索工具(grep/find/ls)的单行步骤标题
+    // Single-line step title for fallback search tools (grep/find/ls)
     const reconTitle = workspaceReconTitle(toolName, JSON.stringify(args ?? {}), t);
     if (reconTitle) return reconTitle;
   }
@@ -358,13 +357,10 @@ function getToolTitle(toolName: string, args: unknown, t: TFunction): string {
   return t("tool_part.tool_call_with_name", { toolName });
 }
 
-// issue3:工具结果常是纯文本(JSON.parse 失败回退原文)——此前对字符串再走 JSON.stringify,
-// 换行被转义成 \n 字面量,整段挤成一条超长单行只能横向滚动。字符串直接按原文
-// 渲染,对象保持缩进 JSON;pre-wrap + break-words 让长行折行,用足垂直空间。
-// maxHeightClass:卡片内联预览限高,抽屉里不限(外层容器自身可滚)。
-// 对象走 shiki json 高亮(字体/配色与正文代码块同源)但无外壳——工具卡不套
-// 正文代码块的卡片/头部/按钮;字符串是自然语言/命令输出,素色等宽即可。
-// 紧凑字号经 preClassName 落在 pre 本体(12px,同改造前 text-xs)。
+// Tool results are often plain text (fallback when JSON.parse fails). Render strings verbatim
+// instead of double-stringifying (which escaped newlines), and objects as indented shiki JSON
+// without the full code-block chrome. pre-wrap + break-words wraps long lines vertically.
+// maxHeightClass caps inline card previews; drawers scroll via their outer container.
 function JsonBlock({ value, maxHeightClass = "max-h-64" }: { value: unknown; maxHeightClass?: string }) {
   if (typeof value !== "string") {
     return (
@@ -380,8 +376,7 @@ function JsonBlock({ value, maxHeightClass = "max-h-64" }: { value: unknown; max
   );
 }
 
-// issue3:参数/结果区块的复制按钮。复制工具原始文本(结果用原文,不用二次
-// stringify 的转义形态),方便调试时把错误信息带走。
+// Copy button for tool arguments/results: copies raw text (not double-stringified) for easy debugging.
 function SectionCopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = React.useState(false);
   const timeoutRef = React.useRef(0);
@@ -479,8 +474,7 @@ function SearchWebPreview({ args, content }: { args: unknown; content: unknown }
   );
 }
 
-// use_skill(PR#30 想法7):技能正文本质是 SKILL.md 的 Markdown——按富文本渲染;
-// 经 path 加载的附属文件可能是脚本/数据,仅 .md 走 Markdown,其余保持等宽原文。
+// use_skill: render SKILL.md (and .md companion files) as rich Markdown; other files stay plain monospace.
 function UseSkillPreview({ args, content, rawText }: { args: unknown; content: unknown; rawText: string }) {
   const { t } = useTranslation("message");
   const skillPath = getStringField(args, "path");
@@ -549,9 +543,8 @@ interface AskUserToolStep {
   tool: UIToolPart;
 }
 
-// ask_user 的解析/合并/序列化全部走共享模块(@server/tools/ask-user)——与后端、与 APP
-// 端逐字同源,UI 不再自带一套解析。selectionType: text 纯文本 / single 单选(chip 选中即
-// 填回文本框,可再改) / multi 多选(checkbox 切换,自定义文本追加最后,逗号合并)。
+// ask_user parsing/merging/serialization uses shared @server/tools/ask-user (matching backend and Android).
+// selectionType: text (freeform) / single (chip fills input, editable) / multi (checkboxes + custom text).
 function AskUserToolStep({
   tool,
   loading,
@@ -571,15 +564,14 @@ function AskUserToolStep({
     return "error" in normalized ? [] : normalized.questions;
   }, [args]);
 
-  // 每题原始选择:text/single 用 customText(chip 选中写入),multi 另持 selected 集合。
+  // Per-question draft: text/single uses customText; multi also tracks a selected set.
   const [drafts, setDrafts] = React.useState<Record<string, { selected: string[]; customText: string }>>({});
   const [confirmingPartial, setConfirmingPartial] = React.useState(false);
 
   const isPending = tool.approvalState.type === "pending";
   const isAnswered = tool.approvalState.type === "answered";
 
-  // 域3-1:等待用户答复的时长同样入账(等待+执行=用户体感的"这步多久"),终局定格。
-  // 计时存活 = 消息在生成中或审批等待仍在挂起(pending 卡专属通道)。
+  // Include user-wait time in elapsed duration; timer stays alive while generating or awaiting approval.
   const elapsedSeconds = useToolElapsedSeconds(tool, messageCreatedAt, messageFinishedAt, Boolean(loading) || (isPending && Boolean(awaitingApproval)));
 
   const firstQuestion = questions[0]?.question ?? "...";
@@ -601,14 +593,14 @@ function AskUserToolStep({
         : [...draft.selected, option];
       patchDraft(q.id, { selected });
     } else {
-      // single/text:chip 选中即填入文本框(用户可继续编辑),再点同一项不撤销(避免误清空)。
+      // single/text: clicking a chip fills the text input (editable); re-clicking does not clear it.
       patchDraft(q.id, { customText: option });
     }
   };
 
   const resolved = React.useMemo(
     () => buildAskUserAnswerMap(questions, Object.fromEntries(questions.map((q) => [q.id, getDraft(q.id)]))),
-    // drafts 变化即重算;getDraft 从 drafts 派生,不列入依赖。
+    // Recompute when drafts change; getDraft derives from drafts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [questions, drafts],
   );
@@ -622,7 +614,7 @@ function AskUserToolStep({
   };
   const handleSubmit = () => {
     if (!anyAnswered) return;
-    // codex 式未答全确认:有留空时先确认,再提交(空题以空串提交)。
+    // Confirm before submitting if any question is left blank (unanswered submitted as empty string).
     if (!allAnswered && !confirmingPartial) {
       setConfirmingPartial(true);
       return;
@@ -630,19 +622,14 @@ function AskUserToolStep({
     doSubmit();
   };
 
-  // 历史回放:共享容错读取器解析 answered.answer(扁平契约)。
+  // History replay: parse answered.answer via shared tolerant reader.
   const answeredValues = React.useMemo(
     () => (tool.approvalState.type === "answered" ? parseAskUserAnswer(tool.approvalState.answer) : {}),
     [tool.approvalState],
   );
 
-  // PC 端可见性改进：pending 状态时脱离"思考链折叠步骤"的视觉壳，改用一张
-  // 高显眼度的卡片直接挂在消息流里。问题在于原来的设计把整个 ask_user 都
-  // 套在 ControlledChainOfThoughtStep（左侧带 chain 竖线）里，又被外层
-  // ChainOfThought 的"折叠展示最近 N 步"机制隐藏，用户根本意识不到 AI
-  // 在等他回复。配合 message-part.tsx 的 groupMessageParts 将 pending
-  // ask_user 抽出为独立 attention block，本组件这一支就能在消息流顶层
-  // 渲染醒目卡片。
+  // Pending ask_user renders as a prominent standalone card in the message stream (extracted by
+  // groupMessageParts) instead of being buried inside a collapsed ChainOfThought step.
   if (isPending && onToolApproval) {
     return (
       <div
@@ -739,8 +726,7 @@ function AskUserToolStep({
     );
   }
 
-  // 非 pending（已回答/已拒绝/历史回放）保持思考链 step 样式，因为这时它
-  // 只是一条历史记录，不应抢占视觉焦点。
+  // Non-pending (answered/rejected/history) stays in the ChainOfThought step style.
   return (
     <ControlledChainOfThoughtStep
       expanded={expanded}
@@ -1133,11 +1119,11 @@ export function ToolPart({
     tool.approvalState.type === "denied" ? (tool.approvalState.reason ?? "") : "";
   const isExecuted = tool.output.length > 0;
 
-  // 决策③④(7.2):MCP 工具失败的结构化诊断——解析 output 里 {error} 载荷的
-  //  MCP_TOOL_FAILURE 头,渲染成内联失败块(不打断对话)。非 MCP 失败(无该前缀)为 null。
+  // Structured diagnosis for MCP tool failures: parse MCP_TOOL_FAILURE header from {error} output
+  // and render an inline failure block. Returns null for non-MCP failures.
   const mcpFailure = React.useMemo(() => {
     for (const part of tool.output) {
-      if (part.type !== undefined) continue; // 只认历史契约的 {error} 裸载荷
+      if (part.type !== undefined) continue; // only match bare {error} payload
       const text = (part as { error?: unknown }).error;
       if (typeof text !== "string" || !text.startsWith("MCP_TOOL_FAILURE ")) continue;
       const head = text.slice(0, text.indexOf("\n") === -1 ? undefined : text.indexOf("\n"));
@@ -1163,9 +1149,8 @@ export function ToolPart({
 
   const canOpenDrawer = isPending || isExecuted;
   const Icon = getToolIcon(tool.toolName, memoryAction);
-  // 域3-1:运行耗时(等待审批+执行=这步的真实时长),与工作区动作卡同一计时口径。
-  // issue #59:优先用工具自己的戳(建卡→结果落地),历史数据回退消息级。计时存活 =
-  // 消息在生成中(loading 含 output 门:结果落地即终局)或审批等待仍在挂起。
+  // Elapsed duration (approval wait + execution), preferring tool timestamps over message-level fallback.
+  // Timer stays alive while generating (until output arrives) or awaiting approval.
   const elapsedSeconds = useToolElapsedSeconds(tool, messageCreatedAt, messageFinishedAt, Boolean(loading) || (isPending && Boolean(awaitingApproval)));
 
   const handleApprove = async (event: React.MouseEvent<HTMLButtonElement>) => {
@@ -1349,8 +1334,7 @@ export function ToolPart({
                     } catch {
                       parsed = part.text;
                     }
-                    // 结构化 JSON 保持等宽缩进块;纯文本(多为工具的自然语言/Markdown
-                    // 输出)走富文本渲染,与技能内容(UseSkillPreview)的呈现一致。
+                    // Structured JSON stays monospace; plain text (natural language/Markdown) renders as rich text.
                     if (parsed !== null && typeof parsed === "object") {
                       return <JsonBlock key={i} value={parsed} maxHeightClass="max-h-none" />;
                     }
@@ -1384,17 +1368,11 @@ export function ToolPart({
 }
 
 /**
- * 顶层"等待用户授权"卡片。任何处于 pending 状态的工具（ask_user 或
- * 需要审批的 MCP 工具）在 message-part.tsx 里都会从思考链折叠中抽出，
- * 走这个组件渲染——目的是用清晰的视觉语言告诉用户"AI 暂停了，正等
- * 你授权"，而不是在折叠面板里挤个小小的勾叉让用户误以为是出错。
+ * Top-level "awaiting user approval" card. Pending tools (ask_user or approval-gated MCP/workspace tools)
+ * are extracted from ChainOfThought and rendered here so it's obvious the AI is paused waiting for input.
  *
- * 对 ask_user 工具：内部已有专属醒目卡片（带问题/选项/提交按钮），
- * 直接透传给 ToolStepPart 让它走 AskUserToolStep 的 pending 分支即可。
- *
- * 对其它需要审批的工具（典型场景是 MCP 工具）：在外层包一个明显的
- * 警示 banner（标题、说明、待执行操作概要），再把原本的 ToolStepPart
- * 嵌进来——保留它对工具名/参数预览/同意/拒绝按钮的现有渲染能力。
+ * - ask_user: delegates to ToolStepPart's prominent pending AskUserToolStep card.
+ * - Other tools (e.g. MCP): wraps ToolStepPart in an attention banner with action summary.
  */
 export function PendingToolAttentionCard({
   tool,
@@ -1406,19 +1384,18 @@ export function PendingToolAttentionCard({
 }: {
   tool: UIToolPart;
   loading?: boolean;
-  /** 域3-1:pending 期间持续计时(审批等待本身就是这步的耗时)。 */
+  /** Keep ticking while pending (approval wait counts toward step duration). */
   messageCreatedAt?: string;
   messageFinishedAt?: string | null;
-  /** 见 ToolPartProps:pending 卡的计时存活信号(挂起仍在 = 等用户,照走表)。 */
+  /** See ToolPartProps: whether the approval wait is still active. */
   awaitingApproval?: boolean;
   onToolApproval?: ToolPartProps["onToolApproval"];
 }) {
   const { t } = useTranslation("message");
-  // 渲染的卡恒为 pending 态:计时存活只取决于审批等待是否仍在挂起。
+  // Card is always pending: timer liveness depends only on awaitingApproval.
   const elapsedSeconds = useToolElapsedSeconds(tool, messageCreatedAt, messageFinishedAt, Boolean(loading) || Boolean(awaitingApproval));
 
-  // ask_user 已经有自己的专属醒目卡片（AskUserToolStep 内部的 pending 分支），
-  // 不需要再多套一层 banner。
+  // ask_user already renders its own prominent card; no outer banner needed.
   if (tool.toolName === TOOL_NAMES.ASK_USER) {
     return (
       <AskUserToolStep
@@ -1432,7 +1409,7 @@ export function PendingToolAttentionCard({
     );
   }
 
-  // 工作区工具(M2-3):专属审批卡——琥珀色左边条,完整展示将执行的命令/写入路径。
+  // Workspace tools: dedicated approval card with amber accent bar showing full command/path.
   if (workspaceToolKind(tool.toolName)) {
     return <WorkspaceApprovalCard tool={tool} onToolApproval={onToolApproval} />;
   }
@@ -1460,7 +1437,7 @@ export function PendingToolAttentionCard({
   const argsPreview = (() => {
     try {
       const json = JSON.stringify(args, null, 2);
-      // 截断过长的参数预览，避免卡片过高
+      // Truncate overly long argument preview to keep card height reasonable
       return json.length > 400 ? `${json.slice(0, 400)}…` : json;
     } catch {
       return tool.input || "";

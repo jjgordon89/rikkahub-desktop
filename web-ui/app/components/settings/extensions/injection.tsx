@@ -1,4 +1,4 @@
-// components/settings/extensions/injection.tsx — 拓展 › 提示词注入(模式注入 + 世界书)
+// components/settings/extensions/injection.tsx — Extensions > Prompt Injection (Mode Injection + Lorebooks)
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -61,23 +61,20 @@ const PROMPT_VARIABLES = [
 ] as const;
 
 /**
- * 拓展 › 提示词注入:模式注入与世界书两个板块,页内分段切换,一次只显示一个。两个编辑器都
- * 挂载、用 hidden 切换:编辑器挂载时从 settings 取草稿、之后只在切换条目时同步,来回切换若
- * 重挂载,"防抖窗口内编辑 → 切走 → 保存往返未完成就切回"会显示改之前的内容,再改一笔即
- * 覆盖已保存值;常驻挂载同时保留各自列表的选中项。
+ * Extensions > Prompt Injection: segmented toggle between Mode Injection and Lorebooks.
+ * Both editors stay mounted (toggled via `hidden`) to preserve selection and avoid losing
+ * in-flight debounced edits when switching tabs.
  */
 export function PromptInjectionSection({ settings, onSettings }: SectionProps) {
   const { t } = useTranslation();
-  // 深链 tab 只在进入时读一次(切页即清空,见 settings-dialog-store),之后由页内状态决定。
+  // Read deep-link tab once on mount; subsequent switches use local state.
   const [panel, setPanel] = React.useState<InjectionPanel>(() =>
     getSettingsParam("tab") === "lorebook" ? "lorebook" : "mode",
   );
   const assistant = useBindingAssistant(settings);
   if (!assistant) return <NoAssistantsState />;
   return (
-    // flex 容器是宿主面板(SETTINGS_PAGE_PANEL_ID);本页多一层整行工具栏,工具栏固定高、
-    // 编辑器占余高。两个编辑器常驻挂载用 hidden 切换:hidden 时 display:none 不占布局,
-    // 可见的那个 flex-1 占满余高,EditorShell 内两栏的独立滚动高度链从这里接通。
+    // Toolbar has fixed height; the visible editor takes flex-1 so EditorShell split scrolling works.
     <div className="flex min-h-full flex-col">
       <BindingAssistantToolbar
         settings={settings}
@@ -192,8 +189,7 @@ const INJECTION_POSITIONS = [
 ] as const;
 
 /**
- * 注入落点三件套(模式注入与世界书条目共用):注入位置;落在对话里(独立消息)时再选角色,
- * 选「指定深度」时再填深度。与服务端 applyPromptInjectionsToMessages 同口径。
+ * Shared injection target controls (position, message role, depth), matching server applyPromptInjectionsToMessages.
  */
 function InjectionPlacementFields({
   value,
@@ -292,7 +288,7 @@ function LorebookEntryRow({
     : keywords.length > 0
       ? t("settings:mcp.keywords_count", { count: keywords.length })
       : t("settings:mcp.no_trigger");
-  // 条目卡本身已是折叠层,条目内不再嵌「高级设置」(否则 条目→条目高级→页高级 三层折叠)。
+  // Entry cards are already collapsible; avoid nesting another collapsible section inside.
   return (
     <div className="rounded-[var(--ds-radius-md)] bg-[var(--ds-on-surface)]">
       <div className="flex items-center gap-3 px-3 py-2">
@@ -477,7 +473,7 @@ function LorebookEditor({
   const selected =
     items.find((item) => String(item.id) === selectedId) ?? items[0] ?? createLorebook();
   const [draft, setDraft] = React.useState<Record<string, unknown>>(clone(selected));
-  // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
+  // Debounced autosave via shared draft hook (preserves keystrokes during save window).
   const autosave = useAutosaveDraft(
     async () => {
       await api.post("settings/lorebook/detail", draft);
@@ -518,8 +514,7 @@ function LorebookEditor({
     });
     await pullSettings(onSettings);
   };
-  // 复制世界书:克隆配置(新 id、「原名 (N)」),落盘后选中新副本。条目 id 全部重分配
-  // (createLorebook 的条目有 id,克隆时旧 id 无意义)。
+  // Duplicate lorebook with new id and regenerated entry ids, then select the copy.
   const copyLorebookById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
@@ -540,12 +535,12 @@ function LorebookEditor({
       toast.error(error instanceof Error ? error.message : t("settings:mcp.copy_failed"));
     }
   };
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。
+  // Delete by row id from list actions rather than relying on the right-hand draft.
   const removeLorebookById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
     if (!(await confirmDialog({ title: t("settings:mcp.lorebook.delete_confirm", { name: textValue(target.name) }), danger: true }))) return;
-    // 防复活:仅当删的是正在编辑的那条才 discard;删除后显式选中下一条(复审 F1/F2)
+    // Discard draft only if deleting the currently edited item; then select the next item.
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();
     const remaining = items.filter((item) => String(item.id) !== targetId);
@@ -737,7 +732,7 @@ function PromptItemEditor({
   title: string;
 }) {
   const { t } = useTranslation();
-  // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
+  // Debounced autosave via shared draft hook (preserves keystrokes during save window).
   const autosave = useAutosaveDraft(
     async () => {
       await api.post(savePath, draft);
@@ -745,11 +740,10 @@ function PromptItemEditor({
     },
     { errorLabel: title },
   );
-  // 「高级设置」展开态:切换条目不收起,离开本页(重挂载)复位为收起。
+  // Advanced settings disclosure: stays open across item switches, resets on unmount.
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
   React.useEffect(() => {
-    // 只在切换条目时复位;items 不能作依赖——autosave → pullSettings 回环会把保存窗口内
-    // 的编辑冲掉(R8-2 病根,同 McpServerEditor 的 serversRef 说明)。
+    // Reset only on item switch; do not depend on `items` so autosave round-trips do not clobber edits.
     autosave.reset();
   }, [selectedId]);
   const patchDraft = (patch: Record<string, unknown>) => {
@@ -771,7 +765,7 @@ function PromptItemEditor({
     });
     await pullSettings(onSettings);
   };
-  // 复制模式注入:克隆配置(新 id、「原名 (N)」),落盘后选中新副本。
+  // Duplicate mode injection with new id and select the copy.
   const copyInjectionById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
@@ -789,12 +783,12 @@ function PromptItemEditor({
       toast.error(error instanceof Error ? error.message : t("settings:mcp.copy_failed"));
     }
   };
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。
+  // Delete by row id from list actions rather than relying on the right-hand draft.
   const removeInjectionById = async (targetId: string) => {
     const target = items.find((item) => String(item.id) === targetId);
     if (!target) return;
     if (!(await confirmDialog({ title: t("settings:mcp.inject_delete_confirm", { name: textValue(target.name) }), danger: true }))) return;
-    // 防复活:仅当删的是正在编辑的那条才 discard;删除后显式选中下一条(复审 F1/F2)
+    // Discard draft only if deleting the currently edited item; then select the next item.
     const removingActive = String(draft.id) === targetId;
     if (removingActive) await autosave.discard();
     const remaining = items.filter((item) => String(item.id) !== targetId);

@@ -33,11 +33,10 @@ import { CHAT_CONTAINER, useContainerTabsStore, type ContainerKey } from "~/stor
 import { useWorkspaceStore } from "~/stores/workspace-store";
 import type { WorkspaceDto } from "~/types";
 
-// "新建容器"入口(一级标签栏行尾):列出已有工作区(行尾悬浮重命名/删除)+ 三类新建。
-// 分区模型(L 轮)下每组分栏各有一条一级标签栏,但新建入口只挂在全局焦点组 ——
-// 新建出来的容器落在焦点组里,与用户"我正在这一组操作"的直觉一致。
+// "New container" menu at the end of the focused group's level-1 tab bar:
+// lists existing workspaces (with hover rename/delete) plus three creation options.
 
-/** 点击/循环切换容器:激活并导航到该容器上次停留的会话(无则回"新对话"首页)。 */
+/** Activate a container and navigate to its last active conversation (or new chat if none). */
 function navigateToContainer(key: ContainerKey, navigate: (to: string) => void) {
   const store = useContainerTabsStore.getState();
   store.activateContainer(key);
@@ -54,9 +53,9 @@ export function ContainerPlusMenu() {
   const refresh = useWorkspaceStore((state) => state.refresh);
   const activeTab = useContainerTabsStore((state) => state.activeTab);
   const [folderDialogOpen, setFolderDialogOpen] = React.useState(false);
-  // 信任门目标 + 拒绝语义:创建流拒绝=删除记录;重开已有未信任工作区拒绝=仅关门。
+  // Trust gate target + reject semantics: delete record on creation flow, just close dialog on reopen.
   const [trustTarget, setTrustTarget] = React.useState<{ workspace: WorkspaceDto; fromCreate: boolean } | null>(null);
-  // R7 工作区管理:重命名对话框目标 + 输入值(提交 PATCH workspaces/:id)。
+  // Workspace rename dialog target + input value (submits PATCH workspaces/:id).
   const [renameTarget, setRenameTarget] = React.useState<WorkspaceDto | null>(null);
 
   const createManagedWorkspace = React.useCallback(async () => {
@@ -70,7 +69,7 @@ export function ContainerPlusMenu() {
     }
   }, [navigate, refresh, t]);
 
-  // R7:从菜单激活已有工作区——folder 型未信任先过信任门,其余直接开标签并导航。
+  // Activate an existing workspace: untrusted folder workspaces go through the trust gate first.
   const openWorkspaceFromMenu = React.useCallback(
     (workspace: WorkspaceDto) => {
       if (workspace.type === "folder" && workspace.trustedAt == null) {
@@ -83,7 +82,7 @@ export function ContainerPlusMenu() {
     [navigate],
   );
 
-  // 删除仅移除工作区记录与会话索引,不碰磁盘文件(folder 型的真实目录保持原样)。
+  // Deletion only removes workspace metadata and conversation index; files on disk are untouched.
   const deleteWorkspace = React.useCallback(
     async (workspace: WorkspaceDto) => {
       const ok = await confirmDialog({
@@ -102,7 +101,7 @@ export function ContainerPlusMenu() {
     [refresh, t],
   );
 
-  // G4 在资源管理器中显示:path 空串 = 工作区根目录本身(explorer /select 选中)。
+  // Reveal in file manager: empty path targets the workspace root directory itself.
   const revealWorkspace = React.useCallback(
     (workspace: WorkspaceDto) => {
       void api
@@ -137,7 +136,7 @@ export function ContainerPlusMenu() {
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64">
-          {/* R7:已有工作区列表——点击激活;行尾悬浮出重命名/删除(阻断 item 选中) */}
+          {/* Existing workspaces: click to activate; hover actions for rename/delete (stop item select) */}
           {workspaces.length > 0 ? (
             <>
               <DropdownMenuLabel>{t("workspace.menu.existing")}</DropdownMenuLabel>

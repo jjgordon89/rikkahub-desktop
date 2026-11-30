@@ -1,6 +1,6 @@
-// 设置的"内容"部分:一级导航列表、页头(一级标题 + 二级标签栏)、设置快照。整页
-// (routes/settings.tsx)与模态(settings-dialog.tsx)是同一份内容的两套外壳,外壳只管
-// 布局与开合,这里的东西两边共用。
+// Shared settings content: primary nav list, header (title + sub-tabs), and settings snapshot.
+// Shared by both full-page (routes/settings.tsx) and modal (settings-dialog.tsx) shells.
+
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -39,7 +39,7 @@ export function SettingsNavList({
             type="button"
             aria-current={selected ? "page" : undefined}
             className={cn(
-              // 选中/未选同字重同字色:只靠底色与阴影区分,选中时文字宽度不跳。
+              // Keep font weight/color identical across selected/unselected so label width never shifts.
               "flex w-full items-center gap-3 rounded-[var(--ds-radius-md)] px-3 py-2 text-left text-sm font-medium text-[var(--ds-text-primary)] outline-none transition-all duration-200 focus-visible:ring-2 focus-visible:ring-ring/50",
               selected
                 ? "bg-[var(--ds-surface-100)] shadow-[var(--ds-elevation-100)]"
@@ -54,7 +54,7 @@ export function SettingsNavList({
               )}
             />
             <span className="min-w-0 truncate">{t(item.labelKey)}</span>
-            {/* 专题10-⑥:代理运行态小绿点——打开设置任意页即可看到,不必点进代理页 */}
+            {/* Topic 10-6: green indicator dot when proxy is running, visible from any settings tab */}
             {item.id === "network" && <ProxyNavDot />}
           </button>
         );
@@ -63,15 +63,15 @@ export function SettingsNavList({
   );
 }
 
-/** 内容区 tabpanel 的 id,二级标签的 aria-controls 指向它。 */
+/** ID of the content tabpanel referenced by sub-tab aria-controls. */
 export const SETTINGS_PAGE_PANEL_ID = "settings-page-panel";
 
 /**
- * 内容区固定头部:一级标题 + 二级标签栏(仅有二级时)。不随内容滚动。整个头部是窗口拖拽区
- * (含顶部留白,保证面板顶边可拖);标签项都是 <button>,拖拽放行选择器认得它们。
- * `leading` 放整页形态的返回键;`trailing` 放模态的关闭钮——都在标题行文档流内,标签栏
- * 一行可用满整个宽度,横滚不会被绝对定位的浮动控件截住。
- * 外壳须以 key={section} 挂载本组件:切一级时重挂,滑块不会从上一个一级的位置滑过来。
+ * Sticky content header: section title + optional sub-tabs. Acts as window drag region
+ * (tab buttons are automatically excluded from drag). `leading` holds full-page back button;
+ * `trailing` holds modal close button. Mount with key={section} so tab indicator resets on section switch.
+ 
+ 
  */
 export function SettingsPageHeader({
   section,
@@ -99,7 +99,7 @@ export function SettingsPageHeader({
         {trailing != null && <div className="ml-auto flex shrink-0 items-center">{trailing}</div>}
       </div>
       {subs.length > 0 && (
-        // 窄屏下标签总宽可能超出:横向滚动而不换行(负边距让滚动区贴边、焦点环不被裁)。
+        // Allow horizontal scroll without wrapping on narrow screens (negative margin keeps focus ring unclipped).
         <div className="-mx-1 overflow-x-auto px-1 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <SegmentedTabs
             aria-label={title}
@@ -115,8 +115,8 @@ export function SettingsPageHeader({
 }
 
 /**
- * 页面所需的 settings。SSE 推送的全局快照即权威值;页面保存后的乐观更新也写回同一处
- * (setSettings 是全应用唯一写入点)。快照尚未到达(冷启动直达设置)时主动拉一次。
+ * Settings snapshot for the page (SSE snapshot is authoritative; optimistic saves write here too).
+ * Fetches once if snapshot has not arrived yet (e.g. cold start directly into settings).
  */
 export function useSettingsSnapshot() {
   const settings = useSettingsStore((state) => state.settings);

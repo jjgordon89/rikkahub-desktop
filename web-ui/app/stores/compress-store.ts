@@ -1,15 +1,13 @@
-// stores/compress-store.ts — 压缩任务的会话级全局状态(内测反馈:切页回来"过程条消失")
-// 压缩是长任务,生命周期不应绑定路由组件:组件卸载丢 useState/useRef,回来后互斥失效
-// (可并发第二个压缩)、取消句柄丢失。按 conversationId 键控存 AbortController:
-// SPA 内跨路由存活;显式取消仍可用;busy 互斥跨页面正确。
-// F5 整页刷新时 fetch 断开 → 服务端 request.signal 中止压缩,状态一致地归零,无残留。
+// stores/compress-store.ts — Conversation-scoped global state for compaction tasks.
+// Survives route unmounts by storing AbortControllers keyed by conversationId, preserving
+// busy-state mutual exclusion and cancellation across SPA navigation. Full page reload aborts the fetch.
 import { create } from "zustand";
 
 interface CompressStoreState {
   byConversation: Record<string, AbortController>;
   begin: (conversationId: string, controller: AbortController) => void;
   end: (conversationId: string) => void;
-  /** 用户显式取消(压缩框取消键)。 */
+  /** Explicit user cancellation (compaction dialog cancel button). */
   cancel: (conversationId: string) => void;
 }
 
@@ -28,7 +26,7 @@ export const useCompressStore = create<CompressStoreState>((set, get) => ({
   },
 }));
 
-/** 窄选择器:仅当前会话压缩态跳变才重渲染。 */
+/** Narrow selector: only re-renders when the current conversation's compaction state changes. */
 export function useConversationCompressing(conversationId: string | null): boolean {
   return useCompressStore((state) => Boolean(conversationId && state.byConversation[conversationId]));
 }

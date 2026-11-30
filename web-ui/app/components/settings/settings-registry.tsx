@@ -1,8 +1,6 @@
-// 页键 → 页面组件的映射。与 settings-nav.ts 同属"设置页结构层",分两个文件是
-// 有意的:nav 表保持零组件依赖(可被非 UI 模块安全引用),本文件才把 React 树拖进来。
+// Maps settings page keys to React page components (split from settings-nav.ts to keep nav zero-UI).
 //
-// 键类型用 `Record<SettingsPageKey, …>`(页键由 nav 表推导)——表里加了一页却忘了挂
-// 组件时,typecheck 当场报缺键,不会留到运行时白屏。
+// Typed as `Record<SettingsPageKey, ...>` so missing components fail at typecheck time.
 import * as React from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -34,14 +32,13 @@ import type { Settings } from "~/types";
 
 import type { SettingsPageKey } from "./settings-nav";
 
-/** 页面组件的统一入参。派发点因此只有一句 `<Component {...props} />`。 */
+/** Unified props passed to every settings page component. */
 export interface SettingsSectionProps {
   settings: Settings;
   onSettings: (settings: Settings) => void;
 }
 
-// stats 的数据不在 settings 里、由本页自取。承载形态(整页/模态)无论怎样换壳,
-// 页面的数据依赖都不必外传。
+// Stats page fetches its own data regardless of modal vs full-page shell.
 function StatsSectionHost() {
   const [stats, setStats] = React.useState<StatsPayload | null>(null);
   React.useEffect(() => {
@@ -53,8 +50,7 @@ function StatsSectionHost() {
   return <StatsSection stats={stats} />;
 }
 
-// logs 同理自取。清空动作退化为纯删除:二次确认收口在 LogsSection.clearVisible()
-// (一次确认管请求+错误两类),这里绝不能再弹一次(双弹窗)或先删后问。
+// Logs page fetches its own data; confirmation is handled inside LogsSection.clearVisible().
 function LogsSectionHost() {
   const { t } = useTranslation();
   const [logs, setLogs] = React.useState<RequestLog[]>([]);
@@ -76,7 +72,7 @@ function LogsSectionHost() {
   return <LogsSection logs={logs} onClear={clearLogs} />;
 }
 
-/** 无入参的页:闭包吞掉 props,函数体不进 jsx 泄漏 unused 符号。 */
+/** Helper for pages that take no props. */
 function DonateSectionHost() {
   return <DonateSection />;
 }
@@ -116,11 +112,8 @@ export const SETTINGS_PAGES: Record<SettingsPageKey, React.ComponentType<Setting
 };
 
 /**
- * 「列表/详情双栏、两栏各自独立滚动」的页面(见 SettingsSplit 的 scroll 模式)。宿主面板
- * (两套外壳:模态与窄屏整页)据此把内容容器从「随内容增长」(min-h-full)切成「定高占满
- * 视口」(h-full)——栏内滚动的整条高度链从这里才闭环;不在此集合的页面维持整页滚动。
- * 判据:页面主区被 SettingsSplit(scroll) 独占。语音朗读页不是——它还有整页级的
- * 「朗读过滤」,两套滚轴会打架。
+ * Pages using independent two-column scrolling (SettingsSplit scroll mode).
+ * Host shell switches these containers from min-h-full to h-full so split scroll chains work.
  */
 export const SETTINGS_DOCKED_PAGES: ReadonlySet<SettingsPageKey> = new Set([
   "assistants",

@@ -1,5 +1,5 @@
-// 流式前缀冻结的纯函数契约:晋升/回看/清零/幂等。渲染级不变式(前缀+尾部与整文
-// 渲染一致)见 markdown-streaming.test.tsx。
+// Pure-function contract for streaming prefix freezing: promote/holdback/reset/idempotency.
+// Render-level invariants live in markdown-streaming.test.tsx.
 import { describe, expect, test } from "bun:test";
 
 import {
@@ -13,35 +13,35 @@ import {
 
 const identity = (s: string) => s;
 const paragraphs = (n: number, size = 400) =>
-  Array.from({ length: n }, (_, i) => `第${i}段 ${"字".repeat(size)}`).join("\n\n");
+  Array.from({ length: n }, (_, i) => `Para ${i} ${"x".repeat(size)}`).join("\n\n");
 
 describe("advanceFrozenPrefix", () => {
-  test("尾部未超阈值不晋升", () => {
-    const content = "短".repeat(STREAM_TAIL_PROMOTE_THRESHOLD - 10);
+  test("does not promote when tail is below threshold", () => {
+    const content = "a".repeat(STREAM_TAIL_PROMOTE_THRESHOLD - 10);
     expect(advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, content, identity)).toBe(EMPTY_FROZEN_PREFIX);
   });
 
-  test("超阈值晋升完整块;生长中的末块(及其空行分隔)永不晋升", () => {
+  test("promotes completed blocks above threshold; never promotes growing last block or its blank separator", () => {
     const content = paragraphs(10);
     const next = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, content, identity);
     expect(next.raw.length).toBeGreaterThan(0);
     expect(content.startsWith(next.raw)).toBe(true);
-    // marked 把空行当独立 space token:回看 HOLDBACK=2 块 =「空行 + 生长中的末段」。
-    // 末段必须留在活动尾部,且尾部以空行分隔符开头(晋升的内容块已被空行封口)。
+    // marked emits blank lines as space tokens: HOLDBACK=2 keeps [blank line + growing last paragraph].
+    // Last paragraph stays in active tail, prefixed by the blank-line separator.
     const tail = content.slice(next.raw.length);
-    expect(tail).toContain("第9段");
-    expect(next.raw).not.toContain("第9段");
+    expect(tail).toContain("Para 9");
+    expect(next.raw).not.toContain("Para 9");
     expect(tail.startsWith("\n\n")).toBe(true);
   });
 
-  test("幂等:同一 content 重复推进结果不变(StrictMode 双调安全)", () => {
+  test("is idempotent on repeated calls with same content (StrictMode safe)", () => {
     const content = paragraphs(10);
     const once = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, content, identity);
     const twice = advanceFrozenPrefix(once, content, identity);
     expect(twice).toEqual(once);
   });
 
-  test("追加式增长:前缀单调扩张且始终是 content 字面前缀", () => {
+  test("grows prefix monotonically and always remains a literal prefix of content", () => {
     let prefix = EMPTY_FROZEN_PREFIX;
     let previousRawLength = 0;
     for (let n = 4; n <= 24; n += 4) {
@@ -54,61 +54,61 @@ describe("advanceFrozenPrefix", () => {
     expect(previousRawLength).toBeGreaterThan(0);
   });
 
-  test("content 不再以前缀开头(重新生成)→ 清零重来,不残留旧前缀", () => {
+  test("resets cleanly when content no longer starts with prefix (regeneration)", () => {
     const first = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, paragraphs(10), identity);
-    const regenerated = Array.from({ length: 10 }, (_, i) => `新${i}段 ${"新".repeat(400)}`).join(
+    const regenerated = Array.from({ length: 10 }, (_, i) => `New ${i} ${"n".repeat(400)}`).join(
       "\n\n",
     );
     const next = advanceFrozenPrefix(first, regenerated, identity);
     expect(regenerated.startsWith(next.raw)).toBe(true);
-    expect(next.raw).not.toContain("第0段");
+    expect(next.raw).not.toContain("Para 0");
   });
 
-  test("未闭合代码围栏是单块,永不被切进前缀", () => {
+  test("unclosed code fence is a single block and never split into prefix", () => {
     const content = `${paragraphs(5)}\n\n\`\`\`ts\n${"const x = 1;\n".repeat(400)}`;
     const next = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, content, identity);
     expect(next.raw).not.toContain("```");
     expect(content.slice(next.raw.length)).toContain("```ts");
   });
 
-  test("流式表格是单块,整体留在活动尾部", () => {
-    const rows = Array.from({ length: 200 }, (_, i) => `| 行${i} | 值${i} |`).join("\n");
-    const content = `${paragraphs(5)}\n\n| 列A | 列B |\n| --- | --- |\n${rows}`;
+  test("streaming table is a single block and stays whole in active tail", () => {
+    const rows = Array.from({ length: 200 }, (_, i) => `| row${i} | val${i} |`).join("\n");
+    const content = `${paragraphs(5)}\n\n| ColA | ColB |\n| --- | --- |\n${rows}`;
     const next = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, content, identity);
-    expect(next.raw).not.toContain("| 列A |");
-    expect(content.slice(next.raw.length)).toContain("| 行199 |");
+    expect(next.raw).not.toContain("| ColA |");
+    expect(content.slice(next.raw.length)).toContain("| row199 |");
   });
 
-  test("含脚注时整文单块(Streamdown 语义),不晋升且记录失败水位", () => {
-    const content = `${paragraphs(10)}\n\n引用脚注[^1]\n\n[^1]: 脚注内容`;
+  test("treats document with footnotes as a single block and records failed watermark", () => {
+    const content = `${paragraphs(10)}\n\nfootnote ref[^1]\n\n[^1]: footnote body`;
     const next = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, content, identity);
     expect(next.raw).toBe("");
     expect(next.attemptedTailLength).toBe(content.length);
   });
 
-  test("失败水位闸门:巨型单块尾部不逐帧重试块切分,涨够 RETRY_GROWTH 才再试", () => {
-    // 单个未闭合围栏 = 永远切不出可晋升块的巨型尾部(流式表格同类)
+  test("failed watermark gate: skips per-frame re-splitting until tail grows by RETRY_GROWTH", () => {
+    // Single unclosed fence = giant tail with no promotable blocks
     const fence = (lines: number) => `\`\`\`ts\n${"const x = 1;\n".repeat(lines)}`;
     const first = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, fence(400), identity);
     expect(first.raw).toBe("");
     expect(first.attemptedTailLength).toBeGreaterThan(0);
-    // 小步增长(不足 RETRY_GROWTH):原对象直接返回 = 未做任何块切分
+    // Small growth (< RETRY_GROWTH): returns same object without re-splitting
     const slightly = fence(400) + "y";
     expect(advanceFrozenPrefix(first, slightly, identity)).toBe(first);
-    // 涨够 RETRY_GROWTH:重试并刷新失败水位
+    // Growth >= RETRY_GROWTH: retries and advances failed watermark
     const grown = fence(400 + Math.ceil(STREAM_PROMOTE_RETRY_GROWTH / 13) + 1);
     const retried = advanceFrozenPrefix(first, grown, identity);
     expect(retried.attemptedTailLength).toBe(grown.length);
   });
 
-  test("晋升成功后失败水位复位", () => {
+  test("resets failed watermark after successful promotion", () => {
     const next = advanceFrozenPrefix(EMPTY_FROZEN_PREFIX, paragraphs(10), identity);
     expect(next.raw.length).toBeGreaterThan(0);
     expect(next.attemptedTailLength).toBe(0);
   });
 
-  test("processed 是各晋升段预处理产物的累积", () => {
-    const upper = (s: string) => s.replaceAll("字", "X");
+  test("accumulates preprocessed output across promoted segments", () => {
+    const upper = (s: string) => s.replaceAll("x", "X");
     let prefix = EMPTY_FROZEN_PREFIX;
     prefix = advanceFrozenPrefix(prefix, paragraphs(10), upper);
     prefix = advanceFrozenPrefix(prefix, paragraphs(20), upper);
@@ -116,8 +116,8 @@ describe("advanceFrozenPrefix", () => {
   });
 });
 
-describe("tailRenderIntervalMs(巨型尾部自适应节奏档位)", () => {
-  test("小尾部逐帧(0),8KB/32KB 分档降频,档位单调不减", () => {
+describe("tailRenderIntervalMs (adaptive throttle tiers for giant tails)", () => {
+  test("returns 0 for small tails and monotonically throttles at 8KB/32KB tiers", () => {
     expect(tailRenderIntervalMs(0)).toBe(0);
     expect(tailRenderIntervalMs(8 * 1024 - 1)).toBe(0);
     expect(tailRenderIntervalMs(8 * 1024)).toBe(160);

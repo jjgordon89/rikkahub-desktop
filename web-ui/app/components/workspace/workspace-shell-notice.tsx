@@ -9,13 +9,9 @@ import { extractErrorMessage } from "~/lib/error";
 import { openExternal } from "~/lib/external-link";
 import api from "~/services/api";
 
-// 工作区 shell 状态提醒(K3):bash 探测失败(典型:Windows 未装 Git Bash 或只有
-// 未装发行版的 WSL 启动器)时,在工作区空态页给出修复引导 + 重探入口。
-// bash 可用时组件不渲染任何内容——绝大多数用户永远不会见到它。
+// Workspace shell notice: shown on empty state when bash detection fails (renders nothing when bash is available).
 //
-// 2026-08 内嵌兜底上线后,此通知只在"系统无 bash 且内嵌 bash 正在后台首次落地"的
-// 短暂窗口出现(内嵌就绪后 getShellConfig 即命中,通知消失)。故引导重心从"下载 Git"
-// 改为进阶逃生门——指定自有 bash 路径;Git 下载降为次级,重探保留。
+// With bundled bash fallback, this only appears briefly if no system bash exists and bundled bash is initializing.
 
 const GIT_FOR_WINDOWS_URL = "https://git-scm.com/download/win";
 
@@ -25,7 +21,7 @@ interface ShellStatus {
   mountedTools: string[];
 }
 
-/** 服务端探测是进程级缓存,前端模块级镜像一份,避免每次进空态页都发请求。 */
+/** Module-level cache mirroring the server shell probe to avoid repeated requests. */
 let cachedStatus: ShellStatus | null = null;
 
 export function WorkspaceShellNotice() {
@@ -43,7 +39,7 @@ export function WorkspaceShellNotice() {
         if (!cancelled) setStatus(res.shell);
       })
       .catch(() => {
-        /* 离线/后端重启窗口:静默,不打扰空态页 */
+        /* Ignore transient offline/restart errors */
       });
     return () => {
       cancelled = true;

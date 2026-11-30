@@ -17,14 +17,13 @@ import { Switch } from "~/components/ui/switch";
 
 import { PickerErrorAlert } from "./picker-error-alert";
 
-// MCP 选择器(前端重构A2,用户拍板"MCP和拓展入口合一"):不再是输入行的独立
-// Popover 按钮,而是拓展弹层(extension-picker)里 MCP 标签页的内容面板。
+// MCP picker panel rendered inside the MCP tab of extension-picker.
 
 export interface McpPanelProps {
   disabled?: boolean;
 }
 
-/** 合一入口的徽标数据:已选中且全局启用的 MCP 服务器数 + 是否有可选服务器。 */
+/** Badge summary for the unified picker: count of selected & globally enabled MCP servers + availability. */
 export function useMcpBadge(): { count: number; hasServers: boolean } {
   const { settings, currentAssistant } = useCurrentAssistant();
   const allServers = settings?.mcpServers ?? [];
@@ -187,8 +186,8 @@ function McpPanelImpl({ disabled = false }: McpPanelProps) {
                   const toolCount = getEnabledToolsCount(server.commonOptions?.tools);
                   const expanded = expandedServerIds.has(server.id);
                   // Only globally-enabled tools surface here. A tool with global enable=false
-                  // is invisible to the user in this picker — matching the rule "设置中关闭的
-                  // 工具会话里看不见". The per-assistant override only refines among the
+                  // is invisible to the user in this picker — matching the rule "tools disabled in
+                  // settings are hidden in chat". The per-assistant override only refines among the
                   // globally-enabled set.
                   const visibleTools: McpToolOption[] = (server.commonOptions?.tools ?? []).filter(
                     (tool) => tool.enable !== false,
@@ -207,14 +206,14 @@ function McpPanelImpl({ disabled = false }: McpPanelProps) {
                           type="button"
                           onClick={() => toggleExpand(server.id)}
                           className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground hover:text-foreground"
-                          aria-label={expanded ? "收起" : "展开"}
+                          aria-label={expanded ? "Collapse" : "Expand"}
                           disabled={visibleTools.length === 0}
                           title={
                             visibleTools.length === 0
-                              ? "暂无可用工具"
+                              ? "No tools available"
                               : expanded
-                                ? "收起工具列表"
-                                : "展开工具列表"
+                                ? "Collapse tool list"
+                                : "Expand tool list"
                           }
                         >
                           {switching ? (
@@ -293,7 +292,7 @@ function McpPanelImpl({ disabled = false }: McpPanelProps) {
                                   <LoaderCircle className="size-3 animate-spin text-muted-foreground" />
                                 ) : null}
                                 <label className="flex items-center gap-1 text-micro text-muted-foreground">
-                                  <span>需要用户审核</span>
+                                  <span>Requires approval</span>
                                   <Switch
                                     size="sm"
                                     checked={effectiveNeedsApproval}
@@ -315,7 +314,7 @@ function McpPanelImpl({ disabled = false }: McpPanelProps) {
                                   />
                                 </label>
                                 <label className="flex items-center gap-1 text-micro text-muted-foreground">
-                                  <span>启用</span>
+                                  <span>Enabled</span>
                                   <Switch
                                     size="sm"
                                     checked={effectiveEnabled}
@@ -352,5 +351,5 @@ function McpPanelImpl({ disabled = false }: McpPanelProps) {
   );
 }
 
-// memo:disabled 在打字时不变,跳过重渲染。
+// memo: disabled stays stable while typing, skipping re-renders.
 export const McpPanel = React.memo(McpPanelImpl);

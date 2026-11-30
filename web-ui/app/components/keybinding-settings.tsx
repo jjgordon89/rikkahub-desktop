@@ -1,10 +1,9 @@
 /**
- * 设置页 - 个性化 - 快捷键 的快捷键表。
+ * Keyboard shortcuts table under Settings > Personalization > Shortcuts.
  *
- * 每行:功能名 | 绑定显示/录制按钮 | 重置(仅修改过时) | 启用开关。
- * 录制:点按钮进入编辑态 → 暂停全局快捷键(setHotkeysPaused)→ 按键实时采集 → 合法且无冲突即
- * 保存并退出;Esc / 失焦退出。zoomInOut 固定 Ctrl+滚轮,不可录制,只有开关。
- * 冲突:录制时 findConflict 实时比对其它已启用的绑定,冲突即红字提示并拒绝保存。
+ * Each row: action name | binding / record button | reset (when modified) | enable switch.
+ * Recording pauses global hotkeys, captures keys live, rejects conflicts via findConflict,
+ * and saves valid bindings; Esc/blur cancels. zoomInOut is fixed to Ctrl+wheel (toggle only).
  */
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -32,7 +31,7 @@ import api from "~/services/api";
 import { useSettingsStore } from "~/stores";
 import type { KeybindingAction, KeybindingEntry } from "~/types/settings";
 
-/** leading:排在快捷键表之前、同属一张行列表的行(快捷键页的 Enter 发送)。 */
+/** Optional leading rows rendered before the shortcut list (e.g. Enter-to-send toggle). */
 export function KeybindingSettings({ leading }: { leading?: React.ReactNode }) {
   const { t } = useTranslation();
   const keybindings = useSettingsStore((s) => s.settings?.keybindings);
@@ -40,7 +39,7 @@ export function KeybindingSettings({ leading }: { leading?: React.ReactNode }) {
   const [pendingKeys, setPendingKeys] = React.useState<string[]>([]);
   const [conflictAction, setConflictAction] = React.useState<KeybindingAction | null>(null);
 
-  // 合并默认 + 用户配置(用户未改的回落默认)。
+  // Merge default and user bindings (unmodified actions fall back to defaults).
   const resolved = React.useMemo<Record<KeybindingAction, KeybindingEntry>>(() => {
     const merged = {} as Record<KeybindingAction, KeybindingEntry>;
     for (const action of KEYBINDING_ORDER) {
@@ -56,7 +55,7 @@ export function KeybindingSettings({ leading }: { leading?: React.ReactNode }) {
     setConflictAction(null);
   }, []);
 
-  // 卸载时解除暂停,防止录制中切走导致全局快捷键永久失效。
+  // Resume global hotkeys on unmount so navigating away mid-recording doesn't leave them paused.
   React.useEffect(() => {
     return () => setHotkeysPaused(false);
   }, []);
@@ -69,7 +68,7 @@ export function KeybindingSettings({ leading }: { leading?: React.ReactNode }) {
     setConflictAction(null);
   };
 
-  // 后端写入后经 SSE 回推,UI 不做乐观更新;失败只需提示。
+  // Backend pushes updates via SSE (no optimistic UI update); surface errors via toast.
   const postBinding = (body: { action: KeybindingAction; keys?: string[]; enabled?: boolean }) => {
     api.post("settings/keybindings", body).catch((error: unknown) => {
       toast.error(t("settings:common.save_failed"), {
@@ -83,7 +82,7 @@ export function KeybindingSettings({ leading }: { leading?: React.ReactNode }) {
     const def = DEFAULT_KEYBINDINGS[action];
     postBinding({ action, keys: def.keys ?? [], enabled: def.enabled });
   };
-  // 后端一次原子写入同时恢复全部快捷键与 Enter 发送(同页的两类设置)。
+  // Backend atomically resets both shortcuts and Enter-to-send in a single write.
   const resetAll = async () => {
     const confirmed = await confirmDialog({
       title: t("settings:hotkeys.reset_all_confirm_title"),
@@ -148,7 +147,7 @@ export function KeybindingSettings({ leading }: { leading?: React.ReactNode }) {
             >
               <span data-settings-label="" className="text-sm font-medium">{t(`settings:hotkeys.actions.${action}`)}</span>
               <div className="flex items-center gap-2">
-                {/* 录制钮两态与输入框同语言:静止是 ghost 胶囊,录制中亮起聚焦阴影。 */}
+                {/* Record button: ghost pill at rest, focus shadow while recording. */}
                 {isEditing ? (
                   <button
                     autoFocus
@@ -218,7 +217,7 @@ export function KeybindingSettings({ leading }: { leading?: React.ReactNode }) {
         </p>
       )}
 
-      {/* 尾部动作:整页扫完快捷键后才轮到「全部恢复默认」,放头部会抢在阅读流之前。 */}
+      {/* Footer action: place Reset All after the table rather than above it. */}
       <div className="flex justify-end pt-3">
         <Button variant="ghost" size="compact" onClick={() => void resetAll()}>
           <RotateCcw />

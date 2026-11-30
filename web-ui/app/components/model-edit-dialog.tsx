@@ -52,18 +52,16 @@ const TYPE_OPTIONS: { value: ModelType; labelKey: string }[] = [
 // outputModalities="IMAGE" is acted on for OpenRouter; the rest is metadata-only —
 // kept for forward-compat. See pc-server/model-providers/index.ts.
 //
-// Issue #11: 移动端 Modality 枚举只有 TEXT/IMAGE,PC 导出含 AUDIO/VIDEO/DOCUMENT 的备份
-// 会让移动端反序列化崩溃。因此:
-// - DOCUMENT 永久移除(LLM 体系不存在"文档"模态);
-// - AUDIO/VIDEO 保留为灰显占位——保持 UI 一致性 + 为未来音视频对话能力留接口,当前不可勾选;
-// - 导出时由后端 sanitizeModelModalitiesForExport 统一剥离这三个值,老数据里的脏值也不会
-//   写进备份文件。
+// Mobile Modality enum only supports TEXT/IMAGE:
+// - DOCUMENT is removed;
+// - AUDIO/VIDEO are kept as disabled placeholders for future support;
+// - Backend sanitizeModelModalitiesForExport strips unsupported values on export.
 const MODALITY_OPTIONS: { value: ModelModality; labelKey: string; disabled?: boolean }[] = [
   { value: "TEXT", labelKey: "model_edit.modality_text" },
   { value: "IMAGE", labelKey: "model_edit.modality_image" },
   { value: "AUDIO", labelKey: "model_edit.modality_audio", disabled: true },
   { value: "VIDEO", labelKey: "model_edit.modality_video", disabled: true },
-  // DOCUMENT 永久移除:LLM 无"文档"模态
+  // DOCUMENT removed
 ];
 
 const ABILITY_OPTIONS: { value: ModelAbility; labelKey: string; hintKey: string }[] = [
@@ -95,7 +93,7 @@ export interface ModelEditDialogProps {
   mode: "add" | "edit";
   initialModel: ProviderModel;
   /**
-   * Locks the modelId input. True for models that came from 获取模型列表 — editing the ID
+   * Locks the modelId input. True for models fetched from the provider model list — editing the ID
    * would silently break upstream request routing because pc-server sends modelId verbatim
    * as the `model:` field in every request (pc-server/inference-engine/providers.ts). For manually-added
    * models the ID is editable; the user owns it.
@@ -168,8 +166,7 @@ export function ModelEditDialog({
   const [draft, setDraft] = React.useState<ProviderModel>(initialModel);
   const [tab, setTab] = React.useState<TabId>(TAB_BASIC);
   const [error, setError] = React.useState<string | null>(null);
-  // displayName 是否被用户手动编辑过(add 模式的预填跟随开关):一旦触碰永久停止跟随
-  // modelId 输入的预填,后续改 modelId 绝不覆盖用户输入的任何字符。
+  // Tracks whether user manually edited displayName in add mode; stops auto-mirroring modelId once touched.
   const [displayNameDirty, setDisplayNameDirty] = React.useState(false);
 
   // Reset draft whenever the dialog opens with a new model — critical for the "click row → edit"
@@ -193,8 +190,7 @@ export function ModelEditDialog({
 
   const update = <K extends keyof ProviderModel>(key: K, value: ProviderModel[K]) => {
     if (key === "displayName") setDisplayNameDirty(true);
-    // add 模式的预填跟随:用户没动过名字框时,modelId 每次输入都把启发式规整名同步进
-    // 名字框(所见即所得,保存的即规整名);用户一旦动手,跟随即永久关闭。
+    // Auto-fill normalized displayName from modelId in add mode until user edits displayName.
     if (key === "modelId" && mode === "add" && !displayNameDirty) {
       const suggested = prettifyModelId(String(value ?? ""));
       setDraft((current) => ({ ...current, modelId: String(value), displayName: suggested }));
@@ -624,9 +620,9 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
 
 /**
  * UI for editing `Model.providerOverwrite`. Two-state widget:
- *   - When `overwrite` is null → show a "配置供应商覆盖" button to start using one.
+ *   - When `overwrite` is null -> show a "Configure provider override" button to start using one.
  *   - When `overwrite` is set → show inline editable fields (type, name, baseUrl, apiKey)
- *     and a "清除覆盖" button to remove it.
+ *     and a "Clear override" button to remove it.
  *
  * Mirrors Android's `ProviderOverrideSettings` composable
  * (SettingProviderDetailPage.kt:1423-1565). The override merge happens server-side in
@@ -809,9 +805,8 @@ function CustomBodyRow({
 }
 
 function stringifyBodyValue(value: unknown): string {
-  // 字符串要 JSON.stringify 回显成带引号的形式("max"),与占位符 "hello" 的语法提示自洽——
-  // 否则用户输入带引号的字符串后被解析存成裸串,这里原样回显会把引号"吞掉",让人误以为没输进去。
-  // 后端 decodeCustomBodyValue 对带/不带引号都解析成同一字符串,功能不变;回显带引号也仍能被 JSON.parse 回来。
+  // JSON.stringify strings so they display quoted (e.g. "max"), matching placeholder syntax
+  // and round-tripping cleanly through JSON.parse and backend decodeCustomBodyValue.
   if (typeof value === "string") return JSON.stringify(value);
   if (value === undefined || value === null) return "";
   try {

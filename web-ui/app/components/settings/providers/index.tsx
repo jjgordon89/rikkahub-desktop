@@ -1,6 +1,6 @@
-// components/settings/providers/index.tsx — 模型 › 供应商页:左列表,右配置(连接 → 模型 → 测试 → 高级[默认收起])。
-// 详情各节拆在同目录:login-panel(订阅登录)、model-list(模型)、test-panel(测试)、common(纯函数)。
-// 本文件持有草稿与自动保存,子节只经 patchDraft 改草稿。
+// components/settings/providers/index.tsx — Models > Providers page: list on left, config on right (Connection -> Models -> Test -> Advanced [collapsed]).
+// Sub-panels live alongside: login-panel (subscription login), model-list, test-panel, common (pure helpers).
+// This file owns draft state and autosave; sub-panels mutate drafts via patchDraft.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -91,7 +91,7 @@ export function ProvidersSection({
     // every settings update because that pulls selectedId back to the default.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // 深链高亮的模型只属于深链指向的那个供应商;切到别的供应商不再高亮同名模型。
+  // Deep-link model highlight only applies to the deep-linked provider, not same-named models on other providers.
   const deepLink = React.useMemo(
     () => ({ providerId: getSettingsParam("providerId"), modelId: getSettingsParam("modelId") ?? "" }),
     [],
@@ -106,7 +106,7 @@ export function ProvidersSection({
   const [checkingBalance, setCheckingBalance] = React.useState(false);
   const [balanceResult, setBalanceResult] = React.useState("");
   const [fetchedModels, setFetchedModels] = React.useState<ProviderModel[]>([]);
-  // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
+  // R8-2: debounced autosave uses the shared hook (no dropped keystrokes during in-flight saves).
   const autosave = useAutosaveDraft(
     async () => {
       if (!draft) return;
@@ -119,7 +119,7 @@ export function ProvidersSection({
   );
   const lastSelectedRef = React.useRef(selectedId);
 
-  // 「高级设置」展开态:切换供应商不收起,离开本页(重挂载)复位为收起。
+  // Advanced section expansion: persists across provider switches, resets to collapsed on unmount.
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
   // providersRef lets this realignment effect read the freshest providers list without
   // depending on settings.providers — otherwise every autosave → onSettings round-trip
@@ -140,10 +140,9 @@ export function ProvidersSection({
     }
   }, [selectedId]);
 
-  // 登录/登出是服务端写路径(commitLogin 置 enabled=true 并铺入捆绑模型,logoutProvider 置
-  // enabled=false 剥 oauth),而 draft 刻意不随 SSE 刷新(防键击被覆盖)。只在登录态翻转
-  // 这一离散时刻把 draft 重新对齐服务端真值,否则模型列表/启用开关要等重新选中才更新,
-  // 且后续自动保存会把过期的 enabled 回写。
+  // Login/logout are server-side writes (commitLogin sets enabled=true and seeds bundled models; logoutProvider
+  // sets enabled=false and strips oauth), while draft intentionally ignores SSE refreshes to protect typing.
+  // Realign draft with server truth only when login state flips so model list/enabled stay current.
   const signedIn = selected?.oauthStatus?.signedIn === true;
   const lastSignedInRef = React.useRef(signedIn);
   React.useEffect(() => {
@@ -151,10 +150,8 @@ export function ProvidersSection({
     lastSignedInRef.current = signedIn;
     if (!selected) return;
     setDraft(clone(selected));
-    // discard 而非 reset:reset 会把防抖窗口内的脏编辑「补发」出去,而此处的补发拿到的
-    // 仍是上一次渲染的 save 闭包(setDraft 尚未重渲染),POST 的是登录前的旧 draft——
-    // 服务端护栏只保护 oauth/authMode,models/enabled 会被旧值覆盖(刚登录铺好的捆绑
-    // 模型丢失、enabled 可能被写回 false)。登录态翻转即以服务端真值为准,旧编辑必须丢弃。
+    // Use discard instead of reset: flushing here would POST the pre-login draft closure and overwrite
+    // newly seeded models/enabled. On login state flip, server truth wins and pending edits must be discarded.
     void autosave.discard();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signedIn, selected?.id]);
@@ -171,10 +168,10 @@ export function ProvidersSection({
     autosave.markDirty();
     setDraft((current) => (current ? { ...current, ...patch } : current));
   };
-  // 测试/查余额前的"确保服务端拿到当前草稿"。force:与原实现一致,无条件落一次。
+  // Ensure server has the current draft before testing or checking balance (force saves unconditionally).
   const save = () => autosave.saveNow({ force: true });
   const fetchModels = async () => {
-    // 订阅供应商:凭据在服务端 oauth 里,前端 apiKey 恒空——闸门看 oauthStatus 而非 apiKey。
+    // Subscription providers store credentials in server-side oauth (frontend apiKey is empty) — check oauthStatus.
     if (draft.authMode !== "oauth" && !textValue(draft.apiKey).trim()) {
       toast.error(t("settings:providers.key_required_fetch"));
       return;
@@ -198,18 +195,18 @@ export function ProvidersSection({
     }
   };
   const handleToggleEnabled = async (enabled: boolean) => {
-    // 关闭：直接关
+    // Turning off: disable directly
     if (!enabled) {
       patchDraft({ enabled: false });
       return;
     }
-    // 已有已启用模型（历史 / 用户此前已勾选）：直接启用，不自动拉取
+    // Already has enabled models: enable directly without auto-fetching
     if ((draft.models ?? []).length > 0) {
       patchDraft({ enabled: true });
       return;
     }
-    // 空列表：先持久化当前配置（让服务端拿到最新 baseUrl / apiKey），再拉取上游模型
-    // 订阅供应商:凭据在服务端 oauth 里,前端 apiKey 恒空——闸门看 oauthStatus 而非 apiKey。
+    // Empty list: persist current config first so server has latest baseUrl/apiKey, then fetch upstream models
+    // Subscription providers store credentials in server-side oauth (frontend apiKey is empty) — check oauthStatus.
     if (draft.authMode !== "oauth" && !textValue(draft.apiKey).trim()) {
       toast.error(t("settings:providers.key_required_enable"));
       return;
@@ -225,7 +222,7 @@ export function ProvidersSection({
         toast.error(t("settings:providers.no_models_enable"));
         return;
       }
-      // 与单个勾选时一致地分类 CHAT / IMAGE / EMBEDDING
+      // Classify CHAT / IMAGE / EMBEDDING consistently with single-item toggle
 
 
       const models = result.models.map(applyAutoModelType);
@@ -234,7 +231,7 @@ export function ProvidersSection({
       patchDraft({ enabled: true, models });
       toast.success(t("settings:providers.enabled_models", { count: models.length }));
     } catch (error) {
-      // 不 patch enabled —— 保持关闭
+      // Do not patch enabled — keep disabled
       toast.error(error instanceof Error ? error.message : t("settings:providers.enable_fetch_failed"));
     } finally {
       setFetchingModels(false);
@@ -269,9 +266,8 @@ export function ProvidersSection({
     setSelectedId(next.id);
     toast.success(t("settings:providers.added"));
   };
-  // 复制供应商:克隆配置(新 id、「原名 (N)」序号后缀)。oauthStatus 是服务端安全视图、
-  // authMode=oauth 行的凭据在服务端(前端不可见也带不走)——副本一律剥成普通 apiKey 形态,
-  // 订阅登录态不克隆(登录是账号绑定,克隆一份"假已登录"只会制造疑难杂症)。
+  // Duplicate provider: clone config with new id and "Name (N)" suffix. Strip oauth/subscription login
+  // state into a plain apiKey copy since OAuth credentials are server-side and account-bound.
   const copyProviderById = async (targetId: string) => {
     const target = settings.providers.find((provider) => provider.id === targetId);
     if (!target) return;
@@ -303,7 +299,7 @@ export function ProvidersSection({
   };
 
   const isOauth = draft.authMode === "oauth";
-  // 收起时高级区里有非默认配置就亮小圆点,免得默认折叠把用户自己的配置藏起来。
+  // Show an indicator dot when collapsed if any advanced field has a non-default value.
   const advancedAttention =
     providerHeaders.some((header) => header.key.trim() !== "") ||
     (!isOauth &&
@@ -316,14 +312,13 @@ export function ProvidersSection({
   const resultPathValid = isBalanceResultPathValid(textValue(balanceOption.resultPath));
 
   const changeKind = (value: ProviderKind, useResponseApi?: boolean) => {
-    // 类型切换也是编辑,必须置脏,否则永不自动保存(复审 F3 补获)
+    // Switching API type is an edit and must mark dirty so autosave persists it
     autosave.markDirty();
     const next: ProviderProfile = {
       ...normalizeKindPatch(draft, value),
       ...(useResponseApi !== undefined ? { useResponseApi } : {}),
     };
-    // 按登记表/协议默认换算过地址时告知用户去向;自定义地址不动则不打扰。端点尾缀在折叠区里,
-    // 被静默归位时一并说明。
+    // Notify user when base URL (or collapsed path suffix) is auto-updated; stay quiet for custom URLs.
     const baseChanged = next.baseUrl !== textValue(draft.baseUrl) && textValue(draft.baseUrl) !== "";
     const pathReset = hasCustomEndpointPath(draft);
     if (baseChanged || pathReset) {
@@ -339,7 +334,7 @@ export function ProvidersSection({
     setDraft(next);
   };
 
-  // 已是 OpenAI 格式时只换协议(地址、尾缀都不动);从别的格式进来走完整的格式切换。
+  // Already OpenAI format: only switch protocol (keep URL/path); otherwise run full format switch.
   const selectOpenAiFormat = (useResponseApi: boolean) => {
     if (kind !== "openai") {
       changeKind("openai", useResponseApi);
@@ -379,13 +374,13 @@ export function ProvidersSection({
       : { value, label: t(KIND_LABEL_KEYS[value]) },
   );
 
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。至少保留一个供应商。
+  // Delete from list row (context menu / hover "...") by row id. At least one provider must remain.
   const deleteProviderById = async (targetId: string) => {
     if (settings.providers.length <= 1) return;
     const target = settings.providers.find((item) => item.id === targetId);
     if (!target) return;
     if (!(await confirmDialog({ title: t("settings:providers.delete_confirm", { name: target.name }), danger: true }))) return;
-    // 防复活:仅当删的是正在编辑的那条才 discard(丢脏编辑+等在飞保存,DELETE 不与迟到 POST 乱序)。
+    // Prevent resurrection: discard pending edits if deleting the currently edited provider.
     const removingActive = draft.id === targetId;
     if (removingActive) await autosave.discard();
     await api.delete(`settings/provider/${encodeURIComponent(targetId)}`);
@@ -395,7 +390,7 @@ export function ProvidersSection({
       nextId = providers[0]?.id ?? "";
       return { providers };
     });
-    // 删的是当前编辑行:选中下一个;删的是别的行:选中保持不动。
+    // If deleting the selected row, select the next one; otherwise keep current selection.
     if (removingActive) setSelectedId(nextId);
     toast.success(t("settings:providers.deleted"));
   };
@@ -416,7 +411,7 @@ export function ProvidersSection({
               onMove={moveProvider}
               actions={[
                 copyRowAction(() => copyProviderById(provider.id)),
-                // 至少保留一个供应商:只剩一个时不给删除(菜单项在、点了却没有反应)。
+                // Keep at least one provider: disable delete when only one remains.
                 ...(settings.providers.length > 1
                   ? [deleteRowAction(() => deleteProviderById(provider.id))]
                   : []),
@@ -491,10 +486,8 @@ export function ProvidersSection({
               </>
             ) : null}
             {isOauth ? (
-              // 登录态读 SSE 真值(selected)而非 draft:draft 只在切换供应商/登录态翻转时重对齐,
-              // 用 draft 会让卡片在登出/登录后仍停留在旧状态。
-              // key 绑 provider.id:切换供应商时强制重挂载,清掉上次残留的 manualCode/textInput/
-              // 已打开授权 URL 等瞬态——否则 A 供应商输入的授权码会带进 B 的登录框。
+              // Read login state from SSE truth (selected), not draft. Key on provider.id to force remount on switch
+              // and clear transient manualCode/textInput/auth URL state.
               draft.id === "google-gemini-oauth" || draft.id === "2b6c1f84-73ad-4e35-b0c7-1a9e4d5f8c21" ? (
                 <MultiAccountPool key={(selected ?? draft).id} provider={selected ?? draft} accountType="gemini" />
               ) : draft.id === "7ce7e322-b995-4b0c-9d48-42e08dcfcdda" || draft.name.toLowerCase() === "codex" ? (
@@ -513,7 +506,7 @@ export function ProvidersSection({
               <SettingsField
                 label="API Key"
                 hint={t("settings:providers.api_key_multi_hint", {
-                  defaultValue: "支持输入多个 API Key (英文逗号或换行分隔)，请求时自动按 Round-Robin / LRU 轮询使用",
+                  defaultValue: "Supports multiple API keys (separated by commas or newlines), rotated automatically via Round-Robin / LRU",
                 })}
                 trailing={
                   getKeyUrl ? (
@@ -532,7 +525,7 @@ export function ProvidersSection({
                 <PasswordInput
                   value={textValue(draft.apiKey)}
                   onChange={(apiKey) => patchDraft({ apiKey })}
-                  placeholder="sk-... (支持多个 Key，以英文逗号或换行分隔)"
+                  placeholder="sk-... (multiple keys supported, separated by commas or newlines)"
                 />
               </SettingsField>
             )}
@@ -561,8 +554,7 @@ export function ProvidersSection({
           <SettingsAdvancedSection open={advancedOpen} onOpenChange={setAdvancedOpen} attention={advancedAttention}>
             <SettingsRows>
               {!isOauth && kind === "openai" ? (
-                // 尾缀随所选协议绑定字段(对齐安卓 ProviderConfigure):Chat Completions→
-                // chatCompletionsPath,Responses API→responsesPath。
+                // Path suffix binds to the selected protocol: Chat Completions -> chatCompletionsPath, Responses API -> responsesPath.
                 <div className="py-3">
                   <SettingsField
                     label={
@@ -691,7 +683,7 @@ export function ProvidersSection({
                   </div>
                 ) : null}
               </SettingsSwitchRow>
-              {/* 供应商级自定义请求头(对齐 APP #1952):全类型通用,三层链最底层。 */}
+              {/* Provider-level custom headers (aligned with APP #1952): applies to all types, base layer of 3-tier chain. */}
               <div className="py-3">
                 <SettingsKeyValueList
                   label={t("settings:providers.custom_headers_title")}

@@ -1,31 +1,22 @@
-// 字体链组合与"中文字体覆盖"机制(root.tsx 与 font-picker 共用,保持单一事实源)。
-//
-// 背景:中英文分别设置(Word 式)最初的实现是把中文字体插到英文链"主字体之后、兜底之前"。
-// 该做法有一个无解的前提假设——链首英文字体不含中文字形。一旦用户把界面/英文字体设成
-// 任何覆盖中文的字体(HarmonyOS Sans SC、微软雅黑、Noto Sans SC 等),中文字形会被链首
-// 直接消化,插在后面的"中文字体"永远轮不到(探针 probe-cjk-merge.mjs 实证)。
-//
-// 根治方案:unicode-range 覆盖字体。为选定的中文字体注入一个合成 @font-face 族
-// (unicode-range 仅覆盖 CJK 码位),把它放在链首:
-//   - 中文字形:命中合成族 → 渲染选定的中文字体;
-//   - 拉丁字形:不在 unicode-range 内 → 穿透到英文字体。
-// 这样无论英文字体是否覆盖中文,中文字体都精确生效,英文字形也绝不被中文字体污染。
-// @font-face 注入见 font-face-injector.tsx;这里只负责纯函数部分。
+// Font chain composition and CJK unicode-range override (shared by root.tsx and font-picker).
+// Injects a synthetic @font-face family restricted to CJK code points at the head of the font chain,
+// so CJK glyphs always use the chosen CJK font while Latin glyphs fall through to the base font.
+// See font-face-injector.tsx for @font-face injection; this module contains pure helpers.
 
 import type { FontEntry } from "~/types/font";
 
-/** CJK 覆盖的码位:标点/假名/注音、扩展A、基本区、兼容表意、竖排形式、全角形式。 */
+/** CJK unicode-range: punctuation/kana/bopomofo, Ext A, Unified, Compatibility, vertical & fullwidth forms. */
 export const CJK_UNICODE_RANGE =
   "U+2E80-303F, U+3040-33FF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF";
 
-/** 界面字体的中文覆盖合成族名(root.tsx 与设置页预览共用)。 */
+/** Synthetic CJK override family name for UI font (shared by root.tsx and settings preview). */
 export const UI_CJK_OVERRIDE_FAMILY = "rikkahub-cjk-ui";
-/** 对话字体的中文覆盖合成族名。 */
+/** Synthetic CJK override family name for chat font. */
 export const CHAT_CJK_OVERRIDE_FAMILY = "rikkahub-cjk-chat";
 
 /**
- * 宽松匹配 catalog 条目:容忍老版本存下来的 value(可能是 id、family 名、cssName
- * 或抽 i18n key 前的中文 label)。font-picker 与 font-face-injector 共用。
+ * Loosely matches a catalog entry against legacy saved values (id, family, cssName, or legacy label).
+ * Shared by font-picker and font-face-injector.
  */
 export function entryMatches(
   entry: { id: string; label?: string; legacyLabel?: string; cssName?: string },
@@ -41,8 +32,8 @@ export function entryMatches(
 }
 
 /**
- * 组合最终 font-family 链:设了中文字体 → 合成覆盖族置于链首;否则原链返回。
- * baseChain 为空时(英文未设且无默认链)返回空,由调用方决定兜底。
+ * Composes the final font-family chain: prepends the synthetic CJK override family if set.
+ * Returns empty string when baseChain is empty and no CJK font is set.
  */
 export function composeFontChain(
   baseChain: string,
@@ -55,7 +46,7 @@ export function composeFontChain(
   return `"${cjkOverrideFamily}", ${base}`;
 }
 
-/** family 链里的 generic 关键字与 var() 引用,不能作为 local() 源。 */
+/** Generic family keywords and var() references that cannot be used in local(). */
 const NON_LOCAL_SOURCES = new Set([
   "serif",
   "sans-serif",
@@ -72,7 +63,7 @@ const NON_LOCAL_SOURCES = new Set([
   "ui-rounded",
 ]);
 
-/** 从 family 链提取可作 local() 源的具体字体名(剥引号、跳过 generic 与 var())。 */
+/** Extracts concrete font names for local() from a family chain (strips quotes, skips generic/var()). */
 function localSourcesFromChain(familyChain: string): string[] {
   return familyChain
     .split(",")
@@ -81,12 +72,10 @@ function localSourcesFromChain(familyChain: string): string[] {
 }
 
 /**
- * 为选定的中文字体生成覆盖 @font-face 规则(可能多条,多字重字体一重一条)。
- * - 文件字体(builtin/custom):src: url(字体文件),按字重出规则,浏览器按需懒加载;
- * - 系统字体:src: local(族名),font-weight 100 900 让单条规则匹配所有字重
- *   (粗体由系统在该族内选面或合成,与直接使用该族名的行为一致);
- * - 通用栈(无具体字体文件/族名可指):退化为 local() 具体名列表;全 generic 时返回空
- *   ——覆盖族不存在,链自然穿透到英文字体,行为等同"未设置中文字体"。
+ * Generates @font-face override rules for the chosen CJK font:
+ * - File fonts (builtin/custom): one url() rule per weight (lazy-loaded by browser);
+ * - System fonts: single local() rule with font-weight 100 900;
+ * - Generic stack fallback: local() list of concrete names, or empty if all generic.
  */
 export function buildCjkOverrideCss(
   overrideFamily: string,

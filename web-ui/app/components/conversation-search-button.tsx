@@ -62,7 +62,7 @@ function formatRelativeTime(updateAt: number, t: (key: string) => string): strin
 export function ConversationSearchButton({ onSelect }: ConversationSearchButtonProps) {
   const { t } = useTranslation();
   const [open, setOpen] = React.useState(false);
-  // 响应 Ctrl+Shift+F 快捷键(useHotkeys 匹配后派发事件)。仅在按钮渲染(会话侧边栏挂载)时生效。
+  // Responds to Ctrl+Shift+F (dispatched by useHotkeys) while the sidebar button is mounted.
   React.useEffect(() => {
     return onHotkeyAction("searchConversations", () => setOpen(true));
   }, []);

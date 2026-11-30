@@ -28,16 +28,16 @@ import {
   DropdownMenuSubTrigger,
 } from "~/components/ui/dropdown-menu";
 
-// 思考强度(前端重构R2,对齐参考项目):不再是弹层底部的滑杆折叠区,而是模型级联
-// 菜单里的一个子菜单项(ReasoningSubmenu)——父行显示"思考强度 · 当前档",子菜单
-// 是单选列表。Radix DropdownMenuSub 原生处理子菜单定位与碰撞翻转,彻底规避了
-// 旧方案滑杆撑高弹层导致超出窗口顶部的 bug。模型胶囊经 useCurrentReasoningLabel
-// 显示"模型名 · 强度"后缀。
+// Reasoning effort picker (R2): submenu item (ReasoningSubmenu) inside the model dropdown
+// using Radix DropdownMenuSub for positioning/collision handling; model pill appends effort
+// via useCurrentReasoningLabel.
+
+
 
 type ReasoningLevel = "off" | "auto" | "low" | "medium" | "high" | "xhigh" | "max";
 
-/** 持久化值与 locale 键的归一边界：数据层允许大写枚举（AUTO/OFF…，与 Android 对齐的
- *  存储格式，跨端备份依赖它），展示层所有键拼接与档位对比必须先过这里。 */
+/** Normalization boundary between persisted uppercase enums (AUTO/OFF..., Android-compatible)
+ *  and lowercase locale keys / UI comparisons. */
 function normalizeLevel(level: string | null | undefined): ReasoningLevel | null {
   const normalized = String(level ?? "").toLowerCase();
   return (REASONING_LEVELS as readonly string[]).includes(normalized)
@@ -93,7 +93,7 @@ function useReasoningPresets(): ReasoningPreset[] {
   );
 }
 
-/** 当前思考强度的展示标签;模型不支持推理时返回 null(模型胶囊隐藏后缀)。 */
+/** Display label for current reasoning effort; returns null if model does not support reasoning. */
 export function useCurrentReasoningLabel(): string | null {
   const { t } = useTranslation("input");
   const { currentAssistant } = useCurrentAssistant();
@@ -107,7 +107,7 @@ export interface ReasoningSubmenuProps {
   disabled?: boolean;
 }
 
-/** 模型级联菜单里的思考强度子菜单(参考项目 ModelSelector 的 thinkingMenuItem 形态)。 */
+/** Reasoning effort submenu inside the model selector dropdown. */
 export function ReasoningSubmenu({ disabled = false }: ReasoningSubmenuProps) {
   const { t } = useTranslation("input");
   const { currentAssistant } = useCurrentAssistant();

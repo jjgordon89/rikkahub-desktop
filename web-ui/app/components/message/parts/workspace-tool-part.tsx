@@ -39,16 +39,13 @@ import type { ToolPart as UIToolPart } from "~/types";
 
 import { ControlledChainOfThoughtStep } from "../chain-of-thought";
 
-// 工作区工具渲染器(M2-3,方案 §4.3;2026-09-05 抽屉合并修订)。可见性分层:
-// - read(只读侦察)留在思维链折叠组(tool-part.tsx 只借本模块的标题/图标);
-// - write/edit/bash 运行中/成功:思维链折叠组内的动作步骤(WorkspaceActionStep),
-//   连续调用共享一张大卡,靠滑动窗口收敛纵向空间;
-// - write/edit/bash 终局失败(被拒/错误/非零退出):由 message-part.tsx 抽出为
-//   顶层动作卡(WorkspaceActionCard),红色状态常驻——"抽出"=需要用户注意。
-// 渲染 100% 由 part 数据驱动(input/output/metadata.workspace),无前端私有状态;
-// 纯数据模型(kind 注册表/args/details 抽取/失败判定)在 lib/workspace-tool-model.ts。
+// Workspace tool renderer. Visibility tiers:
+// - read: stays in the collapsible thinking group (tool-part.tsx borrows title/icon);
+// - write/edit/bash running/succeeded: rendered as WorkspaceActionStep inside the group;
+// - write/edit/bash failed (denied/error/non-zero exit): promoted to top-level WorkspaceActionCard.
+// Rendering is purely driven by part data; pure data model lives in lib/workspace-tool-model.ts.
 
-/** read 徽标文案:offset/limit 存在时标注读取窗口。 */
+/** Badge text for read tool showing offset/limit window when present. */
 export function readRangeBadge(args: Record<string, unknown>, t: TFunction): string | null {
   const offset = num(args, "offset");
   const limit = num(args, "limit");
@@ -58,9 +55,7 @@ export function readRangeBadge(args: Record<string, unknown>, t: TFunction): str
   return null;
 }
 
-/** 兜底检索工具(grep/find/ls,bash 不可用时挂载,恒只读)的步骤标题;
- *  不注册进 KIND_BY_TOOL_NAME——它们与 read 同属侦察类,留在思维链折叠组,
- *  只需要标题/图标定制(tool-part.tsx 调用)。非这三个工具返回 null。 */
+/** Step title for fallback read-only search tools (grep/find/ls); returns null for other tools. */
 export function workspaceReconTitle(toolName: string, input: string, t: TFunction): string | null {
   if (toolName === "grep") {
     const pattern = str(parseArgs(input), "pattern") ?? "";
@@ -77,7 +72,7 @@ export function workspaceReconTitle(toolName: string, input: string, t: TFunctio
   return null;
 }
 
-/** 思维链折叠组里 read 步骤的标题(tool-part.tsx getToolTitle 调用)。 */
+/** Step title for read tool inside the thinking group. */
 export function workspaceReadTitle(toolName: string, input: string, t: TFunction): string | null {
   if (workspaceToolKind(toolName) !== "read") return null;
   const args = parseArgs(input);
@@ -87,7 +82,7 @@ export function workspaceReadTitle(toolName: string, input: string, t: TFunction
   return range ? `${base} (${range})` : base;
 }
 
-/** 导出图/分享的工具卡可读标签(§9.8:至少 $ 命令与 diff 摘要)。 */
+/** Readable label for exported images / sharing (includes $ command or diff summary). */
 export function workspaceToolExportLabel(tool: UIToolPart, t: TFunction): string | null {
   const kind = workspaceToolKind(tool.toolName);
   if (!kind) return null;
@@ -103,7 +98,7 @@ export function workspaceToolExportLabel(tool: UIToolPart, t: TFunction): string
   return stats ? `${base} (+${stats.added} -${stats.removed})` : base;
 }
 
-// ===== 动作卡/动作步骤共享的视图模型(同一动作两种容器,派生值必须同源) =====
+// ===== Shared view model for WorkspaceActionCard and WorkspaceActionStep =====
 
 interface WorkspaceActionView {
   t: TFunction;
@@ -135,13 +130,9 @@ function useWorkspaceActionView(
 
   const model = React.useMemo(() => buildWorkspaceActionModel(tool), [tool]);
   const running = Boolean(loading) && !model.finished;
-  // 域3-1:运行耗时。起点=工具卡自己的建卡戳(终局戳=结果落地,issue #59:不再随
-  // 整条消息的流式墙钟涨),无戳的历史数据回退消息级 createdAt→finishedAt 旧口径。
-  // live=running(消息级 loading,不带 output 门——bash 流式中已有输出仍在跑)。
+  // Elapsed duration anchored to the tool part timestamps (falls back to message timestamps for legacy data).
   const elapsedSeconds = useToolElapsedSeconds(tool, messageCreatedAt, messageFinishedAt, running);
-  // 自动折叠(2.0.0 内测,与思维链一致):执行中保持展开,终局后自动收起,压住长会话
-  // 纵向空间;历史消息挂载时 running=false 直接收起。用户点过 chevron 后(userExpanded
-  // 非 null)以用户选择为准,不再自动干预。
+  // Auto-collapse: stay expanded while running, collapse on completion unless user toggled manually.
   const [userExpanded, setUserExpanded] = React.useState<boolean | null>(null);
   const expanded = userExpanded ?? running;
 
@@ -155,7 +146,7 @@ function useWorkspaceActionView(
     return match ? Number(match[1]) : null;
   }, [model.text]);
 
-  // H7:标题遵循全应用"工具名:操作对象"规则(同 联网搜索:词 / 加载技能:名)。
+  // Title follows app-wide "Tool: target" convention.
   const title =
     model.kind === "bash"
       ? command
@@ -191,7 +182,7 @@ function useWorkspaceActionView(
   };
 }
 
-/** 展开区正文(卡/步骤共用):denied/error 分支仅失败卡可达(失败即抽出,不进链)。 */
+/** Expanded body shared by card and step (denied/error only reached by promoted failed cards). */
 function WorkspaceActionBody({ view }: { view: WorkspaceActionView }) {
   const { t, model, running, diff, path } = view;
   if (model.denied) {
@@ -221,7 +212,7 @@ function WorkspaceActionBody({ view }: { view: WorkspaceActionView }) {
   return <WriteBodyPreview content={str(model.args, "content") ?? ""} path={path} t={t} />;
 }
 
-/** 全量详情抽屉(卡/步骤共用):参数/DiffView/写入正文/结果/错误/patch。 */
+/** Full detail drawer shared by card and step: args, DiffView, written content, output, error, patch. */
 function WorkspaceActionDrawer({ view, toolName }: { view: WorkspaceActionView; toolName: string }) {
   const { t, model, drawerOpen, setDrawerOpen, path, command, diff, patch, title } = view;
   const writeContent = model.kind === "write" ? (str(model.args, "content") ?? "") : null;
@@ -239,8 +230,7 @@ function WorkspaceActionDrawer({ view, toolName }: { view: WorkspaceActionView; 
         {model.kind === "edit" && diff ? <DiffView diff={diff} className="rounded-md border" /> : null}
         {writeContent !== null ? (
           <div className="overflow-hidden rounded-md border bg-muted/20">
-            {/* 高亮体无外壳,抽屉自备边框容器(pre 沿用默认 p-3 内边距,仅收字号);
-                复制仍走抽屉原 CopyButton(贴容器右上) */}
+            {/* Highlighted code without outer card chrome; drawer provides border and CopyButton */}
             <HighlightedCode
               code={writeContent}
               language={languageForPath(path)}
@@ -292,7 +282,7 @@ function WorkspaceActionDrawer({ view, toolName }: { view: WorkspaceActionView; 
   );
 }
 
-/** 详情入口(卡/步骤头部共用):停止冒泡,不触发行开合。 */
+/** Detail drawer trigger button (stops propagation to avoid toggling row). */
 function OpenDetailsButton({ view }: { view: WorkspaceActionView }) {
   return (
     <span
@@ -309,9 +299,7 @@ function OpenDetailsButton({ view }: { view: WorkspaceActionView }) {
   );
 }
 
-/** 耗时徽章(域3-1):与思维链"思考了 xx 秒"同一枚小字徽章,tabular-nums 防数字抖动。
- *  字体跟随上下文(消息内=对话字体);数值徽章刻意不用等宽——"xx 秒"是界面文字不是代码,
- *  tabular-nums 已保证数字列对齐,等宽反而与对话正文形成第二种观感(与工具卡标题同理)。 */
+/** Elapsed duration badge using tabular-nums in the chat font. */
 export function ElapsedBadge({ seconds, running }: { seconds: number; running: boolean }) {
   const { t } = useTranslation("message");
   return (
@@ -346,7 +334,7 @@ function ActionStatBadges({ view }: { view: WorkspaceActionView }) {
   );
 }
 
-// ===== 顶层动作卡(抽屉合并修订后仅终局失败的动作到达;红色状态常驻,收起也可见) =====
+// ===== Top-level action card (promoted on terminal failure; persistent red status) =====
 
 const WRITE_PREVIEW_LINES = 12;
 
@@ -375,7 +363,7 @@ export function WorkspaceActionCard({
   return (
     <>
       <div className="relative my-2 overflow-hidden rounded-xl border border-border/70 bg-card shadow-sm">
-        {/* 运行中:左侧细进度条脉动(方案 §4.3);完成后收敛为头部图标状态 */}
+        {/* Pulsing left progress bar while running */}
         {running ? <span className="absolute inset-y-0 left-0 w-0.5 animate-pulse bg-primary" aria-hidden /> : null}
         <button
           type="button"
@@ -428,11 +416,9 @@ export function WorkspaceActionCard({
   );
 }
 
-// ===== 思维链折叠组内的动作步骤(运行中/成功;失败由分组层抽出成顶层卡) =====
+// ===== Action step inside collapsible thinking group (running/succeeded) =====
 
-/** 与动作卡同一视图模型:行=类型图标+标题+diff/bytes 徽标+详情入口;行点击开合
- *  内容区(edit=DiffView/bash=实时终端/write=正文预览)。自动开合与动作卡一致:
- *  运行中展开(链尾实时可见),终局自动收起,用户点过以用户选择为准。 */
+/** Action step sharing the card view model; expands while running and auto-collapses on completion. */
 export function WorkspaceActionStep({
   tool,
   loading,
@@ -511,9 +497,7 @@ function WriteBodyPreview({ content, path, t }: { content: string; path: string;
   if (!content) return <div className="px-3 py-2 text-xs text-muted-foreground">{t("workspace_tool.no_output")}</div>;
   return (
     <div>
-      {/* 写入正文按路径推断语言走 shiki 高亮(字体/配色与正文代码块同源),但工具卡
-          不套正文代码块的卡片外壳/头部/按钮——布局保持工具卡自己的紧凑形态
-          (px-3 py-2 / 12px,字号内边距经 preClassName 落在 pre 本体)。 */}
+      {/* Highlight written content via shiki without full CodeBlock chrome to keep compact tool card layout */}
       <HighlightedCode
         code={preview}
         language={languageForPath(path)}
@@ -530,7 +514,7 @@ function WriteBodyPreview({ content, path, t }: { content: string; path: string;
   );
 }
 
-// ===== 审批卡片(琥珀色左边条,完整展示将执行的命令/写入路径,方案 §4.3) =====
+// ===== Approval card (amber left bar, shows full command/path before execution) =====
 
 export function WorkspaceApprovalCard({
   tool,
@@ -549,12 +533,10 @@ export function WorkspaceApprovalCard({
   const args = React.useMemo(() => parseArgs(tool.input), [tool.input]);
   const command = str(args, "command");
   const path = str(args, "path");
-  // 审批缘由(后端 workspace/approval.ts 终局判定给出:危险命令说明/区外写入目标)。
-  // "默认权限"档下用户只会在不安全操作时见到审批卡,必须告诉他为什么被拦。
+  // Reason from backend approval gate explaining why this operation requires confirmation.
   const pendingReason = tool.approvalState.type === "pending" ? (tool.approvalState.reason ?? "") : "";
 
-  // 域4-2(3E):拒绝改走应用内 Dialog,理由可空;理由回传链路(denied approvalState.reason
-  //  → 模型)不变。open 状态挂在卡片上,onConfirm 收到理由才真正下发 denied。
+  // Deny uses an in-app Dialog with optional reason; dispatches denied only on confirm.
   const [denyDialogOpen, setDenyDialogOpen] = React.useState(false);
 
   const handleApprove = async () => {
@@ -598,7 +580,7 @@ export function WorkspaceApprovalCard({
         </div>
       </div>
 
-      {/* 完整展示将执行的命令/路径:审批决策必须基于完整信息,不截断关键载荷 */}
+      {/* Show full command/path without truncation for informed approval */}
       <pre className="mx-4 mt-3 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border/50 bg-background/70 px-3 py-2 font-mono text-xs">
         {kind === "bash" ? `$ ${command ?? ""}` : (path ?? "")}
       </pre>

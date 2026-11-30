@@ -1,7 +1,5 @@
-// components/settings/data/remote.tsx — 远端备份(WebDAV / S3)共用件:操作按钮 + 进度 + 远端列表。
-// 两种远端的操作语义完全相同,只差端点前缀与文案——差异登记在 REMOTE_BACKUP_KINDS,新增一种远端
-// = 加一行登记 + 后端同构端点,不再复制一整套处理函数。长任务状态在 backup-task-store(模块级),
-// 切页再回来进度与禁用态仍在。
+// components/settings/data/remote.tsx — Shared remote backup UI (WebDAV / S3): actions, progress, and file list.
+// Provider differences live in REMOTE_BACKUP_KINDS; long-running task state persists in backup-task-store.
 
 import { useTranslation } from "react-i18next";
 import { Check, Download, Loader2, RefreshCw, Trash2, Upload } from "lucide-react";
@@ -17,7 +15,7 @@ import { SettingsEmpty, SettingsRow, SettingsRows } from "~/components/settings/
 import { BackupProgress } from "~/components/settings/data/progress";
 import { warnIfNoSchema } from "~/components/settings/data/android-compat";
 
-/** 一种远端的端点前缀与文案键。端点:`data/<prefix>/{list,test,delete}`、`/api/data/<prefix>/{backup,restore}/stream`。 */
+/** Endpoint prefix and i18n keys for a remote backup kind (`data/<prefix>/{list,test,delete}`, `/api/data/<prefix>/{backup,restore}/stream`). */
 interface RemoteBackupKindSpec {
   prefix: string;
   keys: {
@@ -70,7 +68,7 @@ const REMOTE_BACKUP_KINDS: Record<RemoteKind, RemoteBackupKindSpec> = {
   },
 };
 
-/** 读备份 SSE(progress / done / error 三种事件),返回 done 事件的数据。 */
+/** Read backup SSE stream (progress / done / error) and resolve with the done payload. */
 export async function consumeBackupSse(
   url: string,
   onProgress: (message: string, percent: number) => void,
@@ -121,8 +119,8 @@ export async function consumeBackupSse(
 }
 
 /**
- * 远端备份的操作区:测试连接 / 刷新列表 / 立即备份 + 进度条 + 远端列表(恢复 / 删除)。
- * `ensureSaved` 在操作前把当前配置落盘(仅脏时);`config` 随测试连接一并发送。
+ * Remote backup controls: test connection / refresh list / backup now + progress bar + remote list.
+ * `ensureSaved` flushes dirty config before running; `config` is sent with test connection.
  */
 export function RemoteBackupPanel({
   kind,
@@ -134,16 +132,16 @@ export function RemoteBackupPanel({
   kind: RemoteKind;
   config: unknown;
   ensureSaved: () => Promise<void>;
-  /** 测试连接与备份所需的必填项是否齐全。 */
+  /** Whether required fields for test connection and backup are filled. */
   canConnect: boolean;
-  /** 列出远端备份所需的必填项是否齐全。 */
+  /** Whether required fields for listing remote backups are filled. */
   canList: boolean;
 }) {
   const { t } = useTranslation();
   const { prefix, keys } = REMOTE_BACKUP_KINDS[kind];
   const { busy, progress, items } = useBackupTaskStore((state) => state.remote[kind]);
 
-  /** 占住 busy 槽跑一个操作;失败统一 toast。withProgress:备份/恢复带进度条,收尾一并清掉。 */
+  /** Run an operation under the busy lock, toasting on error and optionally tracking progress. */
   const run = async (busyKey: string, failedKey: string, action: () => Promise<void>, withProgress = false) => {
     patchRemoteTask(kind, {
       busy: busyKey,
@@ -263,7 +261,7 @@ export function RemoteBackupPanel({
   );
 }
 
-/** WebDAV / S3 共用的远端备份列表:行式无边框,右侧「恢复」与删除图标。 */
+/** Shared remote backup file list for WebDAV / S3 with restore and delete actions. */
 function RemoteBackupList({
   items,
   busy,

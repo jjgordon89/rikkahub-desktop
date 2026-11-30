@@ -1,4 +1,4 @@
-// settings-nav.test.ts — 导航表的纯函数、旧深链映射,以及表 ↔ 注册表 ↔ 文案三方一致。
+// settings-nav.test.ts — Nav helpers, legacy deep-link mapping, and nav/registry/i18n consistency.
 import { describe, expect, test } from "bun:test";
 
 import enSettings from "~/locales/en-US/settings.json";
@@ -18,12 +18,12 @@ function allPageKeys(): string[] {
   });
 }
 
-describe("页键", () => {
-  test("导航表推出的页键与注册表键完全一致(运行时再锁一次)", () => {
+describe("page keys", () => {
+  test("nav-derived page keys match registry keys exactly", () => {
     expect(Object.keys(SETTINGS_PAGES).sort()).toEqual(allPageKeys().sort());
   });
 
-  test("一级 id 与同一级下的二级 id 都不重复", () => {
+  test("top-level section ids and nested sub-item ids are unique", () => {
     const ids = SETTINGS_NAV.map((item) => item.id);
     expect(new Set(ids).size).toBe(ids.length);
     for (const item of SETTINGS_NAV) {
@@ -32,7 +32,7 @@ describe("页键", () => {
     }
   });
 
-  test("settingsPageKey 补全缺省或非法的二级", () => {
+  test("settingsPageKey fills in missing or invalid sub-keys", () => {
     expect(settingsPageKey("network", "port")).toBe("network/port");
     expect(settingsPageKey("network", null)).toBe("network/search");
     expect(settingsPageKey("network", "tts")).toBe("network/search");
@@ -41,7 +41,7 @@ describe("页键", () => {
 });
 
 describe("resolveSettingsSub", () => {
-  test("合法用之,非法或缺省落第一个,无二级恒 null", () => {
+  test("keeps valid sub, falls back to first for invalid/missing, null when none", () => {
     expect(resolveSettingsSub("speech", "asr")).toBe("asr");
     expect(resolveSettingsSub("speech", "nope")).toBe("tts");
     expect(resolveSettingsSub("speech", undefined)).toBe("tts");
@@ -50,29 +50,29 @@ describe("resolveSettingsSub", () => {
 });
 
 describe("resolveSettingsLocation", () => {
-  test("新格式原样解析;sub 不属于该一级时置 null", () => {
+  test("parses new format; sets sub to null if it does not belong to section", () => {
     expect(resolveSettingsLocation("?section=data&sub=server")).toEqual({ section: "data", sub: "server" });
     expect(resolveSettingsLocation("?section=data&sub=asr")).toEqual({ section: "data", sub: null });
     expect(resolveSettingsLocation("?section=memory")).toEqual({ section: "memory", sub: null });
   });
 
-  test("缺 section 或不认识的 section 返回 null", () => {
+  test("returns null for missing or unknown section", () => {
     expect(resolveSettingsLocation("")).toBeNull();
     expect(resolveSettingsLocation("?providerId=x")).toBeNull();
     expect(resolveSettingsLocation("?section=bogus")).toBeNull();
   });
 
-  test("旧 id 映射到新位置", () => {
+  test("maps legacy section ids to new locations", () => {
     expect(resolveSettingsLocation("?section=providers&providerId=p")).toEqual({ section: "models", sub: "providers" });
     expect(resolveSettingsLocation("?section=search")).toEqual({ section: "network", sub: "search" });
     expect(resolveSettingsLocation("?section=proxy")).toEqual({ section: "network", sub: "proxy" });
     expect(resolveSettingsLocation("?section=logs")).toEqual({ section: "stats", sub: "logs" });
-    // 旧 models(场景模型)与新一级同名,按新语义:交给记忆/默认二级。
+    // Legacy "models" shares name with new section; uses default/remembered sub.
     expect(resolveSettingsLocation("?section=models")).toEqual({ section: "models", sub: null });
     expect(resolveSettingsLocation("?section=stats")).toEqual({ section: "stats", sub: null });
   });
 
-  test("旧 mcp 分区按 tab 落到拓展的二级", () => {
+  test("maps legacy mcp section tabs to extensions sub-pages", () => {
     expect(resolveSettingsLocation("?section=mcp&tab=mcp")).toEqual({ section: "extensions", sub: "mcp" });
     expect(resolveSettingsLocation("?section=mcp&tab=skills")).toEqual({ section: "extensions", sub: "skills" });
     expect(resolveSettingsLocation("?section=mcp&tab=quick")).toEqual({ section: "extensions", sub: "quick" });
@@ -82,8 +82,8 @@ describe("resolveSettingsLocation", () => {
   });
 });
 
-describe("导航文案", () => {
-  // i18n 没有类型守卫:漏一个 key,生产环境就直接显示 key 名。
+describe("nav i18n labels", () => {
+  // Verify every nav key exists in locale files so raw keys never leak to UI.
   const lookup = (bundle: unknown, labelKey: string) =>
     labelKey
       .replace(/^settings:/, "")
@@ -96,7 +96,7 @@ describe("导航文案", () => {
   ]);
 
   for (const [locale, bundle] of [["en-US", enSettings]] as const) {
-    test(`${locale} 覆盖全部一级与二级标签`, () => {
+    test(`${locale} covers all section and sub-item labels`, () => {
       const missing = labelKeys.filter((key) => typeof lookup(bundle, key) !== "string");
       expect(missing).toEqual([]);
     });

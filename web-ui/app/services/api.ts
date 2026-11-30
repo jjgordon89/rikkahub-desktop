@@ -3,8 +3,8 @@ import ky, { type Options, HTTPError, TimeoutError } from "ky";
 interface ErrorResponse {
   error: string;
   code: number;
-  /** 业务错误码(服务端 foundation/errors CodedError 通道;可选,旧端点不带)。
-   *  前端按码查 i18n 文案,error 字段是兜底人话。 */
+  /** Business error code (server foundation/errors CodedError channel; optional on legacy endpoints).
+   *  Frontend looks up i18n text by code, falling back to the error field. */
   errorCode?: string;
 }
 
@@ -20,7 +20,7 @@ interface WebAuthRequiredEventDetail {
 
 export class ApiError extends Error {
   code: number;
-  /** 业务错误码(可选):有码时调用方可按 `errors.${errorCode}` 查 i18n 文案,message 兜底。 */
+  /** Optional business error code: callers look up `errors.${errorCode}` in i18n, falling back to message. */
   errorCode?: string;
 
   constructor(message: string, code: number, errorCode?: string) {
@@ -92,11 +92,11 @@ const kyInstance = ky.create({
   },
 });
 
-/** 本地合成(非服务端下发)的错误码:与 CodedError 共用 errors.* i18n 通道。 */
+/** Client-synthesized error codes sharing the errors.* i18n channel with CodedError. */
 export const ERROR_CODE_NETWORK_UNREACHABLE = "network_unreachable";
 
-/** 网络层失败统一收口:ky 对连接失败/请求中断抛裸 TypeError("Failed to fetch" 等
- *  浏览器黑话),这里换成带码 ApiError,前端按码出人话(域6-1)。 */
+/** Normalize network-layer failures (raw ky TypeError like "Failed to fetch")
+ *  into coded ApiError instances for localized UI messages (Domain 6-1). */
 function isNetworkLayerError(error: unknown): boolean {
   if (error instanceof TimeoutError) return true;
   return error instanceof TypeError;
@@ -119,8 +119,8 @@ async function handleError(error: unknown): Promise<never> {
       dispatchWebAuthRequired({ message, code });
     }
     if (code === 503) {
-      // R1-1:503 可能来自启动闸门(服务端先绑端口、迁移在后台跑,期间 /api 一律 503)。
-      // 用状态端点探明后弹出迁移进度页;普通业务 503 探测结果是 ready,不打扰。
+      // R1-1: 503 may come from the startup gate while background migration runs.
+      // Probe status endpoint to show migration progress; normal 503s report ready and are left alone.
       void maybeDispatchStartupPending();
     }
     throw new ApiError(message, code, errorData?.errorCode);
@@ -141,18 +141,18 @@ export function clearWebAuthToken(): void {
   window.localStorage.removeItem(WEB_AUTH_STORAGE_KEY);
 }
 
-/** SharedWorker 事件通道用:worker 里没有 localStorage,由页面读出 token 随 hello 传入。 */
+/** For SharedWorker event channel: workers lack localStorage, so the page passes the token in hello. */
 export function getWebAuthToken(): string | null {
   return getValidWebAuthToken();
 }
 
-/** SharedWorker 事件通道用:worker 收到 401 时由页面代为清 token 并触发密码闸门事件。 */
+/** For SharedWorker event channel: page clears token and triggers password gate on 401. */
 export function notifyWebAuthRequired(detail: WebAuthRequiredEventDetail): void {
   clearWebAuthToken();
   dispatchWebAuthRequired(detail);
 }
 
-/** R1-1:服务端启动/迁移状态(/api/startup/status,免鉴权)。 */
+/** R1-1: server startup/migration status (/api/startup/status, unauthenticated). */
 export interface StartupStatusInfo {
   ready: boolean;
   failed: boolean;
@@ -172,7 +172,7 @@ export async function fetchStartupStatus(): Promise<StartupStatusInfo | null> {
 
 let startupProbeInFlight = false;
 
-/** 收到 503 后探测启动状态:确属"未就绪"才广播,让 StartupGate 弹出迁移进度页。 */
+/** Probe startup status after 503; broadcast only if genuinely not ready so StartupGate opens. */
 async function maybeDispatchStartupPending(): Promise<void> {
   if (!isBrowser() || startupProbeInFlight) return;
   startupProbeInFlight = true;
@@ -251,10 +251,10 @@ const api = {
       return handleError(error);
     }
   },
-  /** 专题4:带上传进度回调的 multipart POST。fetch/ky 拿不到请求体的发送进度,只能用
-   *  XHR 的 upload.onprogress(与导入导出的 XHR 用法同理);鉴权头、错误载荷解析、401
-   *  密码闸门语义与 kyInstance 对齐。timeout=0——大文件慢网不设限,与上传通道既有的
-   *  timeout:false 决策(7-2)一致。 */
+  /** Topic 4: multipart POST with upload progress via XHR upload.onprogress (fetch/ky lack upload progress).
+   *  Aligns auth headers, error parsing, and 401 password gate with kyInstance. timeout=0 for large files (7-2). */
+  
+  
   postMultipartWithProgress<T>(
     url: string,
     formData: FormData,
@@ -289,7 +289,7 @@ const api = {
           code = data.code ?? code;
           errorCode = data.errorCode;
         } catch {
-          // 非 JSON 错误体,保留 HTTP 状态文案
+          // Non-JSON error body; keep HTTP status text
         }
         if (code === 401) {
           clearWebAuthToken();
@@ -344,8 +344,8 @@ export async function requestWebAuthToken(password: string): Promise<WebAuthToke
   return response;
 }
 
-// —— 设置页内置访问密码(P1)——
-// 状态端点只回布尔(不含哈希),供暴露横幅与设置页状态卡;改密走 settings/web-password。
+// -- Built-in access password in settings (P1) --
+// Status endpoint returns boolean only (no hash); password updates go through settings/web-password.
 export interface WebAuthStatus {
   enabled: boolean;
   configured: boolean;
@@ -356,7 +356,7 @@ export async function fetchWebAuthStatus(): Promise<WebAuthStatus> {
   return api.get<WebAuthStatus>("web-auth/status");
 }
 
-/** 设/改/清访问密码。newPassword 空串=清除;已设密码须带 currentPassword。 */
+/** Set/change/clear access password. Empty newPassword clears it; currentPassword required if already set. */
 export async function setWebPassword(input: {
   currentPassword?: string;
   newPassword: string;
@@ -365,18 +365,18 @@ export async function setWebPassword(input: {
 }
 
 /**
- * 代码块"在浏览器中打开"(桌面壳专用):后端把代码落盘为临时文件,并用系统默认
- * 程序打开(.html → 默认浏览器)。桌面壳的 WebView2 会吞掉 window.open(blob:),
- * 且 blob URL 只在页面内有效,无法交给外部浏览器。
+ * Code block "Open in browser" (desktop shell only): backend writes a temp file and opens it
+ * with the OS default app (.html -> default browser), since WebView2 blocks window.open(blob:).
+ 
  */
 export async function openCodePreviewFile(content: string, language: string): Promise<void> {
   await api.post("code-preview/open", { content, language });
 }
 
 /**
- * 域10-1(交互审查 4A):桌面壳导出落盘。后端把内容写进 dataDir/exports/,返回绝对路径,
- * 前端 toast 携带"在文件夹中显示"按钮调 revealExportFile 定位。仅限本机直连(后端回环闸)。
- * 浏览器部署维持下载通道,不走这里。
+ * Domain 10-1: save export to disk in desktop shell (dataDir/exports/), returning absolute path
+ * so toast can offer "Reveal in folder". Loopback-only; browser deployments use normal download.
+ 
  */
 export async function saveExportFile(
   filename: string,
@@ -398,24 +398,24 @@ export interface SSEEvent<T> {
 
 export interface SSECallbacks<T> {
   onMessage: (event: SSEEvent<T>) => void;
-  /** 每次连接尝试失败时触发（自动重连模式下可能多次）。 */
+  /** Fired on each failed connection attempt (may fire repeatedly with auto-reconnect). */
   onError?: (error: Error) => void;
-  /** 每次连接（含重连）成功时触发。后端所有流在连接时都会推初始快照/invalidate，重连即自动补齐断线期间的状态。 */
+  /** Fired on each successful connection (including reconnects; backend pushes initial snapshot on connect). */
   onOpen?: () => void;
-  /** 订阅彻底结束（abort、关闭重连或遇不可自愈错误）时触发一次。 */
+  /** Fired once when the subscription ends permanently (abort, reconnect disabled, or fatal error). */
   onClose?: () => void;
 }
 
 export interface SSEOptions extends Options {
   signal?: AbortSignal;
-  /** 断线自动重连（指数退避 1s→30s，收到任何消息即重置计数）。默认开启；一次性流可显式关闭。 */
+  /** Auto-reconnect with exponential backoff (1s->30s, reset on any message). Enabled by default. */
   reconnect?: boolean;
 }
 
-// R6-1:SSE 客户端活性看门狗预算。服务端每 15s 发 `: heartbeat` 注释帧;45s(3×心跳)
-// 内一个字节都没有,判定连接已死(合盖睡眠/切 Wi-Fi/VPN 断开产生的半开 TCP 会让
-// reader.read() 永久挂起——不抛错、不重连),abort 当前连接走既有重连路径。与 SharedWorker
-// 判活口径(app-events-worker)一致。
+// R6-1: SSE client liveness watchdog. Server sends `: heartbeat` every 15s; 45s (3x) of silence
+// indicates a half-open dead TCP connection, aborting to trigger reconnect (matches app-events-worker).
+
+
 const SSE_IDLE_TIMEOUT_MS = 45_000;
 
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
@@ -435,10 +435,10 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
 /**
  * Create an SSE connection using ky (supports auth headers).
  *
- * 内建断线重连（N-8）：网络抖动或后端重启后按指数退避自动重连，四路长订阅
- * （settings/会话列表/会话详情/memory）统一受益，无需各自实现。由于后端每条流
- * 在连接时都主动推送初始快照，重连本身即完成状态补偿。不可自愈的 4xx
- * （401 由密码闸门接管整页 reload；404 资源已删除等）停止重连。
+ * Built-in auto-reconnect (N-8) with exponential backoff for all long-lived subscriptions
+ * (settings/conversations/detail/memory). Reconnects receive fresh initial snapshots automatically.
+ * Non-recoverable 4xx errors (401 triggers password gate reload; 404 resource gone) stop reconnecting.
+ 
  */
 async function sse<T>(
   url: string,
@@ -449,13 +449,13 @@ async function sse<T>(
   const signal = requestOptions.signal;
   let attempt = 0;
 
-  /** 单次连接：返回 "retry"（可重连）或 "fatal"（终止订阅）。 */
+  /** Single connection attempt: returns "retry" or "fatal". */
   const connectOnce = async (): Promise<"retry" | "fatal"> => {
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
 
-    // R6-1:本次连接的看门狗。外部 signal 与看门狗都通过 controller 中断底层 fetch;
-    // 用 idleTimedOut 区分二者——外部 abort 是"用户/组件卸载"(fatal),看门狗是"连接静默
-    // 死亡"(retry,走重连)。
+    // R6-1: per-connection watchdog. Both external signal and watchdog abort the fetch controller;
+    // idleTimedOut distinguishes silent timeout (retry) from external abort (fatal).
+    
     const controller = new AbortController();
     let idleTimedOut = false;
     const onExternalAbort = () => controller.abort();
@@ -496,11 +496,11 @@ async function sse<T>(
       let currentData = "";
       let currentId: string | undefined;
 
-      armIdleWatchdog(); // 连上即起看门狗
+      armIdleWatchdog(); // start watchdog on connect
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        armIdleWatchdog(); // 收到任何字节(含 `: heartbeat` 注释帧)即重置
+        armIdleWatchdog(); // reset on any bytes (including `: heartbeat`)
 
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split("\n");
@@ -511,7 +511,7 @@ async function sse<T>(
           if (trimmedLine.startsWith("event:")) {
             currentEvent = trimmedLine.slice(6).trim();
           } else if (trimmedLine.startsWith("data:")) {
-            // SSE 规范:data: 后只剥一个前导空格;整行 trim 会让多行 data 的空白失真
+            // SSE spec: strip only a single leading space after `data:`; trimming whole line corrupts whitespace
             const dataValue = trimmedLine.slice(5);
             currentData += (currentData ? "\n" : "") + (dataValue.startsWith(" ") ? dataValue.slice(1) : dataValue);
           } else if (trimmedLine.startsWith("id:")) {
@@ -532,11 +532,11 @@ async function sse<T>(
           }
         }
       }
-      // 服务端正常关闭流（如后端重启）→ 可重连
+      // Server closed stream cleanly (e.g. restart) -> retry
       return "retry";
     } catch (error) {
-      // R6-1:看门狗触发的 abort 是"连接静默死亡",走重连而非终止(必须先于下面的
-      // AbortError→fatal 判定,二者都表现为 AbortError)。
+      // R6-1: watchdog abort means silent disconnect -> retry (must precede AbortError -> fatal check).
+      
       if (idleTimedOut) return "retry";
       if (error instanceof Error && error.name === "AbortError") {
         return "fatal";
@@ -547,8 +547,8 @@ async function sse<T>(
         callbacks.onError?.(
           handledError instanceof Error ? handledError : new Error(String(handledError)),
         );
-        // 4xx 客户端错误重试不会自愈（408/429 除外）：401 已触发解锁闸门（解锁后整页
-        // reload），404 表示订阅目标已不存在，继续重连只是空转。
+        // 4xx errors (except 408/429) are not recoverable: 401 triggers unlock gate, 404 means gone.
+        
         if (
           handledError instanceof ApiError &&
           handledError.code >= 400 &&

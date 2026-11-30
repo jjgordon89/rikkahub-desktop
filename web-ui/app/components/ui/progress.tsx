@@ -5,7 +5,7 @@ import { Progress as ProgressPrimitive } from "radix-ui"
 
 import { cn } from "~/lib/utils"
 
-/** value 为 null/undefined 时是不确定态(进度未知):满宽指示条脉动。 */
+/** Indeterminate pulsing full-width bar when value is null/undefined. */
 function Progress({
   className,
   value,

@@ -1,11 +1,7 @@
-// lib/id.ts — 唯一 ID 生成(secure-context 治本,issue #55/#56)
-//
-// crypto.randomUUID 只在安全上下文(HTTPS / localhost)可用。Docker 经裸 IP(http://<VPS>:8080)
-// 访问时为非安全上下文,randomUUID 是 undefined —— 此前 20 处裸调全部抛 TypeError,设置页
-// 「添加助手/供应商/搜索/MCP」一点就崩。统一走本函数:randomUUID 可用则用,否则 getRandomValues
-// (insecure context 仍可用)手拼 RFC4122 v4,再兜底 Math.random(碰撞概率可接受,仅作前端临时 id)。
+// lib/id.ts — Unique ID generation safe in insecure browser contexts (e.g. http://<VPS>:8080).
+// Uses crypto.randomUUID when available, falls back to crypto.getRandomValues (RFC4122 v4), then Math.random.
 
-/** 生成 RFC4122 v4 形态的 UUID 字符串;任何浏览器上下文(含非安全)都可用。 */
+/** Generate an RFC4122 v4 UUID string in any browser context (including insecure HTTP). */
 export function createId(): string {
   const c = globalThis.crypto;
   if (typeof c?.randomUUID === "function") return c.randomUUID();

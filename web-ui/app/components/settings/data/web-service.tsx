@@ -1,4 +1,4 @@
-// components/settings/data/web-service.tsx — 数据管理 › Web 服务:访问密码。
+// components/settings/data/web-service.tsx — Data > Web Service: access password.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -11,10 +11,10 @@ import { patchSettingsLocal } from "~/lib/settings-patch";
 import type { Settings } from "~/types";
 import { PasswordInput, SettingsGroup, SettingsStack } from "~/components/settings/shared";
 
-/** 数据管理 › Web 服务:访问密码。对外暴露(Docker/反代)时必备。 */
+/** Data > Web Service: access password for exposed Docker / reverse-proxy deployments. */
 export function WebServiceSection({ settings }: { settings: Settings; onSettings: (settings: Settings) => void }) {
   const { t } = useTranslation();
-  // —— 访问密码(P1):状态经独立端点 /api/web-auth/status(只回布尔,不含哈希)。——
+  // Access password status via /api/web-auth/status (boolean only, never returns hash).
   const [webAuthStatus, setWebAuthStatus] = React.useState<WebAuthStatus | null>(null);
   const [webPwCurrent, setWebPwCurrent] = React.useState("");
   const [webPwNew, setWebPwNew] = React.useState("");
@@ -23,7 +23,7 @@ export function WebServiceSection({ settings }: { settings: Settings; onSettings
     try {
       setWebAuthStatus(await fetchWebAuthStatus());
     } catch {
-      // 状态探测失败(网络抖动)→ 保持现状,密码表单按已有 settings.webServerJwtEnabled 兜底显示。
+      // On probe failure, keep current state and fall back to settings.webServerJwtEnabled.
     }
   }, []);
   React.useEffect(() => {
@@ -39,8 +39,7 @@ export function WebServiceSection({ settings }: { settings: Settings; onSettings
           currentPassword: webAuthConfigured ? webPwCurrent : undefined,
           newPassword: clear ? "" : webPwNew,
         });
-        // 改/设密码后旧 token 已失效:立刻用新密码换发,避免下次请求 401 弹登录墙的假锁定。
-        // 清密码则清掉本地 token。
+        // Exchange new password for a fresh token immediately so the next request does not 401; clear token when removing password.
         if (clear) clearWebAuthToken();
         else await requestWebAuthToken(webPwNew);
         setWebPwCurrent("");
@@ -68,8 +67,7 @@ export function WebServiceSection({ settings }: { settings: Settings; onSettings
           </StatusBadge>
         }
       >
-        {/* 访问密码(P1):对外暴露(Docker/反代)时必备。部署者锁定(argv/env)时只读提示;
-            否则就地设/改/清。密码存派生哈希,这里只见布尔状态。 */}
+        {/* Access password: read-only notice if locked by argv/env, otherwise set/change/clear inline */}
         {webAuthStatus?.lockedByDeployment ? (
           <Notice className="mt-3">{t("settings:data.web_password_locked")}</Notice>
         ) : (

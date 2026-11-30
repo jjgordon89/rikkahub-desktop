@@ -1,4 +1,4 @@
-// components/settings/assistants.tsx — 助手页:左列表,右配置(基础设定 → 对话行为 → 高级)。
+// components/settings/assistants.tsx — Assistants settings: list on left, config on right (Basic -> Behavior -> Advanced).
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -57,11 +57,11 @@ import {
 } from "~/components/settings/shared";
 
 const DEFAULT_MESSAGE_TEMPLATE = "{{ message }}";
-// 与服务端同口径:变量按 \{\{\s*message\s*\}\} 替换,空模板(trim 后)回退默认模板。
-// 只有真正"填了模板却没有 message 变量"才会让用户消息发不出去。
+// Matches server logic: {{ message }} is substituted; empty template falls back to default.
+// Only a non-empty template missing the message variable blocks user messages.
 const MESSAGE_VARIABLE = /\{\{\s*message\s*\}\}/;
 
-/** 常显的两项开关;其余开关在「高级设置」里,展开后接在同一张行列表之后。 */
+/** Always-visible toggles; remaining toggles live under Advanced Settings. */
 const BASIC_SWITCHES = [
   ["useAssistantAvatar", "settings:assistants.opt.use_avatar"],
   ["streamOutput", "settings:assistants.opt.stream_output"],
@@ -76,8 +76,7 @@ const ADVANCED_SWITCHES = [
 const LOCAL_TOOLS = [
   ["time_info", "settings:assistants.tools.time_info"],
   ["clipboard", "settings:assistants.tools.clipboard"],
-  // 语音播报(tts)暂不展示:后端工具与定义保留(预备),只是不在设置里开放开关。
-  // 若未来要把 AI 主动朗读做成卖点再恢复此行,i18n key(tools.tts)仍在。
+  // TTS tool hidden for now (backend definition and i18n key tools.tts remain intact).
   ["ask_user", "settings:assistants.tools.ask_user"],
 ] as const;
 
@@ -158,9 +157,9 @@ export function AssistantsSection({
   const [draft, setDraft] = React.useState<AssistantProfile | null>(
     assistant ? clone(assistant) : null,
   );
-  // 「高级设置」展开态:切换助手不收起,离开本页(重挂载)复位为收起。
+  // Advanced Settings expanded state: persists across assistant switches, resets on unmount.
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
-  // R8-2:防抖自动保存统一走共享三件套 hook(保存窗口内键击不丢,语义见 hook 文件头)。
+  // R8-2: Debounced autosave via shared hook (preserves keystrokes during save window).
   const autosave = useAutosaveDraft(
     async () => {
       if (!draft) return;
@@ -172,10 +171,8 @@ export function AssistantsSection({
     { onSaveError: (error) => toast.error((error as Error).message || t("settings:assistants.autosave_failed")) },
   );
 
-  // assistantsRef:重对齐只在切换助手(assistantId)时重载表单。settings.assistants 不能
-  // 作为依赖——否则每次 autosave → 回环都会重触发,把保存窗口内新敲的字符当场清掉
-  // (McpServerEditor 点名的旧病根,同模式见 providers/search)。
-  // 列表从空变为非空(首个助手被创建)时同样要对齐,故 hasAssistants 也是依赖。
+  // assistantsRef: reload form only when assistantId changes or list transitions from empty
+  // to non-empty (hasAssistants). Excluding settings.assistants prevents autosave loopback from wiping keystrokes.
   const assistantsRef = React.useRef(settings.assistants);
   assistantsRef.current = settings.assistants;
   const hasAssistants = settings.assistants.length > 0;
@@ -196,9 +193,8 @@ export function AssistantsSection({
   );
 
   const addAssistant = async () => {
-    // issue #49 连带:assistants 意外为空时 clone(undefined) 会 throw(JSON.parse(undefined)),
-    // 把"新建助手"这条自愈路径堵死。模板缺省给最小合法体(tags 是唯一未被下方显式覆盖的
-    // 必填字段):后端 detail 接口以 defaultAssistant() 展开兜底,其余缺省由服务端补全。
+    // issue #49: Provide a minimal valid fallback when assistants is empty so creating a new
+    // assistant still works; backend fills remaining defaults via defaultAssistant().
     const template = settings.assistants[0] as AssistantProfile | undefined;
     const created = {
       ...(template ? clone(template) : { tags: [] }),
@@ -223,8 +219,8 @@ export function AssistantsSection({
     setAssistantId(created.id);
     toast.success(t("settings:assistants.added"));
   };
-  // 复制助手:独立记忆非空时先问「同时复制记忆」(对齐 APP AssistantPage 的 cloneTarget
-  // 确认框);无记忆直接克隆。名字走「原名 (N)」序号后缀(与会话 fork 同款命名纪律)。
+  // Duplicate assistant: if it has memories, prompt whether to copy them; otherwise clone directly.
+  // Uses "Name (N)" suffix naming.
   const [cloneTarget, setCloneTarget] = React.useState<AssistantProfile | null>(null);
   const [cloneMemoryCount, setCloneMemoryCount] = React.useState(0);
   const [cloneWithMemories, setCloneWithMemories] = React.useState(false);
@@ -257,7 +253,7 @@ export function AssistantsSection({
     try {
       const result = await api.get<{ memories: unknown[] }>(`memory/assistant/${encodeURIComponent(targetId)}`);
       memoryCount = result.memories?.length ?? 0;
-    } catch { /* 记忆查询失败按 0 处理(与删除路径同款兜底) */ }
+    } catch { /* Treat memory query failure as 0 */ }
     if (memoryCount > 0) {
       setCloneMemoryCount(memoryCount);
       setCloneWithMemories(false);
@@ -272,22 +268,22 @@ export function AssistantsSection({
     patchSettingsLocal({ assistants });
     await api.post("settings/assistants/reorder", { ids: assistants.map((item) => item.id) });
   };
-  // 删除收口到列表行(右键/悬停「⋯」):按目标行 id 删,不再依赖右侧草稿。至少保留一个助手。
+  // Delete from list row menu by target id; at least one assistant must remain.
   const removeAssistantById = async (targetId: string) => {
     if (settings.assistants.length <= 1) return;
     const target = settings.assistants.find((item) => item.id === targetId);
     if (!target) return;
     const nameLabel = target.name || t("settings:assistants.default_name");
-    // M4:先查该助手记忆数,有记忆则让用户选"同时删除 / 保留为孤儿"(默认保留,防误删助手连带丢记忆)
+    // M4: Check memory count first; if non-zero, ask whether to delete or keep as orphan memories
     let memoryCount = 0;
     try {
       const result = await api.get<{ memories: unknown[] }>(`memory/assistant/${encodeURIComponent(targetId)}`);
       memoryCount = result.memories?.length ?? 0;
-    } catch { /* 记忆查询失败按 0 处理 */ }
+    } catch { /* Treat memory query failure as 0 */ }
     let deleteMemories = false;
     if (memoryCount > 0) {
       if (!(await confirmDialog({ title: t("settings:assistants.delete_confirm_with_memories", { name: nameLabel, n: memoryCount }), danger: true }))) return;
-      // 第二步:确定=同时删记忆,取消=保留为孤儿(记忆页可管理)
+      // Step 2: confirm = delete memories too, cancel = keep as orphan memories
       deleteMemories = await confirmDialog({
         title: t("settings:assistants.delete_memories_title", { n: memoryCount }),
         description: t("settings:assistants.delete_memories_desc"),
@@ -298,8 +294,8 @@ export function AssistantsSection({
     } else {
       if (!(await confirmDialog({ title: t("settings:assistants.delete_confirm", { name: nameLabel }), danger: true }))) return;
     }
-    // 防复活:丢弃待保存脏编辑并等在飞保存收尾,DELETE 不与迟到 POST 乱序(复审 F1)。
-    // 仅当删的是正在编辑的那条才需要 discard(其余行的草稿与本编辑会话无关)。
+    // Discard pending dirty edits and await in-flight save when deleting the currently edited
+    // assistant so DELETE cannot race with a late POST.
     const removingActive = draft?.id === targetId;
     if (removingActive) await autosave.discard();
     await api.delete(`settings/assistant/${encodeURIComponent(targetId)}${deleteMemories ? "?deleteMemories=true" : ""}`);
@@ -312,7 +308,7 @@ export function AssistantsSection({
         assistantId: current.assistantId === targetId ? nextId : current.assistantId,
       };
     });
-    // 删的是当前编辑行:选中下一个;删的是别的行:选中保持不动。
+    // If deleting the selected row, select the next one; otherwise keep current selection.
     if (removingActive) setAssistantId(nextId);
     toast.success(t("settings:assistants.deleted"));
   };
@@ -334,7 +330,7 @@ export function AssistantsSection({
           onMove={moveAssistant}
           actions={[
             copyRowAction(() => startCopyAssistant(item.id)),
-            // 至少保留一个助手:只剩一个时不给删除(菜单项在、点了却没有反应)。
+            // Keep at least one assistant: disable delete when only one remains.
             ...(settings.assistants.length > 1
               ? [deleteRowAction(() => removeAssistantById(item.id))]
               : []),
@@ -368,9 +364,7 @@ export function AssistantsSection({
           </SettingsEmpty>
         )}
       </SettingsSplit>
-      {/* 复制助手的「同时复制记忆」询问:不是单纯确认/取消(confirmDialog 只有 boolean),
-          要带可勾选项,故用 Dialog(对齐 APP 的带 Checkbox 确认框)。默认不勾——记忆是
-          高个人化资产,多副本各自演化,保守起步。 */}
+      {/* Duplicate assistant prompt with "Also copy memories" checkbox (unchecked by default). */}
       <Dialog open={cloneTarget !== null} onOpenChange={(open) => !open && setCloneTarget(null)}>
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -488,8 +482,8 @@ function AssistantEditor({
     patchDraft({ [key]: items.filter((_, itemIndex) => itemIndex !== index) } as Partial<AssistantProfile>);
   };
 
-  // 温度 / Top P:未设置(null)= 不发送,用模型默认值。滑块需要一个位置,未设置时停在 1 并淡化
-  // 已选段,数字框留空显示「默认」——显示值与实际发送一致;「恢复默认」写回 null。
+  // Temperature / Top P: null = omit (use model default). Slider rests at 1 dimmed when unset;
+  // number input shows placeholder "Default"; Reset writes null.
   const parameterControl = (key: "temperature" | "topP", label: string, max: number, step: number) => {
     const unset = typeof draft[key] !== "number";
     const value = unset ? 1 : (draft[key] as number);
@@ -545,7 +539,7 @@ function AssistantEditor({
     );
   };
 
-  // 头像立即保存并强制在聊天中使用助手头像(换了头像却不显示没有意义);恢复默认同走这里。
+  // Save avatar immediately and enable assistant avatar in chat; reset follows the same path.
   const saveAvatar = async (avatar: AssistantProfile["avatar"]) => {
     const nextDraft = { ...draft, avatar, useAssistantAvatar: avatar?.type !== "dummy" || draft.useAssistantAvatar };
     setDraft(nextDraft);
@@ -600,7 +594,7 @@ function AssistantEditor({
   return (
     <div className="@container">
       <SettingsStack>
-        {/* 首行即身份:点头像换图、点名字改名,不再分两个字段把同一个助手写两遍。 */}
+        {/* Identity row: click avatar to change image, click name to rename. */}
         <SettingsDetailHeader
           leading={
             <AvatarCropper
@@ -633,7 +627,7 @@ function AssistantEditor({
           <SettingsField
             label={t("settings:assistants.system_prompt")}
             hint={
-              // 专题11-P0:秒级时间变量每次请求都变,提示词前缀缓存全灭,就地提醒改天级
+              // Second-level time variables bust prompt prefix cache every request; warn inline to use day-level
               /\{\{\s*(cur_time|cur_datetime|time)\s*\}\}/.test(textValue(draft.systemPrompt)) ? (
                 <span className="text-warning">{t("settings:assistants.system_prompt_cache_hint")}</span>
               ) : undefined

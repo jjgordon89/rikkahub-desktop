@@ -38,7 +38,7 @@ export function meta() {
   return [{ title: i18n.t("settings:nav.meta_title") }];
 }
 
-/** 进入整页时的位置:地址栏有合法位置则用之(二级缺省时取记忆/默认),否则回到记忆的一级。纯读,不写 store。 */
+/** Resolve initial full-page location from URL (falling back to remembered/default sub or section). Read-only. */
 function initialLocation(search: string): SettingsLocation {
   const fromUrl = resolveSettingsLocation(search);
   const state = useSettingsDialogStore.getState();
@@ -46,17 +46,17 @@ function initialLocation(search: string): SettingsLocation {
   return { section, sub: resolveSettingsSub(section, fromUrl?.sub ?? state.subBySection[section]) };
 }
 
-// /settings 路由在两种形态间分流:窄屏渲染整页钻取式;桌面端把深链交给设置模态,
-// 自身让位回到上一页(直达或拉宽窗口时)。路由始终存在——深链、窄屏访问都依赖它。
+// /settings route dispatches between narrow full-page drill-down and desktop modal (handing off deep links
+// and navigating back). Always kept for deep links and narrow viewports.
 export default function SettingsRoute() {
   const isDesktop = useIsDesktop();
   const location = useLocation();
   const [current, setCurrent] = React.useState<SettingsLocation>(() => initialLocation(location.search));
-  // 深链带来的位置记进共用记忆(渲染期不写 store,放到提交后)。
+  // Record deep-linked location into shared memory after commit (avoid store writes during render).
   React.useEffect(() => {
     rememberSettingsLocation(current);
     resetBindingAssistant();
-    // 只在进入时记一次;之后的切换由 SettingsPage 的 go() 负责写记忆。
+    // Record once on entry; subsequent switches write via SettingsPage go().
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return isDesktop ? (
@@ -74,13 +74,12 @@ function SettingsRouteHandoff({ search }: { search: string }) {
   const navigate = useNavigate();
   React.useLayoutEffect(() => {
     openSettingsDialog(search);
-    // 有站内上一页则退回(模态盖在用户原本所在的页面上),直达则落到首页。整页切位置时
-    // 用 replace 改写过地址栏,location.key 不再可靠;React Router 在 history.state 记的
-    // 栈序号 idx 才是"站内是否有上一页"的真值——误判会让 navigate(-1) 跳出应用。
+    // Go back if there is an in-app previous page (modal overlays it), else go home.
+    // Use React Router's history.state.idx rather than location.key so navigate(-1) never exits the app.
     const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
     if (idx > 0) navigate(-1);
     else navigate("/", { replace: true });
-    // 只在挂载时交接一次;search 随后的变化与本次交接无关。
+    // Hand off once on mount; subsequent search changes are unrelated.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return <div className="h-svh bg-background" />;
@@ -98,14 +97,11 @@ function SettingsPage({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { settings, setSettings } = useSettingsSnapshot();
-  // issue(1.4.1 反馈):手机浏览器访问时设置页只剩左栏可见——固定 w-64+flex-1 双栏
-  // 在窄屏下内容区被挤出且 overflow-hidden 不可滑。窄屏改钻取式:先导航列表,
-  // 点击进全屏内容并带返回。
+  // Narrow viewports use drill-down navigation (nav list -> full-screen detail with back button) instead of 2-column split.
   const [contentOpen, setContentOpen] = React.useState(initialContentOpen);
 
-  // 用户主动换位置:写进共用的二级记忆,并把地址栏改写成纯位置——刷新能回到当前页,
-  // 页内一次性深链参数(providerId…)随之去掉,不会在页面重挂载时再次生效。replace 不进
-  // 历史,返回手势仍是离开设置。
+  // User navigation: update shared subsection memory and replace URL with clean location (stripping one-shot deep-link params)
+  // without pushing history so back still exits settings.
   const go = (section: SettingsTabId, sub: string | null) => {
     const resolved = rememberSettingsLocation({ section, sub });
     onLocation({ section, sub: resolved });
@@ -127,7 +123,7 @@ function SettingsPage({
   }
 
   const Page = SETTINGS_PAGES[pageKey];
-  // 停靠页(双栏独立滚动)判据与模态外壳同源(SETTINGS_DOCKED_PAGES)。
+  // Docked pages (independent two-column scroll) share the same list as the modal shell (SETTINGS_DOCKED_PAGES).
   const docked = SETTINGS_DOCKED_PAGES.has(pageKey);
 
   return (
@@ -140,8 +136,7 @@ function SettingsPage({
           contentOpen ? "hidden" : "flex",
         )}
       >
-        {/* 品牌行(SidebarBrandRow 三页同源)+ 返回键与设置标题;两行都是窗口拖拽区
-            (放行选择器已覆盖 asChild Link 的 <a>)。 */}
+        {/* Brand row (shared SidebarBrandRow) + back button & Settings title; both are window drag regions. */}
         <div className="border-b border-divider px-4 pb-3 pt-1">
           <SidebarBrandRow />
           <div className="mt-2 flex items-center gap-2" {...windowDragRegionProps()}>
@@ -195,10 +190,8 @@ function SettingsPage({
         />
         <main className="flex min-h-0 flex-1 flex-col">
           {docked ? (
-            // 停靠页不走 Radix ScrollArea(其 display:table 内容层掐断栏内滚动的高度链),
-            // 定高 + overflow 收口的容器让 Split 栏内滚动接管。窄屏钻取式下 Split 堆叠成
-            // 单栏、栏内滚动类不生效(@2xl 以下),堆叠内容的滚动靠 min-h-0 撑出来的这根
-            // 容器滚动条——双栏宽时 Split 定高占满、容器本身无溢出,滚动条不出现。
+            // Docked pages skip Radix ScrollArea (its display:table breaks inner scroll height chains) and use a fixed-height
+            // overflow container so Split panes manage their own scrolling (stacking cleanly on narrow viewports).
             <div
               key={pageKey}
               id={SETTINGS_PAGE_PANEL_ID}

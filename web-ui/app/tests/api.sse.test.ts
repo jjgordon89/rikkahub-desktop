@@ -2,9 +2,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { sse } from "~/services/api";
 
-/** sse() 内建重连（N-8）行为测试：打桩 globalThis.fetch 模拟服务端流。
- *  Bun 环境下 new Request("/api/…") 相对 URL 会抛错（无 document base），
- *  这里包一层 Request 把相对路径解析到 http://localhost。 */
+/** Built-in sse() reconnect tests using a stubbed globalThis.fetch.
+ *  Wraps Request to resolve relative URLs against http://localhost in Bun. */
 
 const RealRequest = globalThis.Request;
 const realFetch = globalThis.fetch;
@@ -40,7 +39,7 @@ afterEach(() => {
 });
 
 describe("sse reconnect", () => {
-  test("服务端关闭流后自动重连，重连连接上的消息照常送达", async () => {
+  test("reconnects after server closes stream and delivers subsequent messages", async () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
@@ -77,7 +76,7 @@ describe("sse reconnect", () => {
     expect(closes).toBe(1);
   }, 10000);
 
-  test("404 属不可自愈错误：不重连，onError/onClose 各一次", async () => {
+  test("does not reconnect on 404; calls onError and onClose once", async () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
@@ -100,7 +99,7 @@ describe("sse reconnect", () => {
     expect(closes).toBe(1);
   });
 
-  test("退避等待期间 abort 会立即终止订阅，不再发起新连接", async () => {
+  test("aborting during backoff immediately stops subscription without reconnecting", async () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;
@@ -109,7 +108,7 @@ describe("sse reconnect", () => {
 
     const abort = new AbortController();
     const done = sse("events", { onMessage: () => {} }, { signal: abort.signal });
-    // 首连立即被服务端关闭（空流）→ 进入 1s 退避；50ms 后 abort 应立刻返回
+    // First connection closes immediately (empty stream) -> enters 1s backoff; abort after 50ms returns immediately
     await new Promise((resolve) => setTimeout(resolve, 50));
     abort.abort();
     const start = Date.now();
@@ -118,7 +117,7 @@ describe("sse reconnect", () => {
     expect(calls).toBe(1);
   });
 
-  test("reconnect:false 时保持旧语义：流结束即返回", async () => {
+  test("returns immediately on stream end when reconnect is false", async () => {
     let calls = 0;
     globalThis.fetch = (async () => {
       calls += 1;

@@ -25,7 +25,7 @@ export const createChatInputSlice: StateCreator<AppStoreState, [], [], ChatInput
   setPartParsing: (fileId, parsing) =>
     set((state) => {
       const has = state.parsingFileIds.includes(fileId);
-      if (parsing === has) return state; // 幂等:轮询每 600ms 来一次,避免无效重渲染
+      if (parsing === has) return state; // Idempotent: polling runs every 600ms; avoid unnecessary re-renders
       return {
         parsingFileIds: parsing
           ? [...state.parsingFileIds, fileId]

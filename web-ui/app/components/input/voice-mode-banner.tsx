@@ -1,8 +1,6 @@
-// components/input/voice-mode-banner.tsx — 语音模式横幅(免提对话状态条)
-//
-// 设计取向:苹果 Siri / Dynamic Island —— 居中胶囊、玻璃材质、细字重、克制的单色状态、
-// 以及"活的"声纹反馈。聆听时是跳动的声波,朗读时是柔和的声波环,出错才落红色重试。
-// 嵌在输入区上方(消息队列面板之上),非全屏;结束是右上角一颗安静的 X。状态由 voice-mode 单例驱动。
+// components/input/voice-mode-banner.tsx — Hands-free voice mode status banner.
+// Centered glass pill above the input area (above queue panel), driven by the voice-mode singleton.
+// Shows animated bars when listening, pulsing rings when speaking, and red retry on error.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -16,7 +14,7 @@ interface VoiceModeBannerProps {
   onRetry: () => void;
 }
 
-/** 聆听声纹:五根错落跳动的细条(Siri 式)。监听时是"被听见"的核心视觉。 */
+/** Listening waveform: five staggered animated bars. */
 function VoiceWave({ className }: { className?: string }) {
   return (
     <span className={cn("flex h-4 items-center gap-[3px]", className)} aria-hidden>
@@ -27,7 +25,7 @@ function VoiceWave({ className }: { className?: string }) {
   );
 }
 
-/** 朗读声环:两圈由内向外扩散的柔波(品牌色),表达"正在说话"。 */
+/** Speaking rings: two expanding soft brand-colored ripples. */
 function SpeakRipple() {
   return (
     <span className="relative flex size-4 items-center justify-center" aria-hidden>
@@ -58,7 +56,7 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
               ? t("voice.speaking")
               : "";
 
-  // 阶段色:仅一点克制的色彩提示,主体保持单色(苹果式的"少即是多")。
+  // Phase color: subtle accent hint while keeping the body monochrome.
   const accent =
     phase === "listening"
       ? "text-emerald-500"
@@ -71,7 +69,7 @@ export const VoiceModeBanner = React.memo(function VoiceModeBanner({ onEnd, onRe
   return (
     <div className="mb-2 flex justify-center" data-testid="voice-mode-banner">
       <div className="ds-inset-overlay vm-pill relative flex items-center gap-3 rounded-full border border-white/10 px-4 py-2 shadow-[0_8px_30px_rgb(0,0,0,0.12)]">
-        {/* 阶段可视化:聆听=声波,朗读=声环,转写/连接=呼吸点,出错=红点。 */}
+        {/* Phase indicator: listening=bars, speaking=rings, transcribing/connecting=pulse dot, error=red dot. */}
         <span className={cn("flex shrink-0 items-center", accent)}>
           {phase === "listening" ? (
             <VoiceWave />

@@ -15,10 +15,9 @@ export interface ConversationQuickJumpItem {
 
 interface ConversationQuickJumpProps {
   items: ConversationQuickJumpItem[];
-  /** 当前视口顶部消息的下标(由虚拟列表的 rangeChanged 提供)。虚拟化后无法用 DOM anchor
-   * 精确算"滚动线上方最后一条",用视口顶部 startIndex 近似,语义足够定位。 */
+  /** Index of the top visible message (from virtualizer rangeChanged), used to approximate active turn. */
   activeIndex: number;
-  /** 点击某条时跳转;由父组件桥接到虚拟列表的 scrollToIndex。 */
+  /** Jump to a message index when clicked; bridged to virtualizer scrollToIndex by parent. */
   onItemClick: (index: number) => void;
 }
 
@@ -58,10 +57,8 @@ function getRoleLabel(
   return t("quick_jump.role_message");
 }
 
-// C 族闪动/大会话性能修复:行组件 memo 化。此前每轮包一个 Radix Tooltip(带
-// context/state 的真组件),数千轮会话 = 数千个实例,挂载即卡数百 ms,且父组件
-// 每次重渲染(如流式期间)全量重画。现在行是纯展示按钮,预览浮层收敛为组件级
-// 单例(见下方 hover 面板):实例数 O(n)→O(1),active 变化只重画新旧两行。
+// Performance fix for large conversations: memoized row buttons + a single shared hover preview popover
+// instead of one Radix Tooltip per turn (O(1) vs O(n) instances; active changes only repaint 2 rows).
 const QuickJumpRow = React.memo(function QuickJumpRow({
   item,
   index,
@@ -125,8 +122,7 @@ export const ConversationQuickJump = React.memo(function ConversationQuickJump({
   const safeActiveIndex = Math.max(0, Math.min(activeIndex, items.length - 1));
   const listRef = React.useRef<HTMLDivElement>(null);
 
-  // 单例悬停预览面板(替代逐行 Radix Tooltip):记录悬停行下标与锚点坐标,渲染一个
-  // fixed 定位的浮层。视觉样式对齐 ui/tooltip.tsx 的 TooltipContent(去箭头)。
+  // Singleton hover preview popover (replaces per-row Radix Tooltip), styled like ui/tooltip.tsx TooltipContent.
   const [hovered, setHovered] = React.useState<{
     index: number;
     left: number;
@@ -140,10 +136,8 @@ export const ConversationQuickJump = React.memo(function ConversationQuickJump({
 
   const clearHover = React.useCallback(() => setHovered(null), []);
 
-  // 条目区是一个独立可滚动列表(滚轮在其上自由浏览任意轮次)。active-follow 用 nearest 语义:
-  // 当前轮次已可见就不动,只有要滑出可见区时才贴边滚入,绝不强居中。因此"滚轮自由浏览段数条"
-  // (不改 active)完全不被打扰——可一路滚到第一条;"会话滚动让 active 变化"时贴边跟随,
-  // 当前轮次始终可见。只动 list.scrollTop,不触发会话主区滚动。
+  // Independent scrollable turn list: active-follow uses nearest-edge scrolling so manual wheel browsing
+  // isn't interrupted, while keeping the active turn visible when the conversation scrolls.
   React.useEffect(() => {
     const list = listRef.current;
     if (!list) return;
@@ -167,10 +161,8 @@ export const ConversationQuickJump = React.memo(function ConversationQuickJump({
   const hoveredItem = hovered ? items[hovered.index] : undefined;
 
   return (
-    // 轨道悬在消息列(max-w-3xl=48rem)右侧外沿。只有容器比消息列宽出足够 gutter 时才
-    // 显示:52rem 阈值 = 48rem 消息列 + 4rem 让位空间。窄于此(分栏/小窗)整条隐藏,
-    // 而非压在正文上——判据取容器宽度(@container/timeline 由消息区声明),视口断点在
-    // 分栏下判不出单个窗格的真实宽度。
+    // Floats along the right edge of the message column (max-w-3xl = 48rem). Shown only when @container/timeline
+    // is >= 52rem (48rem + 4rem gutter) so split panes / narrow windows hide it instead of overlapping text.
     <div className="pointer-events-none absolute inset-y-0 left-1/2 z-20 hidden w-full max-w-3xl -translate-x-1/2 @min-[52rem]/timeline:block">
       <div className="pointer-events-auto absolute inset-y-4 -right-5 flex flex-col justify-center">
         <div

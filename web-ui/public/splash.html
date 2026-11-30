@@ -1,20 +1,22 @@
 <!doctype html>
 <!--
-  Tauri 壳启动页(仅桌面安装形态使用,src-tauri/tauri.conf.json 的 window.url 指向它)。
-  为什么存在:窗口创建即开始加载,而后端 sidecar 要晚数百毫秒~数秒才绑定端口——
-  初始 URL 若直指 http://localhost:8080,这段空窗里用户看到的是 WebView2 的
-  「无法访问此页面 / ERR_CONNECTION_REFUSED」。本页是内嵌本地资源,零网络依赖,
-  永远画得出来;后端就绪后由壳(lib.rs 的端口标记守卫)eval 重导航到真实端口。
-  双生子约束:视觉必须与 app/root.tsx 的 HydrateFallback(SPA 启动屏)逐像素一致——
-  版式/色值/字号/动画任一处改动,两边同步改,否则两页接力时会出现可见跳变。
-  已知取舍:明暗只能跟 prefers-color-scheme(本页 origin 是 tauri.localhost,读不到
-  localhost:8080 的 localStorage 预绘制键);显式暗色+浅色系统的用户会在接力瞬间
-  看到一帧浅色——仍优于此前的整屏报错页。
-  严禁在本页设置 window.__RIKKAHUB_APP__:那是壳判断「SPA 已就位、无需重导航」的旗标。
-  必须设置 window.__RIKKAHUB_SPLASH__:壳守卫据此识别「当前文档是启动屏」——origin 接力
-  生效时只有启动屏才去首跳(旧 origin 上的接力页),其余文档一律直达最终 origin。
+  Tauri shell splash page (desktop installer only; referenced by window.url in src-tauri/tauri.conf.json).
+  Why this exists: the window starts loading immediately on creation, while the backend sidecar takes
+  hundreds of milliseconds to a few seconds to bind its port. If the initial URL pointed straight at
+  http://localhost:8080, users would see WebView2's "Can't reach this page / ERR_CONNECTION_REFUSED".
+  This page is an embedded local asset with zero network dependencies so it always renders; once the
+  backend is ready, the shell (port-marker guard in lib.rs) navigates via eval to the real port.
+  Twin constraint: visuals must match HydrateFallback (SPA splash) in app/root.tsx pixel-for-pixel—
+  any layout, color, font-size, or animation change must be synced in both places to avoid a visible jump.
+  Known trade-off: light/dark follows prefers-color-scheme only (this page's origin is tauri.localhost
+  and cannot read localStorage pre-paint keys from localhost:8080); users with explicit dark theme on a
+  light OS will see one light frame during handoff—still better than a full-screen error page.
+  NEVER set window.__RIKKAHUB_APP__ here: the shell uses that flag to know the SPA is already loaded.
+  MUST set window.__RIKKAHUB_SPLASH__: the shell guard uses it to identify the splash document—when
+  origin relay is active, only the splash takes the first hop (relay page on the old origin); all other
+  documents go straight to the final origin.
 -->
-<html lang="zh-CN">
+<html lang="en-US">
 <head>
 <meta charset="utf-8" />
 <script>window.__RIKKAHUB_SPLASH__=1</script>

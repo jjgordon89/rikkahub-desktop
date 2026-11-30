@@ -1,6 +1,5 @@
-// incremental-shiki.test.ts — 行级增量分词与全量分词的逐 token 一致性(专题2 H-a)
-// 用真实 shiki 高亮器对照:任意"只追加"序列下,增量结果的渲染字段必须与
-// "对当前全文做一次全量 codeToTokens"完全一致。
+// incremental-shiki.test.ts — Token-by-token parity between line-incremental and full Shiki tokenization.
+// Verifies that any append-only sequence produces identical render fields to full codeToTokens.
 import { describe, expect, test, beforeAll } from "bun:test";
 import { createHighlighter, type BundledLanguage, type BundledTheme, type HighlighterGeneric, type ThemedToken } from "shiki";
 import { createStreamingTokenizer } from "~/components/markdown/incremental-shiki";
@@ -16,7 +15,7 @@ beforeAll(async () => {
   });
 });
 
-/** 渲染相关字段快照(TokenSpan 实际消费的字段;offset 等元数据与渲染无关)。 */
+/** Snapshot of render-relevant token fields consumed by TokenSpan (excludes offset metadata). */
 function renderShape(tokens: ThemedToken[][]): string {
   return JSON.stringify(
     tokens.map((line) =>
@@ -29,7 +28,7 @@ function fullTokenize(code: string, lang: BundledLanguage) {
   return highlighter.codeToTokens(code, { lang, themes: THEMES });
 }
 
-/** 按给定切片序列逐帧喂给增量分词器,每帧对照全量分词。 */
+/** Feed slices incrementally and assert parity with full tokenization on every frame. */
 function expectIncrementalMatchesFull(code: string, lang: BundledLanguage, steps: number[]) {
   const tokenizer = createStreamingTokenizer(highlighter, lang, THEMES);
   for (const end of steps) {
@@ -43,7 +42,7 @@ function expectIncrementalMatchesFull(code: string, lang: BundledLanguage, steps
 }
 
 const TSX_SAMPLE = `import * as React from "react";
-// 注释:含中文与 \`反引号\`
+// comment: with unicode and \`backticks\`
 const tpl = \`multi
 line \${1 + 2} template
 still inside\`;
@@ -72,64 +71,64 @@ class Foo:
 `;
 
 describe("createStreamingTokenizer", () => {
-  test("逐字符追加与全量一致(tsx,覆盖跨行模板串/JSX/块注释)", () => {
+  test("char-by-char append matches full tokenization (tsx: multiline template, JSX, block comments)", () => {
     const steps: number[] = [];
     for (let i = 1; i <= TSX_SAMPLE.length; i += 7) steps.push(i);
     steps.push(TSX_SAMPLE.length);
     expectIncrementalMatchesFull(TSX_SAMPLE, "tsx", steps);
   });
 
-  test("按行/大块追加与全量一致(python,覆盖 docstring/三引号)", () => {
+  test("line/chunk append matches full tokenization (python: docstrings / triple quotes)", () => {
     const steps = [1, 5, 20, 60, 61, 62, 100, 180, PY_SAMPLE.length];
     expectIncrementalMatchesFull(PY_SAMPLE, "python", steps);
   });
 
-  test("markdown 语言(围栏内嵌套)与全量一致", () => {
+  test("markdown with nested fenced blocks matches full tokenization", () => {
     const md = "# title\n\n```js\nconst a = 1;\n```\n\n- item **bold**\n";
     const steps = [3, 10, 15, 22, 30, md.length];
     expectIncrementalMatchesFull(md, "markdown", steps);
   });
 
-  test("空串与无换行单行", () => {
+  test("empty string and single line without newline", () => {
     expectIncrementalMatchesFull("const x = 1;", "tsx", [0, 1, 5, 12]);
   });
 
-  test("连续空行边界(提交空 chunk 的状态推进)", () => {
+  test("consecutive blank lines advance state properly", () => {
     const code = "const a = 1;\n\n\nconst b = 2;\n";
     const steps = [12, 13, 14, 15, 20, code.length];
     expectIncrementalMatchesFull(code, "tsx", steps);
   });
 
-  test("非追加变化(回退/编辑)重置后仍与全量一致", () => {
+  test("non-append edit resets cleanly and matches full tokenization", () => {
     const tokenizer = createStreamingTokenizer(highlighter, "tsx", THEMES);
     const first = tokenizer.tokenize("const a = 1;\nconst b = 2;\n");
     expect(first.wasFullTokenize).toBe(true);
-    // 回退成不同内容
+    // Revert to different content
     const edited = "let z = 'other';\nconst c = 3;";
     const { result, wasFullTokenize } = tokenizer.tokenize(edited);
     expect(wasFullTokenize).toBe(true);
     expect(renderShape(result.tokens)).toBe(renderShape(fullTokenize(edited, "tsx").tokens));
-    // 之后继续追加,回到增量路径
+    // Resume appending on the incremental path
     const grown = edited + "\nconst d = 4;";
     const second = tokenizer.tokenize(grown);
     expect(second.wasFullTokenize).toBe(false);
     expect(renderShape(second.result.tokens)).toBe(renderShape(fullTokenize(grown, "tsx").tokens));
   });
 
-  test("CRLF 内容走全量路径且结果与全量一致", () => {
+  test("CRLF content falls back to full path and matches full tokenization", () => {
     const crlf = "const a = 1;\r\n\r\nconst b = 2;\r\n";
     const tokenizer = createStreamingTokenizer(highlighter, "tsx", THEMES);
     const { result, wasFullTokenize } = tokenizer.tokenize(crlf);
     expect(wasFullTokenize).toBe(true);
     expect(renderShape(result.tokens)).toBe(renderShape(fullTokenize(crlf, "tsx").tokens));
-    // CRLF 后追加:仍全量,仍一致
+    // Appending after CRLF stays on full path and remains consistent
     const grown = crlf + "const c = 3;";
     const next = tokenizer.tokenize(grown);
     expect(next.wasFullTokenize).toBe(true);
     expect(renderShape(next.result.tokens)).toBe(renderShape(fullTokenize(grown, "tsx").tokens));
   });
 
-  test("同一内容重复调用幂等(StrictMode 双调用防护)", () => {
+  test("repeated calls with identical content are idempotent (StrictMode guard)", () => {
     const tokenizer = createStreamingTokenizer(highlighter, "tsx", THEMES);
     const code = "const a = `open\ntemplate";
     const r1 = tokenizer.tokenize(code);

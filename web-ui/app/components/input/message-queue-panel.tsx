@@ -1,22 +1,12 @@
-// components/input/message-queue-panel.tsx — 消息发送队列预览
+// components/input/message-queue-panel.tsx — Queued message preview strip
 //
-// 形态:面板渲染进输入卡上沿外侧的一片「贴片」(贴片外壳在 chat-input.tsx——左右内缩、
-// 下沿探到卡片背后,Codex 的「附着在对话框上沿」形态),本体不带任何宽度/边框/背景类。
-// 竖向刻意只占薄薄一层:常态没有提示语;每条排队消息 truncate 成单行(超长 ... 省略),
-// 行距收紧(leading-4.5 + py-0.5);多条超出 max-h-32 时区内滚动。
+// Rendered inside the top attachment strip above the input card (shell in chat-input.tsx).
+// Compact single-line truncated rows with max-h-32 scroll.
 //
-// 操作语义(用户反馈「暂停/终止让人疑惑」后重定):
-//   - 排队项只有两个动作:改(就地编辑正文)、撤(移出队列)。这是用户对「我刚补的那句话」
-//     唯一会有的两种意图。
-//   - 不提供手动「暂停队列」:排队即「当前回复结束后自动依次发送」,一句话说得清;要停就撤。
-//   - 不提供「终止生成」:那是输入框右下角发送键在空输入时的职责(红色停止钮),同一动作
-//     不该有两个入口。
-//   - 停摆提示只在两种情形出现,各带一键「继续发送」,视觉分态对齐用户心智:
-//       failed(上一条生成失败自动暂停)= 错误恢复语境,警示色 + 警示图标;
-//       interrupted(用户自己按了停止)= 用户的决定不是故障,中性色 + 暂停图标——
-//     不把用户的主动停止渲染成一条"出错了"。
+// Each item supports inline edit and remove. Pause banner only appears when halted
+// (failed = warning, interrupted = neutral) with a one-click resume action.
 //
-// 数据面不变:服务端权威,经会话 SSE 快照直通;本地只持有编辑态。
+// Server-authoritative via conversation SSE snapshot; local state only holds inline edit state.
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { CornerDownRight, Pause, Pencil, Play, Trash2, TriangleAlert } from "lucide-react";
@@ -30,7 +20,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "~/components/ui/tooltip
 
 interface MessageQueuePanelProps {
   conversationId: string;
-  /** 队列快照(后端派生,经会话详情 SSE 到达;队空为 null,本组件不渲染)。 */
+  /** Queue snapshot from conversation SSE (null when empty; component renders nothing). */
   queue: MessageQueueSnapshotDto;
 }
 
@@ -46,7 +36,7 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
   const items = queue?.items ?? [];
   const held = queue?.held ?? null;
 
-  // 队列被清空/目标项消失(派发走或被别处移除)时,收起悬挂的编辑态。
+  // Close dangling edit state when queue clears or target item disappears.
   React.useEffect(() => {
     if (editingId && !items.some((it) => it.id === editingId)) {
       setEditingId(null);
@@ -77,8 +67,7 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
       return;
     }
     const id = editingId;
-    // 编辑契约:面板编辑针对文本正文(队列快照携带的是派生 preview),保存即替换为纯文本消息。
-    // 附件项不允许进入编辑(下方按 item.hasAttachments 隐藏编辑键),故此处不会误丢附件。
+    // Inline edit replaces plain text body; items with attachments hide the edit button.
     void run(async () => {
       await api.post(`conversations/${conversationId}/queue/${encodeURIComponent(id)}`, {
         parts: [{ type: "text", text }],
@@ -96,7 +85,7 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
 
   return (
     <div className="flex flex-col gap-0.5" data-testid="message-queue-panel">
-      {/* 状态行:常态无提示(省竖向空间);停摆才出现。failed 警示色,interrupted 中性色。 */}
+      {/* Status row: only shown when paused (failed = warning, interrupted = neutral) */}
       {held ? (
         <div
           data-testid="message-queue-held"
@@ -127,8 +116,7 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
         </div>
       ) : null}
 
-      {/* 列表:严格 FIFO(下标即发送次序)。单条时不显序号——没有次序歧义时序号是噪音。
-          每条只有一行(truncate 省略,见下行);行距收紧为 leading-4.5 + py-0.5。 */}
+      {/* Strict FIFO list; hide index badge when only one item is queued */}
       <ul className="flex max-h-32 flex-col overflow-y-auto">
         {items.map((item, index) => {
           const editing = editingId === item.id;
@@ -188,10 +176,9 @@ export const MessageQueuePanel = React.memo(function MessageQueuePanel({
                       <span className="italic">{t("queue.attachment")}</span>
                     )}
                   </p>
-                  {/* 动作常态半透明可见(Codex 同款:排队项自带动作,不靠悬停发现)——
-                      贴片本身已是独立一层,再把动作藏起来就没人知道能改/能撤。 */}
+                  {/* Keep actions subtly visible at rest so edit/remove are discoverable */}
                   <div className="flex shrink-0 items-center gap-0.5 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                    {/* 附件项不支持编辑(快照只带文本 preview,编辑契约=替换正文);只能撤回。 */}
+                    {/* Items with attachments cannot be edited inline; remove only */}
                     {!item.hasAttachments ? (
                       <Tooltip>
                         <TooltipTrigger asChild>

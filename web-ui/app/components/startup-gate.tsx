@@ -8,12 +8,9 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { CopyButton } from "~/components/ui/copy-button";
 import { openExternal } from "~/lib/external-link";
 
-// R1-1:服务端"先绑端口、迁移后置"期间 /api 一律 503,api.ts 探明未就绪后广播事件,
-// 本组件整页遮罩展示迁移进度(阶段 + 计数),每秒轮询状态端点,就绪后整页 reload。
-// 引导失败(failed)时服务端不退进程,这里把原因呈现给用户——release 壳下没有控制台,
-// 这是用户唯一能看到真实原因的地方。
-// 域11-1:failed 态加三个行动项——重试(整页 reload 重跑 bootstrap)、复制错误信息、
-// GitHub issue 反馈链接。保持"展示真实原因"的优点。
+// R1-1: While the server binds the port before running migrations, /api returns 503.
+// api.ts broadcasts a not-ready event; this overlay polls status every second and reloads when ready.
+// On bootstrap failure, displays the error with Retry, Copy Error, and GitHub Issue actions.
 export function StartupGate() {
   const { t } = useTranslation();
   const [open, setOpen] = React.useState(false);

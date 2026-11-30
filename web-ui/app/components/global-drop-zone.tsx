@@ -1,15 +1,6 @@
-// 全窗口文件拖拽投放区:在对话页,把整个应用窗口都变成文件投放目标。
-//
-// 工作方式:在 window 上监听 dragenter/dragover/dragleave/drop。只要拖入的是文件、
-// 且当前对话就绪、不在上传中,就蒙一层半透明遮罩提示"松开以上传";在窗口任意位置
-// 松手都会上传、并把附件挂到当前对话草稿(复用输入框那条上传链路,共享 store 里的
-// uploading 状态,两边互斥、转圈同步)。
-//
-// 只在对话页渲染(由 ConversationsPageInner 挂载),所以设置页 / 图片页天然不响应
-// —— 那些页面拖文件没有合理语义,避免误操作。
-//
-// dragDepthRef 用于消除"拖入子元素时反复触发 dragenter/dragleave 导致遮罩闪烁":
-// 每进入一个元素 +1、离开 -1,归零才认为真的离开了窗口。
+// Full-window file drop zone for the chat page.
+// Listens on window for dragenter/dragover/dragleave/drop, reuses the shared upload pipeline,
+// and uses dragDepthRef to avoid overlay flicker when crossing child elements.
 import * as React from "react";
 import { UploadCloud } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -19,9 +10,9 @@ import { useChatInputStore } from "~/stores";
 import { hasFilesInDataTransfer, uploadFilesToDraft } from "~/lib/upload";
 
 interface GlobalDropZoneProps {
-  // 当前对话草稿 key(null = 还没选定对话,此时不接收投放)
+  // Current draft key (null when no conversation is selected)
   draftKey: string | null;
-  // 对话正在加载 / 出错时禁用(和输入框一致)
+  // Disabled while conversation is loading or errored (matching chat input)
   disabled: boolean;
 }
 
@@ -33,7 +24,7 @@ export function GlobalDropZone({ draftKey, disabled }: GlobalDropZoneProps) {
   const dragDepthRef = React.useRef(0);
 
   React.useEffect(() => {
-    // 是否处于"可接收投放"的状态。生成中仍允许(用户常在模型输出时准备下一轮附件)。
+    // Whether drops can be accepted (allowed while generating so users can prepare next turn's files).
     const canAccept = () => draftKey !== null && !disabled && !uploading;
 
     const onDragEnter = (event: DragEvent) => {
@@ -45,16 +36,15 @@ export function GlobalDropZone({ draftKey, disabled }: GlobalDropZoneProps) {
 
     const onDragOver = (event: DragEvent) => {
       if (!canAccept() || !hasFilesInDataTransfer(event.dataTransfer)) return;
-      // 必须 preventDefault,否则 WebView2 / 浏览器会把文件当成"打开/导航"处理
+      // preventDefault is required so the browser/WebView2 doesn't navigate to the dropped file
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
       setActive(true);
     };
 
     const onDragLeave = (event: DragEvent) => {
-      // 不检查 dataTransfer:Chromium 在 dragleave 时会清空 dataTransfer.items(隐私保护),
-      // 此刻已读不到文件信息。dragenter 已经过滤掉非文件拖拽,这里只需和 enter 配对地
-      // 递减计数即可——同一拖拽操作的 dataTransfer 类型不会中途变化,enter/leave 配对平衡。
+      // Do not inspect dataTransfer here: Chromium clears dataTransfer.items on dragleave.
+      // Just decrement the depth counter paired with dragenter.
       event.preventDefault();
       dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
       if (dragDepthRef.current === 0) {
@@ -88,7 +78,7 @@ export function GlobalDropZone({ draftKey, disabled }: GlobalDropZoneProps) {
   }, [addParts, disabled, draftKey, uploading]);
 
   React.useEffect(() => {
-    // 离开对话页 / 对话切换导致 draftKey 变 null 时,确保遮罩不会卡住
+    // Reset overlay when leaving the page or when draftKey becomes null
     if (draftKey === null || disabled) {
       setActive(false);
       dragDepthRef.current = 0;

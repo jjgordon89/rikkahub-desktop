@@ -1,4 +1,4 @@
-// tests/slash-commands.test.ts — 斜杠指令前端解析纯函数
+// tests/slash-commands.test.ts — Pure frontend slash command parsers
 import { describe, expect, test } from "bun:test";
 
 import { filterSlashCommands, parseSlashCommand, slashMenuQuery, type SlashCommandDto } from "~/lib/slash-commands";
@@ -7,70 +7,70 @@ const compact: SlashCommandDto = { name: "compact", hasArgument: true, execution
 const copy: SlashCommandDto = { name: "copy", hasArgument: false, executionTarget: "client" };
 const commands = [compact, copy];
 
-describe("slashMenuQuery:菜单触发判定", () => {
-  test("开头 / 触发,返回小写过滤词;刚敲 / 返回空串(展示全部)", () => {
+describe("slashMenuQuery: menu trigger detection", () => {
+  test("triggers on leading / and returns lowercase query (empty string right after /)", () => {
     expect(slashMenuQuery("/")).toBe("");
     expect(slashMenuQuery("/Co")).toBe("co");
   });
 
-  test("非开头 / 、空文本、普通文本不触发", () => {
+  test("does not trigger on empty, plain text, or non-leading /", () => {
     expect(slashMenuQuery("")).toBeNull();
     expect(slashMenuQuery("a/co")).toBeNull();
     expect(slashMenuQuery("hello")).toBeNull();
   });
 
-  test("token 内出现空白(含换行)即进入参数区,菜单关闭", () => {
+  test("closes menu once whitespace or newline appears after token", () => {
     expect(slashMenuQuery("/compact ")).toBeNull();
-    expect(slashMenuQuery("/compact 保留要点")).toBeNull();
+    expect(slashMenuQuery("/compact keep key points")).toBeNull();
     expect(slashMenuQuery("/com\npact")).toBeNull();
   });
 });
 
-describe("filterSlashCommands:前缀优先其次子串,大小写不敏感", () => {
-  test("空 query 返回全部(注册表序)", () => {
+describe("filterSlashCommands: prefix before substring, case-insensitive", () => {
+  test("empty query returns all in registry order", () => {
     expect(filterSlashCommands(commands, "")).toEqual(commands);
   });
 
-  test("前缀命中排在子串命中前", () => {
+  test("prefix matches rank ahead of substring matches", () => {
     expect(filterSlashCommands(commands, "co").map((c) => c.name)).toEqual(["compact", "copy"]);
     expect(filterSlashCommands(commands, "pact").map((c) => c.name)).toEqual(["compact"]);
     expect(filterSlashCommands(commands, "COPY").map((c) => c.name)).toEqual(["copy"]);
   });
 
-  test("无命中返回空(菜单隐藏,不显示空态)", () => {
+  test("returns empty array when nothing matches", () => {
     expect(filterSlashCommands(commands, "xyz")).toEqual([]);
   });
 });
 
-describe("parseSlashCommand:完整指令判定(拦截与染色共用)", () => {
-  test("无参命中:argument 空串,tokenLength 含斜杠", () => {
+describe("parseSlashCommand: full command matching", () => {
+  test("no-arg match: empty argument, tokenLength includes slash", () => {
     expect(parseSlashCommand("/compact", commands)).toEqual({ command: compact, argument: "", tokenLength: 8 });
   });
 
-  test("带参命中:参数 trim;参数可含空格与换行", () => {
-    expect(parseSlashCommand("/compact  保留 API 决策\n和风险", commands)).toEqual({
+  test("arg match: trims argument and preserves spaces/newlines", () => {
+    expect(parseSlashCommand("/compact  keep API decisions\nand risks", commands)).toEqual({
       command: compact,
-      argument: "保留 API 决策\n和风险",
+      argument: "keep API decisions\nand risks",
       tokenLength: 8,
     });
   });
 
-  test("大小写不敏感命中(手敲大写也认)", () => {
-    expect(parseSlashCommand("/Compact 参数", commands)?.command).toBe(compact);
+  test("matches case-insensitively", () => {
+    expect(parseSlashCommand("/Compact arg", commands)?.command).toBe(compact);
   });
 
-  test("未注册/前缀多敲字符不命中(原样发送)", () => {
+  test("does not match unregistered commands or extra prefix chars", () => {
     expect(parseSlashCommand("/compactx", commands)).toBeNull();
     expect(parseSlashCommand("/unknown", commands)).toBeNull();
     expect(parseSlashCommand("compact", commands)).toBeNull();
   });
 
-  test("无参指令带参数视为普通文本;仅尾随空白不算参数", () => {
-    expect(parseSlashCommand("/copy 什么", commands)).toBeNull();
+  test("treats no-arg command with argument as plain text; trailing whitespace is ok", () => {
+    expect(parseSlashCommand("/copy extra", commands)).toBeNull();
     expect(parseSlashCommand("/copy ", commands)).toEqual({ command: copy, argument: "", tokenLength: 5 });
   });
 
-  test("可用清单为空时一切放行", () => {
+  test("returns null when available commands list is empty", () => {
     expect(parseSlashCommand("/compact", [])).toBeNull();
   });
 });

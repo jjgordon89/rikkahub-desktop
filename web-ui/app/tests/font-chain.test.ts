@@ -9,18 +9,18 @@ import {
 } from "~/lib/font-chain";
 
 describe("composeFontChain", () => {
-  test("未设中文字体时原链返回", () => {
+  test("returns base chain unchanged when no CJK font is set", () => {
     expect(composeFontChain('"Arial", sans-serif', "rk-cjk", false)).toBe('"Arial", sans-serif');
   });
-  test("设了中文字体时覆盖族置于链首", () => {
+  test("prepends override family when CJK font is set", () => {
     expect(composeFontChain('"Arial", sans-serif', "rk-cjk", true)).toBe(
       '"rk-cjk", "Arial", sans-serif',
     );
   });
-  test("基链为空且设了中文字体时只剩覆盖族", () => {
+  test("returns only override family when base chain is empty", () => {
     expect(composeFontChain("", "rk-cjk", true)).toBe('"rk-cjk"');
   });
-  test("基链为空且未设中文字体时返回空(由调用方兜底)", () => {
+  test("returns empty string when both base chain and CJK font are empty", () => {
     expect(composeFontChain("  ", "rk-cjk", false)).toBe("");
   });
 });
@@ -39,14 +39,14 @@ describe("buildCjkOverrideCss", () => {
   };
   const systemEntry: FontEntry = {
     id: "system:KaiTi",
-    label: "楷体",
+    label: "KaiTi",
     cssName: "KaiTi",
     family: '"KaiTi", system-ui, sans-serif',
     source: "system",
     weights: [],
   };
 
-  test("文件字体:每字重一条 url 规则,带 unicode-range", () => {
+  test("file font: emits one url rule per weight with unicode-range", () => {
     const css = buildCjkOverrideCss("rk-cjk", fileEntry, fileEntry.family);
     const rules = css.split("\n");
     expect(rules).toHaveLength(2);
@@ -57,39 +57,39 @@ describe("buildCjkOverrideCss", () => {
     for (const rule of rules) expect(rule).toContain(`unicode-range: ${CJK_UNICODE_RANGE}`);
   });
 
-  test("系统字体:单条 local 规则,匹配全部字重", () => {
+  test("system font: emits single local rule covering all weights", () => {
     const css = buildCjkOverrideCss("rk-cjk", systemEntry, systemEntry.family);
     expect(css).toContain('src: local("KaiTi")');
     expect(css).toContain("font-weight: 100 900");
     expect(css).toContain(`unicode-range: ${CJK_UNICODE_RANGE}`);
   });
 
-  test("无条目(老数据):从链提取具体字体名作 local 列表,跳过 generic 与 var()", () => {
+  test("no catalog entry (legacy): extracts concrete font names for local(), skipping generic and var()", () => {
     const css = buildCjkOverrideCss(
       "rk-cjk",
       null,
-      '"思源宋体", Georgia, serif, system-ui, var(--font-sans)',
+      '"Source Han Serif", Georgia, serif, system-ui, var(--font-sans)',
     );
-    expect(css).toContain('local("思源宋体"), local("Georgia")');
+    expect(css).toContain('local("Source Han Serif"), local("Georgia")');
     expect(css).not.toContain("serif,");
     expect(css).not.toContain("var(");
   });
 
-  test("纯 generic 栈:返回空(覆盖族不存在,链穿透到英文字体)", () => {
+  test("generic-only stack: returns empty string", () => {
     expect(buildCjkOverrideCss("rk-cjk", null, "ui-serif, serif")).toBe("");
     expect(buildCjkOverrideCss("rk-cjk", null, "")).toBe("");
   });
 });
 
 describe("entryMatches", () => {
-  const entry = { id: "system:Arial", label: "Arial Label", legacyLabel: "旧名", cssName: "Arial" };
-  test("按 id / label / legacyLabel / cssName 匹配", () => {
+  const entry = { id: "system:Arial", label: "Arial Label", legacyLabel: "Old Name", cssName: "Arial" };
+  test("matches by id / label / legacyLabel / cssName", () => {
     expect(entryMatches(entry, "system:Arial")).toBe(true);
     expect(entryMatches(entry, "Arial Label")).toBe(true);
-    expect(entryMatches(entry, "旧名")).toBe(true);
+    expect(entryMatches(entry, "Old Name")).toBe(true);
     expect(entryMatches(entry, "Arial")).toBe(true);
   });
-  test("空值与不相关值不匹配", () => {
+  test("does not match empty or unrelated values", () => {
     expect(entryMatches(entry, "")).toBe(false);
     expect(entryMatches(entry, "Helvetica")).toBe(false);
   });

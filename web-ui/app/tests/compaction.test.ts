@@ -1,10 +1,10 @@
-// 压缩发生点展示面判定(lib/compaction.ts)——分割线锚点的数据契约。
+// Compaction boundary display contract (lib/compaction.ts).
 import { describe, expect, it } from "bun:test";
 
 import { isCompactionBoundaryMessage } from "~/lib/compaction";
 
 describe("isCompactionBoundaryMessage", () => {
-  it("按注解判别,缺 annotations 容忍", () => {
+  it("detects compaction via annotations and tolerates missing annotations", () => {
     expect(
       isCompactionBoundaryMessage({ annotations: [{ type: "compaction_boundary" }] }),
     ).toBe(true);

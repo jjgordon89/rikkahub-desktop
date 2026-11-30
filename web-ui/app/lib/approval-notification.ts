@@ -1,16 +1,12 @@
-// lib/approval-notification.ts — 域4-1(专题-交互审查 2A):审批等待桌面通知。
+// lib/approval-notification.ts — Desktop notifications when a tool call awaits approval.
 //
-// 触发链:审批挂起 → 后端 approval-flow 发 engine_status(awaiting_approval)帧 →
-// conversation-store.engineStatus 记录该会话 → 本模块订阅其跳变。仅当满足全部条件才发
-// 系统通知:进入等待(busy:false→awaiting_approval 跳变)且窗口失焦/最小化/隐藏——
-// 用户正盯着会话时审批卡就在眼前,发通知是打扰。点击通知聚焦主窗口。
+// Trigger chain: approval pending -> backend emits engine_status(awaiting_approval) ->
+// conversation-store.engineStatus updates -> this module notifies only on transition into awaiting_approval
+// while the window is unfocused/minimized/hidden. Clicking the notification focuses the main window.
 //
-// 环境:Tauri 桌面走 plugin-notification(原生 toast,可点击聚焦);浏览器兜底 Web
-// Notification API(需授权,拒绝则静默跳过——通知是增强不是必需)。非 Tauri 且 Web
-// 通知不可用时整体不动作,功能降级为仅靠侧栏/标签琥珀态点外显。
+// Environments: Tauri uses plugin-notification; browser falls back to Web Notification API (silently skipped if denied/unsupported).
 //
-// 防重复:startedAt 是去重键——同一次审批等待(SSE 重连补发的快照帧 startedAt 不变)
-// 只通知一次;新一次等待(startedAt 变)才再次评估。
+// Deduplication: keyed by startedAt so SSE reconnect snapshots for the same wait don't re-notify.
 import * as React from "react";
 
 import i18n from "~/i18n";
@@ -20,7 +16,7 @@ function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-/** 聚焦主窗口(通知点击/兜底):显示 → 取消最小化 → 聚焦。 */
+/** Focus the main window (show -> unminimize -> focus). */
 async function focusMainWindow(): Promise<void> {
   if (!isTauri()) {
     window.focus();
@@ -33,11 +29,11 @@ async function focusMainWindow(): Promise<void> {
     if (await win.isMinimized()) await win.unminimize();
     await win.setFocus();
   } catch {
-    // 窗口聚焦失败不阻断通知主流程(尽力而为)。
+    // Best-effort window focus; failures don't block notifications.
   }
 }
 
-/** 窗口是否处于"用户看不到审批卡"的状态(失焦/最小化/页面隐藏)。 */
+/** Whether the window is hidden/minimized/unfocused so the user can't see the approval card. */
 async function windowNotVisible(): Promise<boolean> {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return true;
   if (!isTauri()) return !document.hasFocus();
@@ -51,7 +47,7 @@ async function windowNotVisible(): Promise<boolean> {
   }
 }
 
-/** 发一条"等待审批"系统通知。title/body 已本地化;点击聚焦主窗口。 */
+/** Send a localized "awaiting approval" system notification that focuses the main window on click. */
 async function sendApprovalNotification(title: string, body: string): Promise<void> {
   if (isTauri()) {
     try {
@@ -61,16 +57,14 @@ async function sendApprovalNotification(title: string, body: string): Promise<vo
         granted = (await notification.requestPermission()) === "granted";
       }
       if (!granted) return;
-      // Tauri 通知无前端点击回调通道——点击行为由 plugin 配置/系统默认(聚焦 app)。
-      // 前置一次 focus 订阅不可行,故点击聚焦依赖系统默认激活;Windows toast 点击默认
-      // 唤起应用窗口,满足"点击回来审批"的核心诉求。
+      // Tauri plugin-notification relies on OS default click activation (Windows toast activates the app window).
       notification.sendNotification({ title, body });
     } catch {
-      // 插件未注册/旧版本壳:静默降级(审批外显仍有琥珀态点兜底)。
+      // Plugin unavailable: silently degrade (amber status dot still indicates pending approval).
     }
     return;
   }
-  // 浏览器兜底:Web Notification。授权被拒/不支持时静默跳过。
+  // Browser fallback: Web Notification API; silently skip if denied or unsupported.
   if (typeof Notification === "undefined") return;
   try {
     if (Notification.permission === "default") await Notification.requestPermission();
@@ -81,15 +75,15 @@ async function sendApprovalNotification(title: string, body: string): Promise<vo
       n.close();
     };
   } catch {
-    // 浏览器通知构造失败(部分环境需用户手势):静默降级。
+    // Notification construction failed (some environments require user gesture): silently degrade.
   }
 }
 
-/** AppContent 挂载一次:订阅 engineStatus,审批等待出现且窗口不可见时发桌面通知。 */
+/** Mounted once in AppContent: subscribes to engineStatus and sends desktop notifications when awaiting approval while hidden. */
 export function useApprovalNotifications(): void {
   React.useEffect(() => {
     let disposed = false;
-    // 已通知的"会话:startedAt"键——同一次等待不重复打扰。
+    // Already-notified "conversationId:startedAt" keys to prevent duplicate alerts.
     const notified = new Set<string>();
     const unsubscribe = useConversationStore.subscribe((state, prev) => {
       if (disposed) return;

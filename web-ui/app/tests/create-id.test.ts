@@ -1,11 +1,10 @@
-// create-id.test.ts — createId() secure-context 治本回归锁(issue #55/#56)
+// create-id.test.ts — regression tests for createId() in secure and insecure contexts
 import { afterEach, describe, expect, test } from "bun:test";
 import { createId } from "~/lib/id";
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-// Bun 测试进程里 crypto.randomUUID 可用(非浏览器 insecure context);这里用临时替换
-// globalThis.crypto 模拟「非安全上下文」形态,验证回退链不崩且仍产唯一合法 id。
+// Temporarily replaces globalThis.crypto to simulate insecure browser contexts and verify fallback chain.
 const originalCrypto = globalThis.crypto;
 afterEach(() => {
   Object.defineProperty(globalThis, "crypto", { value: originalCrypto, configurable: true, writable: true });
@@ -16,14 +15,14 @@ function stubCrypto(impl: Partial<Crypto> | undefined) {
 }
 
 describe("createId", () => {
-  test("默认(randomUUID 可用)产合法 v4 UUID 且两次不等", () => {
+  test("default (randomUUID available) produces unique valid v4 UUIDs", () => {
     const a = createId();
     const b = createId();
     expect(a).toMatch(UUID_V4);
     expect(a).not.toBe(b);
   });
 
-  test("非安全上下文(randomUUID 缺失,getRandomValues 在)走回退仍合法唯一", () => {
+  test("insecure context (no randomUUID, getRandomValues available) falls back cleanly", () => {
     stubCrypto({ getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto) } as Partial<Crypto>);
     const a = createId();
     const b = createId();
@@ -31,7 +30,7 @@ describe("createId", () => {
     expect(a).not.toBe(b);
   });
 
-  test("crypto 整体缺失(极端)兜底 Math.random 仍产 v4 形态唯一串", () => {
+  test("missing crypto falls back to Math.random and still produces unique v4-shaped UUIDs", () => {
     stubCrypto(undefined);
     const a = createId();
     const b = createId();

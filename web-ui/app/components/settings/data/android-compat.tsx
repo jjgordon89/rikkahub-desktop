@@ -1,5 +1,5 @@
-// components/settings/data/android-compat.tsx — APP端数据库格式(schema)注册:状态查询与缓存、
-// 注册卡、远端备份前的「未注册」提示。整套由 ANDROID_COMPAT_CARD_ENABLED 门控(现状关闭)。
+// components/settings/data/android-compat.tsx — Android DB schema registration: status query/cache,
+// registration card, and pre-backup notice. Gated by ANDROID_COMPAT_CARD_ENABLED (currently off).
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -17,17 +17,17 @@ export interface AndroidSchemaStatus {
   conversationCount: number;
 }
 
-// 专题3 批3(T-1)之后,PC 内置安卓 Room schema v24,备份恒含对话记录,"手机端适配"
-// 注册流程不再是必要步骤。整套 UI(卡片 + 导出弹窗"未注册"分支 + WebDAV/S3"对话不可
-// 同步"徽章)从界面隐藏但代码完整保留:后端 data/register-schema 端点与本组件的上传/
-// 状态逻辑原样在,未来若需重新引导用户注册(例如换底座到更高版本 schema),翻此开关即回。
+// Since Topic 3 Batch 3 (T-1), PC bundles Android Room schema v24 so backups always include conversations.
+// UI is hidden but kept intact with backend data/register-schema in case future schema upgrades need it.
+
+
 export const ANDROID_COMPAT_CARD_ENABLED: boolean = false;
 
-// A 族闪动修复:schemaStatus 上次已知值缓存(内存 + localStorage 镜像)。
-// 病根:该状态挂载后异步 GET,首帧 null 曾被当"未注册"渲染 —— 安卓兼容卡片以
-// "琥珀徽章+注册表单全展开"闪现,查询返回后收起(用户报告的"卡片式展开→恢复")。
-// 修法:①首帧用上次已知值播种(stale-while-revalidate,权威仍是接口返回);
-// ②真未知(首次访问)时未知态不渲染徽章/表单,只留标题行,消灭"先画错再纠正"。
+// Group-A flicker fix: cache last-known schemaStatus (memory + localStorage mirror).
+// Seed first frame with cached value (stale-while-revalidate) and render nothing for unknown (null)
+// on first visit instead of flashing an 'unregistered' badge/form before GET returns.
+
+
 const SCHEMA_STATUS_MIRROR_KEY = "rikkahub.schema-status.mirror.v1";
 
 let schemaStatusCache: AndroidSchemaStatus | null = (() => {
@@ -50,17 +50,17 @@ function rememberSchemaStatus(status: AndroidSchemaStatus): void {
   try {
     localStorage.setItem(SCHEMA_STATUS_MIRROR_KEY, JSON.stringify(status));
   } catch {
-    /* 尽力而为的缓存,失败静默 */
+    /* Best-effort cache; ignore failures */
   }
 }
 
-/** 导出状态查询(对话数 + schema 是否已注册);非 2xx 返回 null。 */
+/** Query export status (conversation count + schema registered); returns null on non-2xx. */
 export async function fetchSchemaStatus(): Promise<AndroidSchemaStatus | null> {
   const res = await fetch(appendWebAuthQuery("/api/data/export/status"));
   return res.ok ? ((await res.json()) as AndroidSchemaStatus) : null;
 }
 
-/** 缓存播种 + 写穿透:所有 setStatus 调用点(挂载查询 / 导出前刷新 / 注册成功)的结果统一落缓存,回访零闪动。 */
+/** Cache-seeded write-through hook so all setStatus call sites update cache for zero-flicker revisits. */
 export function useSchemaStatus() {
   const [status, setStatus] = React.useState<AndroidSchemaStatus | null>(schemaStatusCache);
   React.useEffect(() => {
@@ -69,7 +69,7 @@ export function useSchemaStatus() {
         if (next) setStatus(next);
       })
       .catch(() => {
-        // 查询失败保持缓存值:权威状态下次挂载或导出前再取。
+        // Keep cached value on query failure; refresh on next mount or pre-export.
       });
   }, []);
   React.useEffect(() => {
@@ -78,8 +78,8 @@ export function useSchemaStatus() {
   return [status, setStatus] as const;
 }
 
-// 只在安卓兼容卡启用时提示:hasAndroidSchema 只看缓存库是否存在,而导出在无缓存库时用内置
-// schema 建库,备份照样含对话——卡片关闭(现状)时这条提示对纯 PC 用户是误报。
+// Only warn when compat card is enabled; exports use the bundled schema when no cached DB exists.
+
 export async function warnIfNoSchema(): Promise<void> {
   if (!ANDROID_COMPAT_CARD_ENABLED) return;
   try {
@@ -88,7 +88,7 @@ export async function warnIfNoSchema(): Promise<void> {
       toast(i18n.t("settings:data.no_schema_warn"), { duration: 6000 });
     }
   } catch {
-    /* 提示是尽力而为:状态查询失败不阻断备份 */
+    /* Best-effort notice: status query failure does not block backup */
   }
 }
 
@@ -143,7 +143,7 @@ export function AndroidCompatCard({
         onClick={() => schemaStatus?.hasAndroidSchema && setSchemaExpanded(!schemaExpanded)}
       >
         <div className="text-sm font-medium">{t("settings:data.android_compat")}</div>
-        {/* 未知态(schemaStatus null)不渲染任何徽章:不再把"还没查到"画成"未注册" */}
+        {/* Render no badge while schemaStatus is null (unknown) instead of showing unregistered */}
         {schemaStatus &&
           (schemaStatus.hasAndroidSchema ? (
             <StatusBadge tone="success">{t("settings:data.ready")}</StatusBadge>

@@ -1,9 +1,9 @@
-// components/settings/data/progress.tsx — 备份长任务进度条(本地导出/导入、WebDAV/S3 备份/恢复共用)。
+// components/settings/data/progress.tsx — Progress bar for long-running backup/restore tasks.
 
 import * as React from "react";
 import { Progress } from "~/components/ui/progress";
 
-/** 长任务进度:标题行(阶段文案 + 读数)+ 细进度条;percent 为 null 时为不确定态。 */
+/** Long-task progress: stage label + readout + slim bar (indeterminate when percent is null). */
 export function BackupProgress({
   label,
   detail,

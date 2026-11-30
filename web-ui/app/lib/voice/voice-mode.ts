@@ -1,12 +1,12 @@
-// lib/voice/voice-mode.ts — 语音模式循环编排器(免提对话:说→ASR→模型→TTS 播报→重开麦)
+// lib/voice/voice-mode.ts — Hands-free voice mode loop orchestrator (speak -> ASR -> LLM -> TTS -> reopen mic)
 //
-// 参考 Android 2.5.0 VoiceSessionController 的 runSession 状态机,落到 PC 既有件上:
-//   - ASR:复用 /api/asr/realtime(server-VAD 三家),新增 {type:"turn_end"} 判停信号
-//   - 回复:经消息发送队列的回复通道 POST /api/conversations/:id/voice/send(与键盘消息同队列)
-//   - TTS:复用 ttsController(分片合成+播放),播报时关麦防回授,念完留 300ms 再开麦
-//   - 非全双工(对齐 APP):说话时不播,播时不听;无 barge-in。
+// Modeled after Android 2.5.0 VoiceSessionController.runSession:
+//   - ASR: reuses /api/asr/realtime (server-VAD) with {type:"turn_end"} turn boundary signal
+//   - Reply: POST /api/conversations/:id/voice/send (shares the message send queue)
+//   - TTS: reuses ttsController (chunked synthesis + playback); mutes mic during playback, 300ms tail gap before reopening
+//   - Half-duplex (aligned with Android): no playback while speaking, no listening while playing; no barge-in.
 //
-// 模块级单例(与 ttsController 同模式):循环脱离组件树存活,切路由/卸载不中断。
+// Module-level singleton (same pattern as ttsController): outlives component tree across route changes.
 
 import api, { appendWebAuthQuery } from "~/services/api";
 import { ttsController } from "~/lib/tts/tts-controller";
@@ -18,16 +18,16 @@ export type VoicePhase = "off" | "connecting" | "listening" | "transcribing" | "
 
 export interface VoiceModeState {
   phase: VoicePhase;
-  /** 当前句实时转写(listening/transcribing 时展示)。 */
+  /** Live transcript for the current utterance (shown while listening/transcribing). */
   transcript: string;
   error: string | null;
 }
 
 const initialVoiceState: VoiceModeState = { phase: "off", transcript: "", error: null };
 
-/** 说→回复收尾的等待上限(慢模型兜底,防永远挂 speaking 前)。 */
+/** Max wait for model reply (fallback for slow models to avoid hanging before speaking). */
 const REPLY_TIMEOUT_MS = 180_000;
-/** TTS 念完→重开麦的扬声器尾音衰减间隙(对齐 APP 300ms)。 */
+/** Speaker echo-decay gap between TTS end and reopening mic (matches Android 300ms). */
 const MIC_REOPEN_DELAY_MS = 300;
 
 interface VoiceSession {
@@ -62,7 +62,7 @@ class VoiceModeController {
     return p !== "off" && p !== "error";
   }
 
-  /** 进入指定会话的语音模式。重复调用 = 重启(先停旧的)。 */
+  /** Enter voice mode for a conversation. Repeated calls restart (stopping the previous session first). */
   start(conversationId: string, providerId: string, sampleRate: number): void {
     this.stopInternal();
     this.stopped = false;
@@ -71,7 +71,7 @@ class VoiceModeController {
     void this.run(conversationId, providerId, sampleRate);
   }
 
-  /** 结束语音模式(关麦、断 ASR、停 TTS、清状态)。幂等。 */
+  /** Stop voice mode (close mic, disconnect ASR, stop TTS, reset state). Idempotent. */
   stop(): void {
     this.stopInternal();
     this.setState({ ...initialVoiceState });
@@ -80,7 +80,7 @@ class VoiceModeController {
   private stopInternal(): void {
     this.stopped = true;
     this.running = false;
-    // 清掉挂起的转写截流定时器,防 stop 后还有一帧迟到的 setState。
+    // Clear pending transcript throttle timer so no late setState fires after stop.
     if (this.transcriptThrottleTimer) {
       clearTimeout(this.transcriptThrottleTimer);
       this.transcriptThrottleTimer = null;
@@ -92,7 +92,7 @@ class VoiceModeController {
         s.socket?.send(JSON.stringify({ type: "stop" }));
         s.socket?.close(1000, "voice-stop");
       } catch {
-        /* 已断开,忽略 */
+        /* Already disconnected, ignore */
       }
       s.mic?.stop();
     }
@@ -105,14 +105,13 @@ class VoiceModeController {
       try {
         sub(this.state);
       } catch {
-        /* 订阅者异常不影响循环 */
+        /* Subscriber errors must not break the loop */
       }
     }
   }
 
-  /** 转写预览截流:ASR partial 每个 delta 都推,说话快时每秒十几次 setState 会让横幅高频重渲染。
-   *  性能加固:transcript 的【展示】按 100ms 截流(尾沿保证最后一句落地);phases/turn_end 等
-   *  逻辑字段仍即时更新,不受截流影响。仅影响视觉,不影响发送时机。 */
+  /** Throttle transcript preview updates to 100ms (trailing edge guarantees final text) to avoid
+   *  high-frequency banner re-renders; phase/turn_end state updates remain immediate. */
   private transcriptThrottleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastTranscriptPaintAt = 0;
 
@@ -135,19 +134,19 @@ class VoiceModeController {
     }
   }
 
-  /** 主循环:听完一句→发送→播报→重开麦,直到 stop。任何一步出错进 error 态。 */
+  /** Main loop: listen -> send -> speak -> reopen mic until stopped. Errors transition to error state. */
   private async run(conversationId: string, providerId: string, sampleRate: number): Promise<void> {
     try {
       while (this.running && !this.stopped) {
         const text = await this.listenOnce(conversationId, providerId, sampleRate);
         if (this.stopped || !this.running) return;
-        if (!text) continue; // 空句(没说话就停了)直接重听
+        if (!text) continue; // Empty utterance: listen again
         this.setState({ phase: "transcribing" });
         const reply = await this.sendAndAwaitReply(conversationId, text);
         if (this.stopped || !this.running) return;
         if (reply) await this.speak(reply);
         if (this.stopped || !this.running) return;
-        // 尾音衰减间隙(仅播报过才需要),然后下一轮 listenOnce 重新开麦。
+        // Echo-decay gap (only needed after playback), then next listenOnce reopens mic.
         if (reply) await delay(MIC_REOPEN_DELAY_MS);
       }
     } catch (err) {
@@ -157,7 +156,7 @@ class VoiceModeController {
     }
   }
 
-  /** 听一句话:开麦连 ASR,等服务端 VAD turn_end 返回该句定稿文本。resolve null = 被停/出错。 */
+  /** Listen for one utterance: open mic + ASR WS, wait for server VAD turn_end. Resolves null if stopped/errored. */
   private listenOnce(conversationId: string, providerId: string, sampleRate: number): Promise<string | null> {
     return new Promise<string | null>((resolve) => {
       let settled = false;
@@ -201,12 +200,12 @@ class VoiceModeController {
         try {
           payload = JSON.parse(event.data);
         } catch {
-          return; // 非 JSON 帧忽略(与后端纪律一致)
+          return; // Ignore non-JSON frames
         }
         if (payload.type === "status" && payload.status === "listening") {
           this.setState({ phase: "listening", transcript: "" });
         } else if (payload.type === "transcript") {
-          // 阶段即时更新,transcript 文本走截流(高频 delta 防抖)。
+          // Update phase immediately; throttle transcript text updates.
           this.setState({ phase: "listening" });
           this.setTranscript(payload.transcript ?? "");
         } else if (payload.type === "turn_end") {
@@ -223,7 +222,7 @@ class VoiceModeController {
         if (!this.stopped) this.setState({ phase: "error", error: "asr-connect" });
       };
       socket.onclose = () => {
-        // 非主动 stop 的意外断开:若在听,按出错收尾本句。
+        // Unexpected disconnect (not initiated by stop): fail current utterance if listening.
         if (!settled && !this.stopped) finish(null);
       };
     });
@@ -237,12 +236,12 @@ class VoiceModeController {
       s.socket?.send(JSON.stringify({ type: "stop" }));
       s.socket?.close(1000, "turn-done");
     } catch {
-      /* 已断开 */
+      /* Already disconnected */
     }
     s.mic?.stop();
   }
 
-  /** 发送并等模型回复(走队列回复通道);超时/失败/被停 → null。 */
+  /** Send utterance and wait for model reply via queue channel; returns null on timeout/failure/stop. */
   private async sendAndAwaitReply(conversationId: string, text: string): Promise<string | null> {
     try {
       const result = await api.post<{ reply?: string | null }>(
@@ -252,11 +251,11 @@ class VoiceModeController {
       );
       return typeof result?.reply === "string" && result.reply.trim().length > 0 ? result.reply : null;
     } catch {
-      return null; // 发送失败不算致命,重开麦继续(APP 静默语义)
+      return null; // Send failure is non-fatal; reopen mic and continue
     }
   }
 
-  /** 播报回复并等播完(订阅 ttsController 的 Ended/Idle)。播报期间麦克风已关。 */
+  /** Speak reply and wait for completion (ttsController Ended/Idle). Mic is muted during playback. */
   private speak(text: string): Promise<void> {
     return new Promise<void>((resolve) => {
       this.setState({ phase: "speaking" });
@@ -267,14 +266,14 @@ class VoiceModeController {
         unsub();
         resolve();
       };
-      const timeout = setTimeout(done, REPLY_TIMEOUT_MS); // 兜底,防状态卡死
+      const timeout = setTimeout(done, REPLY_TIMEOUT_MS); // Fallback to prevent stuck state
       const unsub = ttsController.subscribe((s) => {
         if (s.status === "Ended" || s.status === "Idle" || s.status === "Error") {
           clearTimeout(timeout);
           done();
         }
       });
-      // 朗读过滤(台账 §4.1):与消息朗读同一条链,reply 是后端直回的纯文本,客户端补过滤。
+      // Apply speech filter to raw reply text, matching regular message TTS.
       const display = useAppStore.getState().settings?.displaySetting;
       const filtered = prepareSpeechText(text, {
         onlyReadQuoted: display?.ttsOnlyReadQuoted === true,

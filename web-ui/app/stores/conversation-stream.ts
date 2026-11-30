@@ -1,18 +1,16 @@
-// ===== 会话详情订阅生命周期(conversation-store 的命令式搭档) =====
+// ===== Conversation detail subscription lifecycle (imperative companion to conversation-store) =====
 //
-// 引用计数的按会话 SSE 订阅:refCount 0→1 开流,1→0 关流(带 50ms 微延迟,容忍
-// StrictMode 双挂载的 acquire→release→acquire,避免开发模式断连重连抖动;生产无
-// 行为差异)。分栏下两个窗格打开同一会话时共享一条流。传输被隔离在
-// acquire/release 之后 —— 届时若因 WebView2 六连接预算改走多路复用通道,只动本
-// 模块,不触碰任何组件。
+// Reference-counted per-conversation SSE subscriptions: 0->1 opens the stream, 1->0 closes it
+// (with a 50ms micro-delay to absorb StrictMode double-mount acquire->release->acquire without
+// churn). Split panes viewing the same conversation share one stream. Transport is isolated
+// behind acquire/release so switching to a multiplexed channel later only touches this module.
 //
-// 元数据桥(D 族写侧分类):快照/增量/轮询落地后,仅当**列表展示字段**
-// (title/isPinned/isGenerating)变化才向监听方(会话列表)广播摘要 —— 纯内容增量
-// (每 33ms 一帧的流式 chunk)不再打到侧边栏,列表重建从 30Hz 降到"开始/结束/
-// 标题生成"各一次。广播携带最新 createAt/updateAt,流式结束帧照常修正排序依据。
+// Metadata bridge: after snapshot/delta/poll commits, broadcast a summary to listeners
+// (conversation list) only when list-visible fields (title/isPinned/isGenerating) change.
+// Pure content deltas (33ms streaming chunks) no longer hit the sidebar, dropping list
+// rebuilds from 30Hz to start/end/title updates while carrying latest createAt/updateAt.
 //
-// SSE 消息/错误语义逐条继承自原 routes/conversations.tsx 的 useConversationDetail,
-// 行为保真清单见 tmp_doc/专题1-D族-细粒度订阅store方案。
+// SSE message and error semantics are preserved from the original useConversationDetail.
 import * as React from "react";
 
 import { toast } from "sonner";
@@ -76,9 +74,10 @@ export function toConversationSummaryUpdate(
 }
 
 /**
- * 元数据桥的广播闸门:只看列表展示字段。纯内容增量(仅 messages/updateAt 变)返回
- * false —— 流式期间列表位次本就不该抖动,更新时间在下一次真广播(生成结束帧
- * isGenerating 跳变)时一并带到。标题生成的打字机效果(每帧 title 变化)照常放行。
+ * Metadata bridge broadcast gate: checks only list-visible fields. Pure content deltas
+ * (messages/updateAt only) return false so list order does not jitter during streaming;
+ * updated timestamps ride along on the next real broadcast (e.g. isGenerating transition).
+ * Title streaming updates still pass through.
  */
 export function shouldBroadcastConversationSummary(
   prev: ConversationDto | null,
@@ -95,7 +94,7 @@ export function shouldBroadcastConversationSummary(
 
 const summaryListeners = new Set<(update: ConversationSummaryUpdate) => void>();
 
-/** 会话列表注册摘要监听(对齐 services/app-events.ts 的监听器集合模式)。 */
+/** Register a conversation summary listener (matches services/app-events.ts listener set pattern). */
 export function onConversationSummaryChange(
   listener: (update: ConversationSummaryUpdate) => void,
 ): () => void {
@@ -107,7 +106,7 @@ export function onConversationSummaryChange(
 
 function emitSummaryChange(update: ConversationSummaryUpdate): void {
   for (const listener of summaryListeners) {
-    // 故障隔离:单个监听方抛错不得中断流处理(同 app-events 的 dispatch)。
+    // Fault isolation: one throwing listener must not break stream processing.
     try {
       listener(update);
     } catch (error) {
@@ -120,7 +119,7 @@ function getDetail(id: string): ConversationDto | null {
   return useConversationStore.getState().entries[id]?.detail ?? null;
 }
 
-/** 包裹一次写入:落地前后对比展示字段,通过闸门才广播;透传写入结果。 */
+/** Wrap a write: diff list-visible fields before/after, broadcast only if gated, and return the result. */
 function withSummaryBridge<T>(id: string, write: () => T): T {
   const prev = getDetail(id);
   const result = write();
@@ -133,29 +132,28 @@ function withSummaryBridge<T>(id: string, write: () => T): T {
 
 interface StreamRecord {
   refCount: number;
-  /** 当前连接;重启即换新 AbortController,迟到回调按引用比对丢弃。 */
+  /** Active connection; restarts swap in a new AbortController so stale callbacks are dropped by identity. */
   controller: AbortController | null;
   pollTimer: ReturnType<typeof setInterval> | null;
   closeTimer: ReturnType<typeof setTimeout> | null;
-  /** 注意力节奏:无人贴底观看时攒批的流式增量帧(见 records 下方注释)。 */
+  /** Attention pacing: buffered streaming deltas when no viewer is pinned to bottom (see comment below). */
   pendingDeltas: ConversationTextDeltaEventDto[];
   deltaFlushTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const records = new Map<string, StreamRecord>();
 
-// ===== 流式增量的注意力节奏(用户反馈:流式输出表格/大块时滚动看别处掉到 ~15fps)=====
-// 根因:text_delta 每帧(服务端 33ms 节流)同步落地,正在生长的巨型块(表格没有
-// 代码块那样的增量渲染通道)整块重渲 + 整表重排,30Hz 持续占用主线程;贴底观看时
-// 掉帧不可感,一旦滚动查看其他位置,滚动处理与条目挂载抢不到帧预算,卡顿立现。
-// 对策:只有"当前会话且贴底"的观看者需要逐帧;其余(滚离底部、后台生成中的会话)
-// 攒批 250ms 按序一次性落地——同一宏任务内的多次 setState 被 React 自动合批,巨型
-// 块每 250ms 只重渲一次。正确性锚点:node_update(节点级权威帧)与轮询快照落地前
-// 先 flush 攒批保序;snapshot(连接首帧全量权威)直接作废攒批;重启/关闭清空。
+// ===== Attention pacing for streaming deltas =====
+// Applying 33ms text_delta frames synchronously causes large growing blocks (e.g. tables)
+// to re-render and reflow at 30Hz, dropping scroll fps when the user scrolls away.
+// Only the active conversation pinned at the bottom receives per-frame updates; scrolled-away
+// or background streams batch deltas over 250ms so React coalesces state updates.
+// Correctness: flush buffered deltas before node_update or poll snapshots to preserve order;
+// discard buffer on full snapshot, restart, or close.
 const UNFOCUSED_DELTA_FLUSH_MS = 250;
 let attentionConversationId: string | null = null;
 
-/** 路由上报"贴底观看中"的会话;null = 无人贴底。回到贴底立即补齐攒批。 */
+/** Report which conversation is currently pinned at bottom (null = none). Immediately flushes buffered deltas on return. */
 export function setConversationStreamAttention(id: string | null): void {
   attentionConversationId = id;
   if (!id) return;
@@ -171,7 +169,7 @@ function clearPendingDeltas(record: StreamRecord): void {
   }
 }
 
-/** 按序落地攒批;任何一帧分叉/无快照即重启流(重启清空攒批,重连首帧拿全量)。 */
+/** Flush buffered deltas in order; restart the stream on divergence or missing snapshot. */
 function flushPendingDeltas(id: string, record: StreamRecord): void {
   if (record.deltaFlushTimer !== null) {
     clearTimeout(record.deltaFlushTimer);
@@ -191,10 +189,10 @@ function flushPendingDeltas(id: string, record: StreamRecord): void {
   syncPolling(id, record);
 }
 
-// I-1(专题2)快照协商:snapshot 帧携带的不透明令牌,与其对应的 updateAt 成对缓存。
-// 重开流时仅当缓存 detail 的 updateAt 仍等于成对 updateAt(其间没有增量帧推进)才
-// 回传令牌;服务端命中则首帧只发轻量 snapshot_meta,大会话"切走再切回"不再整体重传。
-// 强制刷新(refreshConversation)与分叉重同步(resync)一律跳过协商,保证拿到全量。
+// Snapshot negotiation: pair the opaque token from a snapshot frame with its updateAt.
+// On reconnect, send the token only if the cached detail's updateAt still matches (no
+// intervening deltas). A server hit returns a lightweight snapshot_meta instead of a full
+// payload. Forced refresh and divergence resync always skip negotiation.
 const MAX_NEGOTIATION_TOKENS = 64;
 const negotiationTokens = new Map<string, { updateAt: number; token: string }>();
 
@@ -215,13 +213,11 @@ function negotiationTokenFor(id: string): string | null {
 }
 
 const RELEASE_GRACE_MS = 50;
-// SSE 是主路径,轮询只是"丢帧兜底"。原 2s 全量快照拉取会与 SSE 增量打架
-// (旧快照可能覆盖新帧,现由 R7-3 单调守卫拦截),且每轮反序列化整个对话在长会话
-// 上开销显著;10s 既保留兜底,又把开销压到可忽略。
+// SSE is the primary path; 10s polling is a dropped-frame fallback (monotonic guard prevents
+// stale snapshots from overwriting newer SSE frames while keeping deserialization overhead low).
 const GENERATING_POLL_INTERVAL_MS = 10_000;
 
-// 测试注入缝:默认走真实 sse/api,单测替换为脚本化传输(不 mock 全局模块,
-// 避免污染同进程的其它测试文件)。
+// Test injection seam: defaults to real sse/api; unit tests inject scripted transports without global mocks.
 const defaultFetchSnapshot = (id: string): Promise<ConversationDto> =>
   api.get<ConversationDto>(`conversations/${id}`);
 const defaultFetchNodesPage = (id: string, before: number, beforeId: string, limit?: number): Promise<ConversationNodesPageDto> =>
@@ -232,7 +228,7 @@ let transport: typeof sse = sse;
 let fetchConversationSnapshot = defaultFetchSnapshot;
 let fetchConversationNodesPage = defaultFetchNodesPage;
 
-/** 流式期间起 10s 轮询兜底;isGenerating 结束或流关闭即停(幂等,可反复调用)。 */
+/** Start 10s fallback polling while streaming; stops when isGenerating ends or stream closes (idempotent). */
 function syncPolling(id: string, record: StreamRecord): void {
   const generating = record.controller !== null && getDetail(id)?.isGenerating === true;
   if (generating && record.pollTimer === null) {
@@ -240,7 +236,7 @@ function syncPolling(id: string, record: StreamRecord): void {
       void fetchConversationSnapshot(id)
         .then((data) => {
           if (records.get(id) !== record) return;
-          // 先补齐攒批:本地 updateAt 才是当前值,R7-3 单调守卫的陈旧判定不失真
+          // Flush buffered deltas first so local updateAt is current for the monotonic staleness guard
           flushPendingDeltas(id, record);
           withSummaryBridge(id, () => {
             applyPolledConversationSnapshot(data);
@@ -264,13 +260,11 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
   record.controller = controller;
   setConversationSubscribing(id, true);
   setConversationError(id, null);
-  // 引擎状态以"最新帧覆盖"为准:重连时清掉旧残影(断连期间错过 busy:false 帧
-  // 不能让"压缩中"挂死),但连接建立与 openSse 入队连接期快照帧(压缩/审批注册表
-  // 补发,域4-1)天然有先后——快照帧一到达即覆盖回真实状态,无竞态窗口。
+  // Engine status is last-frame-wins: clear stale state on reconnect so a missed busy:false
+  // cannot leave compaction stuck; the server's initial snapshot frame restores live state.
   setConversationEngineStatus(id, { busy: false });
 
-  // 唯一数据路径:SSE 连接首帧即全量快照(服务端 openSse 保证),不发并行 GET
-  // (连接预算纪律,见 services/app-events.ts 顶部注释)。
+  // Single data path: SSE open pushes the initial snapshot; avoid parallel GETs (connection budget discipline).
   const token = options?.negotiate === false ? null : negotiationTokenFor(id);
   void transport<ConversationStreamEvent>(
     token ? `conversations/${id}/stream?token=${encodeURIComponent(token)}` : `conversations/${id}/stream`,
@@ -283,8 +277,7 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
           return;
         }
 
-        // pi 引擎瞬态状态(P5):载荷无 type 字段(非快照/增量协议成员),按事件名分流。
-        // 只进 engineStatus 侧栈,不触碰 detail/协商/轮询。
+        // Transient pi engine status: payload has no `type` field; route by event name to engineStatus only.
         if (event === "engine-status") {
           setConversationEngineStatus(id, data as unknown as EngineStatusEventDto);
           return;
@@ -292,7 +285,7 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
 
         if (event === "snapshot" && data.type === "snapshot") {
           useAppStore.getState().setClockOffset(data.serverTime);
-          clearPendingDeltas(record); // 全量权威快照已包含增量,攒批作废(防御性)
+          clearPendingDeltas(record); // Full authoritative snapshot supersedes buffered deltas
           const staleRange = withSummaryBridge(id, () => applyConversationSnapshot(data.conversation));
           rememberNegotiationToken(id, data.conversation.updateAt, data.negotiationToken);
           if (staleRange) void repairStaleNodes(id, staleRange.from, staleRange.to);
@@ -304,7 +297,7 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
           useAppStore.getState().setClockOffset(data.serverTime);
           const metaOutcome = withSummaryBridge(id, () => applyConversationSnapshotMeta(data));
           if (metaOutcome === "no_detail") {
-            // 缓存在协商发出后被淘汰(理论窗口):重启流拿全量。
+            // Cache evicted after negotiation was sent: restart stream for a full snapshot.
             queueMicrotask(() => {
               if (record.controller === controller) restartStream(id, record);
             });
@@ -317,7 +310,7 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
 
         if (event === "text_delta" && data.type === "text_delta") {
           useAppStore.getState().setClockOffset(data.serverTime);
-          // 注意力节奏:无人贴底观看本会话 -> 只攒批,定时器到点统一按序落地
+          // Attention pacing: no viewer pinned at bottom -> buffer and flush in order on timer
           if (attentionConversationId !== id) {
             record.pendingDeltas.push(data);
             if (record.deltaFlushTimer === null) {
@@ -326,8 +319,8 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
                 const run = () => {
                   if (records.get(id) === record) flushPendingDeltas(id, record);
                 };
-                // 到点后再让一个空闲片:落地渲染(巨型块整块重渲)避开正在进行的
-                // 滚动帧,消除有节奏的顿挫;浏览器持续无空闲则按同长兜底强刷。
+                // Yield to an idle slice after timer expiry so heavy re-renders avoid active scroll frames;
+                // fall back to forced flush after the same timeout if the main thread stays busy.
                 if (typeof requestIdleCallback === "function") {
                   requestIdleCallback(run, { timeout: UNFOCUSED_DELTA_FLUSH_MS });
                 } else {
@@ -339,8 +332,7 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
           }
           const deltaOutcome = withSummaryBridge(id, () => applyConversationTextDelta(data));
           if (deltaOutcome === "no_detail" || deltaOutcome === "resync") {
-            // 无快照可打增量 / 与服务端分叉(丢帧、结构漂移):重启流拿全量快照,
-            // 增量协议的正确性锚点(见 lib/conversation-sync.ts applyTextDelta)。
+            // Missing snapshot or server divergence (dropped frame / structural drift): restart stream for full snapshot.
             queueMicrotask(() => {
               if (record.controller === controller) restartStream(id, record);
             });
@@ -353,12 +345,11 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
         if (event !== "node_update" || data.type !== "node_update") return;
 
         useAppStore.getState().setClockOffset(data.serverTime);
-        // 保序:攒批增量比本权威帧旧,先放后补会 baseLen 失配误判分叉
+        // Preserve order: flush older buffered deltas before applying this authoritative frame
         flushPendingDeltas(id, record);
         const outcome = withSummaryBridge(id, () => applyConversationNodeUpdate(data));
         if (outcome === "no_detail") {
-          // 本地尚无快照可打增量:重启流拿全量(原 useConversationDetail 的
-          // refreshNonce 重订阅语义;服务端连接首帧必推快照)。
+          // No local snapshot to patch: restart stream to fetch a full snapshot.
           queueMicrotask(() => {
             if (record.controller === controller) restartStream(id, record);
           });
@@ -368,9 +359,8 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
       },
       onError: (streamError) => {
         if (record.controller !== controller) return;
-        // sse() 对 4xx(除 408/429)停止重连:404 = 会话尚不存在,按"暂无会话"处理;
-        // 其余致命 4xx 呈现错误(否则断流后界面永远停在加载态)。
-        // 可自愈的网络错/5xx 由 sse() 内建重连兜底,不打扰用户。
+        // sse() stops reconnecting on 4xx (except 408/429): treat 404 as not found, surface other
+        // fatal 4xx errors; recoverable network/5xx errors are retried automatically by sse().
         const fatal =
           streamError instanceof ApiError &&
           streamError.code >= 400 &&
@@ -398,8 +388,8 @@ function openStream(id: string, record: StreamRecord, options?: { negotiate?: bo
 
 function restartStream(id: string, record: StreamRecord): void {
   record.controller?.abort();
-  clearPendingDeltas(record); // 重连首帧全量快照已包含一切,攒批作废
-  // 重启都是"本地状态存疑"场景(no_detail/resync/强制刷新):跳过协商拿全量快照。
+  clearPendingDeltas(record); // Reconnect snapshot supersedes buffered deltas
+  // Restarts imply suspect local state (no_detail/resync/refresh): skip negotiation for full snapshot.
   openStream(id, record, { negotiate: false });
 }
 
@@ -416,14 +406,14 @@ function closeStream(id: string, record: StreamRecord): void {
     clearInterval(record.pollTimer);
     record.pollTimer = null;
   }
-  setConversationEngineStatus(id, { busy: false }); // 无订阅即无来源,不留残影
+  setConversationEngineStatus(id, { busy: false }); // No active subscription; clear stale status
   releaseConversationEntry(id);
 }
 
 function releaseStream(id: string, record: StreamRecord): void {
   record.refCount -= 1;
   if (record.refCount > 0 || record.closeTimer !== null) return;
-  // StrictMode 双挂载容忍:微延迟真正关闭,期间再 acquire 则取消关闭。
+  // StrictMode double-mount tolerance: delay actual close so an immediate re-acquire cancels it.
   record.closeTimer = setTimeout(() => {
     record.closeTimer = null;
     if (record.refCount > 0) return;
@@ -432,8 +422,8 @@ function releaseStream(id: string, record: StreamRecord): void {
 }
 
 /**
- * 持有一个会话的详情流:首个引用开 SSE,同会话后续引用共享;返回幂等的 release。
- * 有活跃引用期间该会话 entry 不参与 store 的 LRU 淘汰。
+ * Acquire a conversation's detail stream: first ref opens SSE, subsequent refs share it.
+ * Returns an idempotent `release`. Active entries are pinned against store LRU eviction.
  */
 export function acquireConversationStream(id: string): () => void {
   let record = records.get(id);
@@ -466,9 +456,9 @@ export function acquireConversationStream(id: string): () => void {
 }
 
 /**
- * 强制重取(等价原 refreshDetail):重启流,重连首帧即全量快照。
- * 用于翻译/压缩/系统提示词保存/标题重生成等"后端已改,立即要新快照"的场景;
- * 无活跃订阅时为空操作(所有调用点都在会话打开期间)。
+ * Force a full refresh by restarting the stream (first frame is a full snapshot).
+ * Used after backend mutations (translate, compact, system prompt, title regen).
+ * No-op when there is no active subscription.
  */
 export function refreshConversation(id: string): void {
   const record = records.get(id);
@@ -476,14 +466,14 @@ export function refreshConversation(id: string): void {
   restartStream(id, record);
 }
 
-// ===== I-2(专题2)窗口化快照的两个命令式入口 =====
+// ===== Windowed snapshot imperative entrypoints =====
 
 const olderNodesInFlight = new Set<string>();
 
 /**
- * 向上翻页:拉取当前窗口之前的一片节点并拼接(Virtuoso startReached 触发)。
- * 已在拉取中/已到头(nodesOffset=0)则空操作。分片与本地窗口不再紧邻("stale")
- * 或服务端报结构漂移(409)时重开流自愈——拿新窗口化快照与清单,永不硬拼。
+ * Page upward: fetch a slice of nodes before the current window (triggered by Virtuoso startReached).
+ * No-op if already loading or at start (nodesOffset=0). Restarts the stream to self-heal if
+ * the slice is no longer contiguous ("stale") or server reports structural drift (409).
  */
 export async function loadOlderConversationNodes(id: string): Promise<void> {
   const detail = getDetail(id);
@@ -499,7 +489,7 @@ export async function loadOlderConversationNodes(id: string): Promise<void> {
     if (loadError instanceof ApiError && loadError.code === 409) {
       refreshConversation(id);
     } else {
-      // 网络类失败静默:用户继续滚动会自然重试
+      // Ignore transient network errors; continued scrolling will retry
       console.error("Load older conversation nodes failed:", loadError);
     }
   } finally {
@@ -510,11 +500,10 @@ export async function loadOlderConversationNodes(id: string): Promise<void> {
 const staleRepairInFlight = new Set<string>();
 
 /**
- * 陈旧前缀修复(bug1 根修,与 lib/conversation-sync.ts mergeConversationSnapshot 配套):
- * 窗口化快照合并时发现 [from, to) 的本地节点与服务端分叉,但为了不让 react-virtuoso
- * 遭遇 firstItemIndex 原地增大(尺寸树错乱 → 底部幽灵空白),旧内容被原样保留。
- * 这里从 `to` 锚点向下逐分片拉权威版本原地替换。任何失配(409/越界/窗口漂移)都
- * 直接放弃——下一次快照合并会重新报脏,永不硬拼。
+ * Stale prefix repair (paired with mergeConversationSnapshot in lib/conversation-sync.ts):
+ * When a windowed snapshot detects local divergence in [from, to), old items are kept in place
+ * to avoid increasing react-virtuoso's firstItemIndex. This fetches authoritative slices down
+ * from `to` and replaces them in place, aborting on any mismatch (409/OOB/window drift).
  */
 async function repairStaleNodes(id: string, from: number, to: number): Promise<void> {
   if (staleRepairInFlight.has(id)) return;
@@ -526,7 +515,7 @@ async function repairStaleNodes(id: string, from: number, to: number): Promise<v
       if (!detail) return;
       const anchorId = detail.messages[cursor - (detail.nodesOffset ?? 0)]?.id;
       if (!anchorId) return;
-      // limit 夹在待修区间内,分片不越过已加载窗口下界(replaceNodesRange 越界即拒)
+      // Clamp limit to the repair range so slices stay within the loaded window bounds
       const page = await fetchConversationNodesPage(id, cursor, anchorId, Math.min(cursor - from, 200));
       if (page.nodes.length === 0) return;
       const outcome = withSummaryBridge(id, () => applyConversationNodesRangeReplace(id, page));
@@ -534,7 +523,7 @@ async function repairStaleNodes(id: string, from: number, to: number): Promise<v
       cursor = page.offset;
     }
   } catch (repairError) {
-    // 网络失败静默:内容仍是可读的旧版,下一次快照会重新触发修复
+    // Ignore network failures; old content remains readable and the next snapshot will re-trigger repair
     console.error("Repair stale conversation nodes failed:", repairError);
   } finally {
     staleRepairInFlight.delete(id);
@@ -542,9 +531,9 @@ async function repairStaleNodes(id: string, from: number, to: number): Promise<v
 }
 
 /**
- * 需要完整历史的场景(导出/分享/搜索定位未加载节点)按需拉全量:REST 详情端点
- * 保持全量语义(见服务端注释)。返回拉取后的 detail;拿不到完整历史(网络失败)
- * 返回 null,调用方必须放弃操作而不是拿窗口截断的数据继续——数据完整性红线。
+ * Fetch full history on demand for export, share, or searching unloaded nodes via the REST
+ * detail endpoint. Returns the full detail, or null on failure (callers must abort rather
+ * than proceed with truncated window data).
  */
 export async function ensureFullConversationDetail(id: string): Promise<ConversationDto | null> {
   const detail = getDetail(id);
@@ -554,13 +543,10 @@ export async function ensureFullConversationDetail(id: string): Promise<Conversa
     withSummaryBridge(id, () => {
       applyPolledConversationSnapshot(data);
     });
-    // A2(专题2复查):生成期间 SSE 每帧(33ms)推进本地 updateAt,上面的全量快照在
-    // GET 在途的几十 ms 内几乎必被 R7-3 单调守卫判陈旧拒收 → 旧实现直接返回 null,
-    // 窗口化会话的导出/分享/搜索定位在生成中稳定失败。本函数的目的只是补全
-    // [0, nodesOffset) 的历史前缀——前缀不随生成变化,守卫拒收后从(整体上"陈旧"的)
-    // 全量快照切出前缀,按翻页分片语义拼接(applyConversationNodesPage 内部复检
-    // 紧邻性,窗口在途漂移则 stale 空操作)。缝合点 id 对不上说明窗口结构变了,
-    // 维持失败语义,调用方按数据完整性红线放弃操作。
+    // During generation, 33ms SSE frames advance local updateAt, causing the in-flight full GET
+    // to be rejected as stale by the monotonic guard. Since we only need the immutable [0, nodesOffset)
+    // prefix, slice it from the fetched snapshot and splice via applyConversationNodesPage.
+    // If the seam id no longer matches, fail safely so callers abort.
     const current = getDetail(id);
     const offset = current?.nodesOffset ?? 0;
     if (current && offset > 0 && data.messages[offset]?.id === current.messages[0]?.id) {
@@ -579,7 +565,7 @@ export async function ensureFullConversationDetail(id: string): Promise<Conversa
   return next && (next.nodesOffset ?? 0) === 0 ? next : null;
 }
 
-/** React 侧订阅:挂载期间持有该会话的流(分栏 = 每窗格各挂一份,同会话自动共享)。 */
+/** React subscription hook: holds the conversation stream while mounted (shared across panes). */
 export function useConversationSubscription(id: string | null): void {
   React.useEffect(() => {
     if (!id) return;
@@ -587,7 +573,7 @@ export function useConversationSubscription(id: string | null): void {
   }, [id]);
 }
 
-/** 测试专用:注入脚本化传输/快照拉取。 */
+/** Test-only: inject scripted SSE transport and snapshot fetcher. */
 export function installConversationStreamTestSeam(seam: {
   transport?: typeof sse;
   fetchConversationSnapshot?: (id: string) => Promise<ConversationDto>;
@@ -598,9 +584,9 @@ export function installConversationStreamTestSeam(seam: {
   if (seam.fetchConversationNodesPage) fetchConversationNodesPage = seam.fetchConversationNodesPage;
 }
 
-/** 测试专用:关断全部流、清空监听与注入。 */
+/** Test-only: close all streams, clear listeners, and reset injections. */
 export function resetConversationStreamForTest(): void {
-  // closeStream 会从 records 删除自身条目,按首元素消费直到清空
+  // closeStream deletes its own entry from records; drain from the front until empty
   while (records.size > 0) {
     const [id, record] = records.entries().next().value!;
     closeStream(id, record);

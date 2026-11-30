@@ -1,4 +1,4 @@
-// 7-4:confirmDialog() 的渲染端,root.tsx 挂载一次。见 stores/confirm-store.ts。
+// Renderer for confirmDialog(), mounted once in root.tsx (see stores/confirm-store.ts).
 import { useTranslation } from "react-i18next";
 
 import { Button } from "./ui/button";

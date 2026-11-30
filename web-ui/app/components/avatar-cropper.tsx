@@ -23,9 +23,9 @@ const ZOOM_MIN = 0.6;
 const ZOOM_MAX = 3;
 
 /**
- * 可点击更换的头像:头像本身就是按钮(悬停压暗 + 相机图标),选图后进裁剪框;当前不是默认头像
- * 时旁边给一颗「恢复默认」。avatarClassName 控制头像尺寸(默认 56px)。bare:只渲染头像本身
- * (嵌进详情标题行时用,「恢复默认」由调用方放在合适位置)。
+ * Clickable avatar button (hover dim + camera icon) opening a crop dialog; shows 'Reset to default'
+ * when custom. avatarClassName controls size (default 56px). bare renders only the avatar itself.
+ 
  */
 export function AvatarCropper({
   value,
@@ -39,7 +39,7 @@ export function AvatarCropper({
   fallbackName: string;
   onChange: (avatar: AssistantAvatar) => void | Promise<void>;
   avatarClassName?: string;
-  /** 是否在头像旁显示「点击更换头像」说明(空间紧时关掉,悬停提示仍在)。 */
+  /** Whether to show 'Click to change avatar' helper text next to the avatar. */
   hint?: boolean;
   bare?: boolean;
 }) {
@@ -65,7 +65,7 @@ export function AvatarCropper({
     img.src = source;
   }, [source]);
 
-  // 透明底:缩小到不满圆时露出的部分由舞台底色衬托,导出的 PNG 也不带写死的底色。
+  // Transparent background so exported PNG has no hardcoded backdrop.
   const draw = React.useCallback(
     (targetSize = 320) => {
       const canvas = canvasRef.current;
@@ -76,7 +76,7 @@ export function AvatarCropper({
       if (!ctx) return null;
       ctx.clearRect(0, 0, targetSize, targetSize);
       ctx.save();
-      // 拖拽偏移以 320px 舞台为单位,导出放大时等比换算。
+      // Drag offset is in 320px stage units; scale proportionally on export.
       const ratio = targetSize / 320;
       ctx.translate(targetSize / 2 + offset.x * ratio, targetSize / 2 + offset.y * ratio);
       ctx.rotate((rotation * Math.PI) / 180);
@@ -92,7 +92,7 @@ export function AvatarCropper({
     draw();
   }, [draw]);
 
-  // 滚轮缩放:React 的 onWheel 是被动监听,preventDefault 无效(会连带滚动对话框),故挂原生监听。
+  // Wheel zoom: use native non-passive listener so preventDefault stops dialog scrolling.
   React.useEffect(() => {
     const stage = stageRef.current;
     if (!open || !stage) return;
@@ -163,9 +163,9 @@ export function AvatarCropper({
           title={t("avatar_cropper.click_to_change")}
           className="group/avatar-pick relative shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
-          {/* 自定义尺寸走 avatarClassName + size="default":Avatar 的 lg/sm 档是
-              data-[size=*] 变体类,与普通的 size-* 伪类共存时特异性压过后者,
-              传进来的尺寸会被档位的 40px 悄悄吃掉——一律用 default(32px 档)再覆写。 */}
+          {/* Use size="default" + avatarClassName so Avatar data-[size=*] variants do not override custom size-*. */}
+              
+              
           <UIAvatar name={fallbackName} avatar={value} className={cn("size-14", avatarClassName)} />
           <span
             aria-hidden

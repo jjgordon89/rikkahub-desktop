@@ -1,61 +1,45 @@
-// ===== 流式前缀冻结(2026-08-01,"长会话流式表格/大块时滚动掉到十几帧"的单价根治)=====
-//
-// 成本模型:流式中每帧都对**全文**跑三趟 O(n)——preProcess 正则、Streamdown remend
-// (流式截断修补)、marked 块切分;消息越长每帧越贵,这是掉帧的单价来源(节奏层已由
-// conversation-stream 的注意力攒批治理,本模块治单价,两者正交)。
-//
-// 方案:已完成的顶层块晋升进"冻结前缀"——前缀字符串稳定,前缀 Streamdown 实例被其
-// 自身 memo 整树跳过;每帧真正重算的只有活动尾部(最后几块)。块边界用 Streamdown
-// 自己导出的 parseMarkdownIntoBlocks 判定,与其内部切分语义完全一致。
-//
-// 保守锚点(正确性优先于性能):
-// - 末 HOLDBACK 块永不晋升:setext 标题、列表/引用惰性延续等"后一行改写前一块"的
-//   语法只影响紧邻块,回看 2 块全覆盖。注意 marked 把空行当独立 space token(也计一
-//   块),回看 2 块通常=「空行分隔符 + 生长中的末块」——被晋升的最后一个内容块必然
-//   已被空行/后继块封口,不可能再被后续输出改写
-// - 含脚注时 parseMarkdownIntoBlocks 返回整文单块 → 自然不晋升,退化为旧行为
-// - content 不再以已冻结前缀开头(重新生成/编辑消息)→ 清零重来,只损性能不损正确
-// - 晋升段的 preProcess 独立执行:围栏代码是单块永不被切开,行内正则不跨块;唯一
-//   例外(跨空行的 \[..\] 公式被块边界切开)本就被 Streamdown 的逐块独立渲染破坏,
-//   非新增回归。生成结束(isAnimating=false)回归单实例整文渲染,最终呈现与旧实现
-//   逐字节一致。
+// ===== Streaming Prefix Freezing =====
+// Promotes completed top-level markdown blocks (via Streamdown's parseMarkdownIntoBlocks)
+// into a stable frozen prefix so Streamdown's memo skips re-rendering them, leaving only
+// the active tail to be re-parsed each frame.
+// Safety invariants:
+// - The last HOLDBACK blocks are never promoted (protects setext headings, lazy continuations).
+// - Footnotes return a single block and naturally skip promotion.
+// - Non-prefix changes (regenerate/edit) reset the frozen prefix.
+// - Once streaming ends (isAnimating=false), renders as a single full-document instance.
 import { parseMarkdownIntoBlocks } from "streamdown";
 
 export interface FrozenPrefix {
-  /** 已冻结的原文前缀(content 的字面前缀,块边界对齐)。 */
+  /** Frozen raw markdown prefix (literal prefix of content, aligned on block boundaries). */
   raw: string;
-  /** 前缀的预处理产物(随晋升增量累积,避免每次晋升重扫整个前缀)。 */
+  /** Preprocessed output for the frozen prefix (accumulated incrementally). */
   processed: string;
   /**
-   * 上次晋升尝试失败时的尾部长度(0 = 无失败记录)。生长中的巨型单块(流式表格/
-   * 长代码围栏)尾部超阈值却永远切不出可晋升块,若每帧都重试,等于每帧对整个尾部
-   * 白跑一次 marked lex——1.5.0 内测实测反而加剧了流式表格时的滚动卡顿。记录失败
-   * 水位,尾部再涨 RETRY_GROWTH 才重试,把探测成本从 O(尾部)/帧摊薄到 O(尾部)/KB。
+   * Tail length at the last failed promotion attempt (0 = none). Prevents re-lexing a
+   * growing giant single block (e.g. large table/code fence) on every frame; retries only
+   * after the tail grows by RETRY_GROWTH.
    */
   attemptedTailLength: number;
 }
 
 export const EMPTY_FROZEN_PREFIX: FrozenPrefix = { raw: "", processed: "", attemptedTailLength: 0 };
 
-/** 活动尾部超过该长度才尝试晋升:太小则晋升过频(每次晋升要对尾部做一次块切分)。 */
+/** Minimum active tail length before attempting promotion. */
 export const STREAM_TAIL_PROMOTE_THRESHOLD = 3072;
-/** 永不晋升的尾部块数(见文件头"保守锚点")。 */
+/** Number of trailing blocks held back from promotion. */
 export const STREAM_PROMOTE_HOLDBACK_BLOCKS = 2;
-/** 晋升尝试失败后,尾部需再增长这么多才重试(见 attemptedTailLength)。 */
+/** Additional tail growth required before retrying after a failed promotion. */
 export const STREAM_PROMOTE_RETRY_GROWTH = 1024;
 
-// ===== 巨型活动尾部的自适应重渲节奏(单价治理第二层)=====
-// 前缀冻结把每帧成本压到 O(活动尾部),但"生长中的巨型单块"(大表格/长围栏)没有
-// 增量渲染通道,整块 remark 解析 + 元素构建随块体积线性涨:实测 150 行表格单次
-// ~54ms、400 行 ~210ms(bench,2026-08-01),逐帧重渲必然超 33ms 帧预算。成熟客户
-// 端(ChatGPT/Claude 网页端)的通行做法是按内容规模降频:小尾部逐帧,巨型尾部
-// 行成批出现——把恒定超支变成有界的低频开销,滚动帧预算立即回来。
+// ===== Adaptive Re-render Throttling for Giant Active Tails =====
+// Reduces re-render frequency as a growing single block (e.g. huge table) scales up,
+// keeping scroll frame budgets bounded.
 const TAIL_RENDER_CADENCE_TIERS: ReadonlyArray<{ minLength: number; intervalMs: number }> = [
   { minLength: 32 * 1024, intervalMs: 320 },
   { minLength: 8 * 1024, intervalMs: 160 },
 ];
 
-/** 活动尾部按长度对应的最小重渲间隔;0 = 逐帧。 */
+/** Minimum re-render interval for a given active tail length; 0 = every frame. */
 export function tailRenderIntervalMs(tailLength: number): number {
   for (const tier of TAIL_RENDER_CADENCE_TIERS) {
     if (tailLength >= tier.minLength) return tier.intervalMs;
@@ -64,8 +48,7 @@ export function tailRenderIntervalMs(tailLength: number): number {
 }
 
 /**
- * 纯函数推进:(旧前缀, 最新全文, 预处理器) → 新前缀。
- * 幂等——同一 content 重复推进得到相同结果,渲染期双调(StrictMode)安全。
+ * Pure, idempotent advance: (prevPrefix, content, preProcess) -> nextPrefix (StrictMode-safe).
  */
 export function advanceFrozenPrefix(
   previous: FrozenPrefix,
@@ -75,7 +58,7 @@ export function advanceFrozenPrefix(
   const base = content.startsWith(previous.raw) ? previous : EMPTY_FROZEN_PREFIX;
   const tail = content.slice(base.raw.length);
   if (tail.length <= STREAM_TAIL_PROMOTE_THRESHOLD) return base;
-  // 失败水位闸门:距上次失败尝试增长不足 RETRY_GROWTH 则不重试(不重复白 lex)
+  // Skip retry until tail grows by RETRY_GROWTH since last failed attempt
   if (
     base.attemptedTailLength > 0 &&
     tail.length - base.attemptedTailLength < STREAM_PROMOTE_RETRY_GROWTH
@@ -87,8 +70,7 @@ export function advanceFrozenPrefix(
     return { ...base, attemptedTailLength: tail.length };
   }
   const promoted = blocks.slice(0, blocks.length - STREAM_PROMOTE_HOLDBACK_BLOCKS).join("");
-  // 防御:块切分保拼接(token.raw 串接)是 marked 的既有行为;若上游漂移导致拼不回
-  // 原文,放弃本次晋升——"前缀是 content 字面前缀"的不变式优先于性能。
+  // Guard: abort promotion if joined blocks don't exactly match content prefix.
   if (!tail.startsWith(promoted)) {
     return { ...base, attemptedTailLength: tail.length };
   }

@@ -1,4 +1,4 @@
-// components/settings/about.tsx — 赞助页与关于页
+// components/settings/about.tsx — Sponsors & About pages
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -21,7 +21,7 @@ import { openExternal } from "~/lib/external-link";
 import { cn } from "~/lib/utils";
 import { SettingsRows, SettingsStack } from "~/components/settings/shared";
 
-// 爱发电品牌图标。path 数据取自 Rikkahub-Android 的 VectorDrawable,保持品牌识别度。
+// Afdian brand icon. Path data taken from Rikkahub-Android VectorDrawable.
 function AfdianIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
@@ -30,12 +30,11 @@ function AfdianIcon({ className }: { className?: string }) {
   );
 }
 
-// 外链行与静态行共用同一水平内边距:列表里两种行交错出现,左缘与分隔线才对得齐。
+// External link rows and static rows share horizontal padding so edges and dividers align.
 const STATIC_ROW = "flex w-full items-center px-3 py-3.5";
 const LINK_ROW = `${STATIC_ROW} rounded-[var(--ds-radius-md)] text-left transition-colors hover:bg-[var(--ds-on-surface)]`;
 
-// 赞助者数据结构(预留)。赞助用户列表上线后由 /api/sponsors 返回此结构;
-// 接入方案见后端该接口注释。
+// Reserved sponsor data shape for /api/sponsors once the sponsor list is live.
 interface Sponsor {
   userName: string;
   avatar: string;
@@ -71,20 +70,20 @@ export function DonateSection() {
             </span>
           </div>
       </SettingsRows>
-      {/* 赞助用户列表暂未上线;数据源就绪后在此恢复,结构见 Sponsor 类型与后端 /api/sponsors 注释。 */}
+      {/* Sponsor list not yet live; restore once /api/sponsors data source is ready. */}
     </>
   );
 }
 
 export function AboutSection() {
   const { t } = useTranslation();
-  // 版本号由 pc-server/scripts/bump-version.ts 统一改写(四处之一),
-  // 勿手改;CI 的 check-version-sync.ts 校验四处一致。
+  // Version is updated by pc-server/scripts/bump-version.ts (1 of 4 places);
+  // do not edit manually—CI check-version-sync.ts enforces consistency.
   const APP_VERSION = "2.0.0-agent.1";
 
   const [checking, setChecking] = React.useState(false);
   const [updateInfo, setUpdateInfo] = React.useState<UpdateInfo | null>(null);
-  // 真实系统版本(走 Tauri OS 插件),异步加载。
+  // Actual OS version loaded asynchronously via Tauri OS plugin.
   const [systemSummary, setSystemSummary] = React.useState("");
 
   React.useEffect(() => {

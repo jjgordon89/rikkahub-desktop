@@ -86,8 +86,7 @@ function modelLabel(model: ProviderModel, fallback: string) {
   return getModelDisplayName(model?.displayName, model?.modelId) || fallback;
 }
 
-/** 域10-2:生成中的占位卡——骨架 + 已等待秒数(每秒 tick)+ 取消按钮。
- *  从骨架屏里直接取消,比去输入区找按钮更符合"等待中的注意力就在这里"。 */
+/** Placeholder card while generating: skeleton + elapsed seconds (1s tick) + inline cancel button. */
 function GeneratingPlaceholderCard({
   startedAt,
   onCancel,
@@ -138,13 +137,13 @@ export default function ImagesPage() {
   const [referenceImages, setReferenceImages] = React.useState<UploadedFile[]>([]);
   const [images, setImages] = React.useState<GeneratedImage[]>([]);
   const [generating, setGenerating] = React.useState(false);
-  // 域10-2:取消与耗时。startedAt 用服务器对齐时钟(serverNow),与全站耗时口径一致。
+  // Cancel & elapsed time. startedAt uses server-aligned clock (serverNow) for consistency.
   const [generatingStartedAt, setGeneratingStartedAt] = React.useState<string | null>(null);
   const abortRef = React.useRef<AbortController | null>(null);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
 
-  // 图片多选(台账 §1.9):右键卡片进入选择模式,点选切换,Esc/取消退出。
-  // selectedIds 存图片 id(string,与服务端 GeneratedImage.id 一致),选择态与数据解耦。
+  // Multi-select: right-click a card to enter selection mode, click to toggle, Esc/Cancel to exit.
+  // selectedIds stores GeneratedImage.id strings, decoupled from list data.
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(new Set());
   const [batchBusy, setBatchBusy] = React.useState(false);
@@ -168,7 +167,7 @@ export default function ImagesPage() {
     setSelectedIds(new Set([imageId]));
   }, []);
 
-  // Esc 退出选择模式(对齐 Android BackHandler);选择数据随列表刷新自动剔除已删项。
+  // Esc exits selection mode; deleted items are pruned automatically on list refresh.
   React.useEffect(() => {
     if (!selectionMode) return;
     const onKey = (event: KeyboardEvent) => {
@@ -201,7 +200,7 @@ export default function ImagesPage() {
   const downloadSelected = React.useCallback(() => {
     const chosen = images.filter((item) => selectedIds.has(item.id));
     if (chosen.length === 0) return;
-    // 浏览器多文件下载:逐张触发 <a download>(同源 /api/files 走 web 鉴权,拼 access_token)。
+    // Browser multi-file download: trigger <a download> per image (same-origin /api/files with access_token).
     chosen.forEach((item, index) => {
       setTimeout(() => {
         const anchor = document.createElement("a");
@@ -323,8 +322,7 @@ export default function ImagesPage() {
         referenceImages.length ? t("image_page.edit_done") : t("image_page.generate_done"),
       );
     } catch (error) {
-      // 主动取消:ky 抛 AbortError / 后端回 499;其余错误照常 toast。root.tsx 的
-      // unhandledrejection 已忽略 AbortError,这里再 toast.info 告诉用户取消了。
+      // User-initiated cancel: ky throws AbortError / backend returns 499; show toast.info (other errors toast normally).
       const isAbort =
         (error instanceof DOMException && error.name === "AbortError") ||
         (error instanceof Error && error.name === "AbortError");
@@ -354,17 +352,13 @@ export default function ImagesPage() {
 
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">
-      {/* 问题7(2.0.0 内测):镶边结构与主界面对齐——侧栏通顶(顶行兼窗口拖拽区),
-          窗控条只嵌在右侧内容列顶部,不再横贯全宽把侧栏压下一条。 */}
+      {/* Layout aligned with main view: full-height sidebar with top drag region; window controls sit in the content column. */}
       <aside
         data-sidebar-surface=""
         data-app-titlebar=""
         className="hidden w-[340px] shrink-0 border-r bg-sidebar/80 px-4 pb-4 pt-1 md:block"
       >
-        {/* 问题7回访:品牌行(Logo+RikkaHub,SidebarBrandRow 三页同源)延续主界面设计,
-            pt-1 使品牌行距顶 4px——与主界面(SidebarHeader p-2 + -mt-1)同一几何;
-            下方动作行放返回键+模型设置。两行都是拖拽区(drag props 放行交互元素,
-            asChild Link 渲染的 <a> 已被放行选择器覆盖)。 */}
+        {/* Shared SidebarBrandRow (4px top offset matching main view) + action row (back + model settings); both are drag regions. */}
         <SidebarBrandRow />
         <div className="mt-2 flex items-center justify-between" {...windowDragRegionProps()}>
           <Button asChild size="icon-sm" variant="ghost">
@@ -455,9 +449,8 @@ export default function ImagesPage() {
         </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* I1:无边框窗口拖拽区 + 窗控钮(仅内容列;侧栏顶部由顶行承担)。
-            mt-1.5/mr-2 对齐主界面 SidebarInset 的 pt-1.5/pr-2:窗控钮三页同一坐标。
-            data-app-titlebar:设置模态打开时窗控行豁免 body 级 pointer-events 锁(app.css)。 */}
+        {/* Frameless window drag region + window controls (content column only; coordinates match main SidebarInset).
+            data-app-titlebar exempts controls from body pointer-events lock when settings modal is open. */}
         <WindowControlsBar className="mt-1.5 mr-2" data-app-titlebar="" />
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="border-b px-4 py-3 md:hidden">
@@ -646,7 +639,7 @@ export default function ImagesPage() {
                     selected && "border-primary ring-2 ring-primary/60",
                   )}
                   onContextMenu={(event) => {
-                    // 桌面端「长按」等价物:右键进入选择模式并选中该张。
+                    // Desktop equivalent of long-press: right-click enters selection mode and selects this image.
                     event.preventDefault();
                     if (!selectionMode) beginSelection(image.id);
                   }}

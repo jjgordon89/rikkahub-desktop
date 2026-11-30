@@ -1,22 +1,22 @@
-// lib/json-expression.ts — 余额取值表达式的轻量合法性校验器。
+// lib/json-expression.ts — lightweight syntax validator for balance extraction expressions.
 //
-// 与后端 pc-server/foundation/json-expression.ts 的 isJsonExprValid 保持行为一致(手动同步,
-// 两端无编译期链接,改一侧须同步另一侧)。仅做「能否解析」的判定,不求值——求值由后端做。
-// 语法:路径 a.b / a[0]、数字、"字符串"、一元 ±、+ - * /(x 别名)、拼接 ++、括号。
+// Kept manually in sync with isJsonExprValid in pc-server/foundation/json-expression.ts.
+// Validates parseability only; evaluation happens on the backend.
+// Grammar: paths a.b / a[0], numbers, "strings", unary +/-, + - * / (x alias), concat ++, parens.
 
 export function isBalanceResultPathValid(input: string): boolean {
   return tryParse(input.trim());
 }
 
-// 简化解析器:只需判定合法性,不构造语法树。与后端 Parser 的优先级层级一致:
-// concat > additive > multiplicative > unary > primary。解析失败抛错,外层 tryParse 捕获。
+// Simplified parser (no AST). Precedence matches backend Parser:
+// concat > additive > multiplicative > unary > primary. Throws on error, caught by tryParse.
 function tryParse(src: string): boolean {
   try {
     const p = new ExprValidator(src);
     p.parse();
     return true;
   } catch {
-    return false; // 非法表达式是预期分支,不抛
+    return false; // invalid expression is an expected branch
   }
 }
 

@@ -17,26 +17,17 @@ import "katex/dist/katex.min.css";
 import "./markdown.css";
 import "streamdown/styles.css";
 
-// 批次二 R7-1(P1):不再覆盖 rehypePlugins。Streamdown 默认管线 = raw → sanitize
-// (defaultSchema)→ harden,是它专为"渲染不可信 LLM 输出"内置的消毒防线;此前传入
-// [rehypeKatex, rehypeRaw] 把整条防线替换掉了——正文里的原始 HTML 解析后既不消毒也不
-// 加固,<img onerror>/<iframe>/javascript: 链接直通(消息正文、翻译块、跨端导入/分享
-// 的会话都经此渲染)。数学改走官方 plugins.math 口子:remarkPlugin 追加在 remark 链末
-// 解析 $..$;rehypePlugin 追加在 sanitize/harden 之后渲染 KaTeX。数学节点以
-// <code class="language-math">(defaultSchema 放行 language-* 类)穿过消毒,块级公式由
-// pre>code 结构判定 display,KaTeX 产物(span/MathML/内联 style)生成于消毒之后不会被
-// 剥。remark 默认已含 gfm,无需再传。
-// 对象须为模块级常量:Streamdown 的 memo 按引用比较 plugins,内联字面量会让流式渲染
-// 每个 token delta 都重建整棵 Markdown 树。
+// Do not override rehypePlugins: keep Streamdown's default raw -> sanitize (defaultSchema) -> harden
+// pipeline for untrusted LLM output. Wire math via plugins.math (remarkPlugin parses $..$, rehypePlugin
+// renders KaTeX after sanitize/harden so KaTeX output isn't stripped). GFM is included by default.
+// Must be a module-level constant so Streamdown's memoization doesn't rebuild the tree on every token delta.
 const STREAMDOWN_PLUGINS: PluginConfig = {
   cjk,
   math: { name: "katex", type: "math", remarkPlugin: remarkMath, rehypePlugin: rehypeKatex },
 };
 
-// controls/linkSafety 会进 Streamdown 的内部 context;内联字面量每次渲染都是新引用,
-// context 值恒变会穿透其块级 memo,逼所有 context 消费者(表格包装等)逐帧重渲。
-// linkSafety 必须显式传稳定引用:不传时上游用默认参数 {enabled:true},每次渲染同样
-// 新建对象,一样击穿 context memo(已核实 dist 实现)。
+// Stable module-level references for controls/linkSafety so Streamdown's internal context doesn't
+// bust block-level memoization on every render (omitting linkSafety creates a new default object).
 const STREAMDOWN_CONTROLS = { code: false, mermaid: false } as const;
 const STREAMDOWN_LINK_SAFETY = { enabled: true } as const;
 
@@ -44,8 +35,7 @@ const STREAMDOWN_LINK_SAFETY = { enabled: true } as const;
 const INLINE_LATEX_REGEX = /\\\((.+?)\\\)/g;
 const BLOCK_LATEX_REGEX = /\\\[(.+?)\\\]/gs;
 const CODE_BLOCK_REGEX = /```[\s\S]*?```|`[^`\n]*`/g;
-// 块级 LaTeX 内部换行会让 KaTeX 渲染失败。对齐安卓
-// commit 95bef6de，把块公式里的换行（含周围空白）压成单个空格。
+// Collapse newlines inside block LaTeX (matching Android) so KaTeX doesn't fail to render.
 const LATEX_BLOCK_LINE_BREAK_REGEX = /[ \t]*\r?\n[ \t]*/g;
 
 // Preprocess markdown content
@@ -91,11 +81,8 @@ function preProcess(content: string): string {
     },
   );
 
-  // 批次二 R7-1:citation 链接统一改写成 fragment 形态(#id)。默认管线末端的
-  // rehype-harden 只放行可解析的 URL,citation 的 href 是内部 id(如 "42"/"8905cd"),
-  // 裸相对形态会被替换成 "[blocked]" 占位节点,a 组件根本收不到。fragment 是 harden
-  // 显式放行的形态。除上面刚生成的以外,还要覆盖 LLM 按搜索提示词直接输出在正文里的
-  // [citation,domain](id);(?!#) 保证幂等。
+  // Rewrite citation links to fragment form (#id) so rehype-harden allows them through
+  // instead of replacing bare relative IDs with "[blocked]". (?!#) keeps this idempotent.
   return result.replace(
     /\[citation,([^\]]*)\]\((?!#)([^)\s]+)\)/g,
     (match, domain, id, offset) =>
@@ -103,9 +90,8 @@ function preProcess(content: string): string {
   );
 }
 
-// 巨型活动尾部的自适应重渲节奏:档位与依据见 frozen-prefix.ts tailRenderIntervalMs。
-// 逐帧档(间隔 0)直接透传 prop,不经 state;节流档把最新尾部暂存 ref,按间隔批量
-// 提交——生成结束(isAnimating=false)或尾部缩回小体量(块晋升)即回到透传。
+// Adaptive throttle for large active streaming tails (see frozen-prefix.ts tailRenderIntervalMs).
+// Interval 0 passes through directly; throttled mode batches updates via ref until animation ends or tail shrinks.
 function useAdaptiveTail(tail: string, isAnimating: boolean): string {
   const [displayed, setDisplayed] = React.useState(tail);
   const tailRef = React.useRef(tail);
@@ -141,9 +127,8 @@ function useAdaptiveTail(tail: string, isAnimating: boolean): string {
   return intervalMs === 0 ? tail : displayed;
 }
 
-// 流式前缀冻结:每帧渲染成本从 O(全文) 降到 O(活动尾部)。纯函数核心与保守锚点见
-// frozen-prefix.ts,此处只做 ref 载体。渲染期推进 ref 是幂等推导((旧值, content) →
-// 新值),StrictMode 双调安全(同 code-block.tsx rawLinesRef 先例)。
+// Streaming prefix freezing: reduces per-frame render cost from O(full text) to O(active tail).
+// Pure logic lives in frozen-prefix.ts; advancing the ref during render is idempotent and StrictMode-safe.
 function useFrozenPrefix(content: string, isAnimating: boolean): FrozenPrefix {
   const ref = React.useRef<FrozenPrefix>(EMPTY_FROZEN_PREFIX);
   if (!isAnimating) {
@@ -187,23 +172,19 @@ export default function Markdown({
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
   const frozenPrefix = useFrozenPrefix(content, isAnimating);
   const rawTail = frozenPrefix.raw ? content.slice(frozenPrefix.raw.length) : content;
-  // 巨型尾部(无增量通道的生长大块)自适应降频;小尾部与完成态原样逐帧透传
+  // Throttle large growing tails; small tails and completed messages pass through directly
   const activeTail = useAdaptiveTail(rawTail, isAnimating);
-  // 流式中只预处理活动尾部(前缀的预处理产物随晋升增量累积,见 frozen-prefix.ts);
-  // 完成态前缀恒为空,此处即整文,与旧管线逐字节一致。
+  // During streaming, only preprocess the active tail (frozen prefix is preprocessed incrementally);
+  // once complete, prefix is empty and this covers the entire content.
   const processedTail = React.useMemo(() => preProcess(activeTail), [activeTail]);
 
-  // Streamdown 的 custom components 提到 useMemo:流式输出时 Markdown 每个 token delta 都会
-  // re-render,内联的 components 对象每次都是新引用,Streamdown 内部 memo 失效、重建自定义
-  // 组件实例。稳定引用后只在实际依赖(displaySetting/isAnimating/citation 等)变化时才重建。
-  // 返回类型从 Streamdown 自身推断,避免函数参数失去上下文变成隐式 any。
+  // Memoize custom components so Streamdown's internal memo doesn't remount them on every streaming delta.
   const components = React.useMemo<
     NonNullable<Parameters<typeof Streamdown>[0]["components"]>
   >(
     () => ({
       pre: ({ children }) => <>{children}</>,
-      // 表格覆盖(issue #58):替换 Streamdown 内置表格(其复制走 navigator.clipboard.write,
-      // 非安全上下文不可用且无回退)。thead/tbody/tr/th/td 不覆盖,沿用 markdown.css 样式。
+      // Custom table wrapper (replaces Streamdown's built-in table whose clipboard copy lacks insecure-context fallback).
       table: ({ children, className }) => <MarkdownTable className={className}>{children}</MarkdownTable>,
       code: ({ className, children, ...props }) => {
         const match = /language-([A-Za-z0-9_-]+)/.exec(className || "");
@@ -232,8 +213,7 @@ export default function Markdown({
       a: ({ href, children, ...props }) => {
         const childText = getNodeText(children).trim();
 
-        // Citation format: [citation,domain](#id) —— preProcess 统一改写成 fragment
-        // 形态以穿过 rehype-harden,这里剥掉 # 还原内部 id。
+        // Citation format: [citation,domain](#id) — strip leading # added by preProcess for rehype-harden.
         if (childText.startsWith("citation,")) {
           const domain = childText.substring("citation,".length);
           const id = (href || "").trim().replace(/^#/, "").replace(/^s/i, "");
@@ -298,10 +278,8 @@ export default function Markdown({
           plugins={STREAMDOWN_PLUGINS}
           animated={false}
           isAnimating={isAnimating}
-          // 冻结前缀走 streaming 形态的块级 memo 通道、关掉 remend(前缀只含完整块):
-          // 晋升时仅新增块真正解析(Block 按 content+index 命中);其余帧前缀字符串不变,
-          // Streamdown 自身 memo 整树跳过。不用 static 形态——它是整文单次 ReactMarkdown,
-          // 每次晋升都会重解析整个前缀。
+          // Render frozen prefix in streaming mode with remend disabled so Streamdown's block-level memo
+          // only parses newly promoted blocks instead of reparsing the entire prefix.
           mode="streaming"
           parseIncompleteMarkdown={false}
           controls={STREAMDOWN_CONTROLS}
@@ -315,11 +293,8 @@ export default function Markdown({
         plugins={STREAMDOWN_PLUGINS}
         animated={false}
         isAnimating={isAnimating}
-        // 完成态消息走 static 模式:跳过 remend(流式截断修补,每次渲染对全文扫描,
-        // 实测占单条消息渲染成本的 ~60%)与 useTransition 状态机。历史消息批量挂载
-        // (打开会话首帧 ~10 条)直接受益;流式中的消息保持 streaming 语义不变。
-        // 中途终止的残破 markdown(未闭合围栏等)从“静默修补”变为按原文渲染——与安卓
-        // 端完成态渲染行为一致。
+        // Completed messages use static mode: skips remend full-text scanning and useTransition,
+        // speeding up history mounting and rendering truncated markdown verbatim (matching Android).
         mode={isAnimating ? "streaming" : "static"}
         controls={STREAMDOWN_CONTROLS}
         linkSafety={STREAMDOWN_LINK_SAFETY}

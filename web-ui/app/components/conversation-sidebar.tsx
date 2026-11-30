@@ -239,9 +239,8 @@ const ConversationListRow = React.memo(
     const actionRef = React.useRef<HTMLButtonElement>(null);
     const [pendingAction, setPendingAction] = React.useState<string | null>(null);
     const [renameOpen, setRenameOpen] = React.useState(false);
-    // 域4-1(交互审查 2A):生成中绿点升级为双态——琥珀=有工具审批在等待用户裁决,
-    // 仍归"生成中"语义(approval 等待期间 isGenerating 保持 true),故琥珀取代而非并列。
-    // 窄选择器订阅本行会话的瞬态状态,压缩/重试/审批帧跳变才重渲染本行。
+    // Dual-state generating dot: amber when waiting on tool approval, green otherwise.
+    // Narrow selector re-renders this row only when its transient status changes.
     const engineStatus = useConversationEngineStatus(conversation.id);
     const awaitingApproval = engineStatus?.phase === "awaiting_approval";
 
@@ -263,7 +262,7 @@ const ConversationListRow = React.memo(
         setPendingAction(actionId);
         const loadingToastId =
           actionId === "regenerate-title"
-            ? toast.loading(t("conversation_sidebar.regenerate_title_loading", "正在生成标题..."))
+            ? toast.loading(t("conversation_sidebar.regenerate_title_loading", "Generating title..."))
             : undefined;
         try {
           await action();
@@ -292,8 +291,7 @@ const ConversationListRow = React.memo(
           open={menuOpen}
           onOpenChange={(open) => {
             setMenuOpen(open);
-            // 菜单关闭时 Radix 把焦点还给「⋯」钮:鼠标点按留下的 :focus 会让 focus-within
-            // 常显类滞留(菜单已关「⋯」仍常显)。收回鼠标焦点,键盘焦点(:focus-visible)不动。
+            // Clear pointer focus on menu close so focus-within does not keep the "..." button visible.
             if (!open && actionRef.current?.matches(":focus:not(:focus-visible)")) {
               actionRef.current.blur();
             }
@@ -529,11 +527,11 @@ const ConversationListRow = React.memo(
 );
 
 
-// 明暗切换(前端重构A1):自主副标题卡迁入侧栏底部,与主题色入口相邻。
+// Light/dark toggle in sidebar footer next to theme picker.
 function ThemeModeToggle() {
   const { theme, setTheme } = useTheme();
   const { t } = useTranslation("page");
-  // "system" 先落成具体明暗,保证点击总是切到相反模式。
+  // Resolve "system" to concrete light/dark so clicking always toggles to the opposite mode.
   const isDark =
     theme === "dark" ||
     (theme === "system" &&
@@ -820,9 +818,7 @@ export const ConversationSidebar = React.memo(
     return (
       <Sidebar collapsible="offcanvas" variant="sidebar">
         <SidebarHeader className="p-2 pt-3">
-          {/* 品牌行已上移到画布顶带(conversations.tsx),此处只余头像行。
-              用户资料行(F1:按用户要求保持顶部,不做归底布局);
-              I5:折叠钮居其右侧垂直居中。 */}
+          {/* User profile row at top of sidebar with collapse button aligned to the right */}
           <div className="flex items-center gap-1">
           <Dialog open={profileOpen} onOpenChange={setProfileOpen}>
             <DialogTrigger asChild>
@@ -898,10 +894,7 @@ export const ConversationSidebar = React.memo(
         </SidebarHeader>
         <SidebarContent className="min-h-0">
           <SidebarGroup>
-            {/* 分组面板(SidebarSection 配方):radius-md 圆角 +
-                6px 内边距,常态无阴影;卡面色是 --sidebar-module-card-bg 单一切换点
-                (app.css):显色=surface-400(恰比侧栏卡面 surface-300 深一档),未来
-                褪色只改那个变量为 transparent——形态保留,视觉退平。 */}
+            {/* Action module card using --sidebar-module-card-bg (see app.css) */}
             <div className="space-y-1 rounded-[var(--ds-radius-md)] bg-[var(--sidebar-module-card-bg)] p-1.5">
               <Button
                 variant="ghost"
@@ -1054,9 +1047,7 @@ export const ConversationSidebar = React.memo(
             }}
           >
             <DialogTrigger asChild>
-              {/* 助手选择行复用会话行配方(同一 SidebarMenuButton):常态无边框无
-                  填充融入侧栏,悬停 on-surface 晕染与会话行同形;页脚 8px+行内 8px
-                  使头像左缘与会话标题字轨对齐。 */}
+              {/* Assistant selector row reusing SidebarMenuButton styling so avatar aligns with conversation titles */}
               <SidebarMenuButton>
                 {currentAssistant ? (
                   <>

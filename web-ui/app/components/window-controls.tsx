@@ -4,9 +4,8 @@ import { useTranslation } from "react-i18next";
 
 import { cn } from "~/lib/utils";
 
-// I1(无边框窗口回归,按参考项目框架结构):顶部与侧边栏同色的窗控条,文档流内布局
-// (不是 fixed 覆盖层——G 轮教训:fixed 拖拽层 + isolate 层叠上下文会盖住标签行)。
-// 浏览器开发预览下整条不渲染,布局退回原状。
+// Borderless window controls bar in normal document flow (not a fixed overlay).
+// Hidden in browser dev preview.
 
 function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -40,7 +39,7 @@ async function loadWindowApi(): Promise<WindowApi | null> {
   }
 }
 
-// API 模块级缓存:窗控条与各拖拽区共享一次动态 import。
+// Module-level cache for Tauri window API shared across controls and drag regions.
 let cachedApi: Promise<WindowApi | null> | null = null;
 function windowApi(): Promise<WindowApi | null> {
   cachedApi ??= loadWindowApi();
@@ -54,12 +53,8 @@ function runWindowAction(fn: (api: WindowApi) => Promise<void>) {
   });
 }
 
-// WebView2 对 data-tauri-drag-region 的声明式识别偶发失效(光标下无绘制内容时),
-// mousedown 里直接 startDragging() 跨版本可靠。
-// 关键闸门:点击拖拽区内交互元素时事件会冒泡到这里,若不跳过会立即进入原生拖拽、OS 捕获
-// 鼠标,click 永远不触发("点不动"假死)。放行必须覆盖全部交互形态:shadcn 的
-// <Button asChild><Link>> 渲染成 <a>(设置页/图像页返回键正是它——曾因只放行 button
-// 而假死,问题7回访),外加 input/label/role=button 等潜在形态,一次收口。
+// Calling startDragging() on mousedown is more reliable than data-tauri-drag-region in WebView2.
+// Skip interactive descendants (button, a, input, label, role=button, etc.) so clicks aren't swallowed.
 const INTERACTIVE_SELECTOR = "button, a, input, select, textarea, label, [role='button']";
 function handleDragMouseDown(event: React.MouseEvent<HTMLElement>) {
   if (event.button !== 0) return;
@@ -75,8 +70,7 @@ function handleDragDoubleClick(event: React.MouseEvent<HTMLElement>) {
   runWindowAction((api) => api.toggleMaximize());
 }
 
-/** 摊到任意元素上使之成为窗口拖拽区(双击最大化;区内按钮点击不受影响)。
-    浏览器环境下 runWindowAction 静默为空,属性无害。 */
+/** Spread onto any element to make it a window drag region (double-click maximizes; interactive children unaffected). */
 export function windowDragRegionProps() {
   return {
     "data-tauri-drag-region": true,
@@ -85,9 +79,7 @@ export function windowDragRegionProps() {
   } as const;
 }
 
-/** 摊到「顶带替身」里的窗口拖拽区上:替身本体是 invisible(见 titlebar-overlay.tsx
-    头注),拖拽区借 visibility:visible 豁免遮罩;替身自身始终 pointer-events:none,
-    故此处不需要 pointer-events 恢复。 */
+/** Spread onto drag regions inside the titlebar overlay (visibility:visible exempts it from the invisible wrapper). */
 export function titlebarOverlayDragRegionProps() {
   return {
     ...windowDragRegionProps(),
@@ -101,9 +93,7 @@ export function WindowControlsBar({
   ...props
 }: React.HTMLAttributes<HTMLDivElement> & {
   className?: string;
-  /** 强制渲染(即使不在 Tauri 壳内):为「设置模态顶带替身」服务——替身始终要画出清晰
-      的 [-口×],只是非壳内时点击静默为空(浏览器预览下没有原生窗口可控)。默认 false,
-      行为与旧版完全一致:浏览器预览不渲染。 */
+  /** Force rendering outside Tauri (used by the settings modal titlebar overlay). Defaults to false. */
   alwaysVisible?: boolean;
 }) {
   const { t } = useTranslation("page");
@@ -121,7 +111,7 @@ export function WindowControlsBar({
       try {
         setMaximized(await api.isMaximized());
       } catch {
-        // 初始态取不到就按默认 false。
+        // Fall back to false if initial state is unavailable.
       }
       try {
         dispose = await api.onResized(async () => {
@@ -132,7 +122,7 @@ export function WindowControlsBar({
           }
         });
       } catch {
-        // 监听注册尽力而为。
+        // Best-effort listener registration.
       }
     })();
     return () => {
@@ -141,7 +131,7 @@ export function WindowControlsBar({
     };
   }, []);
 
-  // 浏览器预览且未强制:不渲染窗控条,各页布局与原生环境外一致。
+  // Do not render window controls in browser preview unless forced.
   if (!tauri && !alwaysVisible) return null;
 
   return (

@@ -18,10 +18,8 @@ interface RenameConversationDialogProps {
   onConfirm: (newTitle: string) => void;
 }
 
-// 替代 window.prompt 的会话重命名弹窗。WebView2 的原生 prompt 标题栏硬编码
-// "localhost:8080 显示",无法定制、且样式与应用割裂;改用应用内 Dialog + Input,
-// 与"搜索对话"等弹窗观感一致。打开时预填当前标题并全选,方便整体覆盖输入;
-// Enter 直接提交,Esc 取消(Dialog 自带)。
+// In-app conversation rename dialog replacing window.prompt (whose native WebView2 title
+// cannot be customized). Pre-fills and selects the current title on open; Enter submits, Esc cancels.
 export function RenameConversationDialog({
   open,
   onOpenChange,
@@ -31,7 +29,7 @@ export function RenameConversationDialog({
   const { t } = useTranslation();
   const [value, setValue] = React.useState(currentTitle);
 
-  // 打开时把输入框重置为当前标题(同一 Dialog 实例服务多个会话,每次打开都要刷新初值)
+  // Reset input to current title whenever opened (same Dialog instance serves multiple conversations)
   React.useEffect(() => {
     if (open) setValue(currentTitle);
   }, [open, currentTitle]);

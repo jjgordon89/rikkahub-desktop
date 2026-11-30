@@ -1,5 +1,5 @@
-// components/settings/providers/model-list.tsx — 供应商详情 › 模型:启用勾选、能力徽标、搜索 + 全选、
-// 新增/编辑模型对话框。按供应商 key 重挂载,切换供应商即清空搜索词。
+// components/settings/providers/model-list.tsx — Provider detail > Models: enable toggles, capability badges,
+// search + select-all, add/edit model dialog. Remounted per provider key to reset search query.
 
 import * as React from "react";
 import { useTranslation } from "react-i18next";
@@ -70,14 +70,14 @@ export function ProviderModelList({
   fetching: boolean;
   onFetch: () => void;
   patchDraft: (patch: Partial<ProviderProfile>) => void;
-  /** 深链高亮的模型 id / modelId(只属于深链指向的那个供应商);空串 = 无。 */
+  /** Deep-linked model id / modelId to highlight for this provider; empty string = none. */
   focusModelId: string;
 }) {
   const { t } = useTranslation();
   // Free-text filter for the model list.
   const [modelFilter, setModelFilter] = React.useState("");
   const [modelDialog, setModelDialog] = React.useState<ModelDialogState | null>(null);
-  // 深链高亮的模型行只滚动进视野一次(列表限高,靠后的模型否则在可视区外)。
+  // Scroll the deep-linked model row into view once.
   const focusScrolledRef = React.useRef(false);
   const selectedModelIds = new Set((draft.models ?? []).map((model) => model.modelId));
   // Display source: merge fetchedModels with draft.models, deduping by modelId. Fetched
@@ -278,7 +278,7 @@ export function ProviderModelList({
         }
         fields
       >
-        {/* 搜索 + 全选工具条:列表为空(未拉取、无手动模型)时不显示。 */}
+        {/* Search + select-all toolbar: hidden when model list is empty. */}
         {(fetchedModels.length > 0 || (draft.models ?? []).length > 0) && (
           <div className="flex items-center gap-2">
             <SearchInput
@@ -289,7 +289,7 @@ export function ProviderModelList({
               aria-label={t("settings:providers.models_search_placeholder")}
               clearLabel={t("settings:providers.clear_search")}
             />
-            {/* 已启用/总数:当前过滤后还剩多少一目了然。 */}
+            {/* Enabled / total count for the current filter. */}
             <span className="shrink-0 text-xs tabular-nums text-[var(--ds-text-secondary)]">
               {t("settings:providers.models_selection_count", {
                 enabled: draft.models?.length ?? 0,

@@ -19,8 +19,7 @@ import { convertMessagesToMarkdown, safeMarkdownFilename } from "~/lib/export-ma
 import { cn } from "~/lib/utils";
 import type { MessageDto } from "~/types";
 
-// 导出截图时排除: code-block 的复制/下载/预览按钮 (纯交互元素, 出现在图里是噪音),
-// 以及显式标记 data-export-ignore 的节点、display:none 的节点。
+// Exclude interactive code-block controls, elements marked data-export-ignore, and display:none nodes when exporting screenshots.
 function exportImageFilter(node: Node): boolean {
   if (!(node instanceof HTMLElement)) return true;
   if (node.closest(".code-block-actions")) return false;
@@ -43,8 +42,8 @@ export function ShareExportDialog({
   title,
 }: ShareExportDialogProps) {
   const { t } = useTranslation("message");
-  // 双开关(对齐 APP b2d73a65):「包含思考过程」管 Markdown 与图片的思考段落去留;
-  // 「展开思考」只影响图片里思考卡片的形态(展开全文 vs 折叠头)。关掉包含时展开不可用。
+  // Dual toggles (aligned with Android): includeReasoning controls reasoning in both Markdown and image exports;
+  // expandReasoning only affects image card expansion and is disabled when includeReasoning is off.
   const [includeReasoning, setIncludeReasoning] = React.useState(true);
   const [expandReasoning, setExpandReasoning] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
@@ -56,16 +55,16 @@ export function ShareExportDialog({
     setMdExporting(true);
     const filename = safeMarkdownFilename(title || "conversation");
     try {
-      // convertMessagesToMarkdown 会把每张图 fetch 成 base64 内联,图片多/大时可能要几秒
+      // convertMessagesToMarkdown fetches and inlines images as base64, which may take a few seconds
       const content = await convertMessagesToMarkdown(messages, includeReasoning, title);
-      // 域10-1:桌面壳落盘 + toast"在文件夹中显示";浏览器维持下载(编排层分流)。
+      // Desktop shell writes to disk with a reveal-in-folder toast; browser triggers a download.
       await exportTextFile(content, filename);
       onOpenChange(false);
     } catch (err) {
       toast.error(
         err instanceof Error
           ? err.message
-          : t("chat_message.export_image_failed", "导出失败"),
+          : t("chat_message.export_image_failed", "Export failed"),
       );
     } finally {
       setMdExporting(false);
@@ -75,15 +74,11 @@ export function ShareExportDialog({
   const handleExportImage = async () => {
     if (!imageRef.current || exporting) return;
     setExporting(true);
-    // 导出图根自带从 :root 读到的当前主题变量(明暗 + 主题色),shiki 代码块的明暗也靠
-    // html.dark class 切换 —— 两者都跟随应用当前状态,所以这里不再临时摘 dark,导出图
-    // 就是用户此刻看到的样子(浅色模式出浅色图、暗色出暗色图)。captureNodeAsPng 内部
-    // 会等 document.fonts.ready 与 <img> load,这里只额外给 Markdown/shiki 渲染留点缓冲。
+    // Export root inherits current theme variables and html.dark state so the exported image
+    // matches what the user sees. Give Markdown/shiki a brief buffer before captureNodeAsPng.
     try {
       await new Promise((resolve) => setTimeout(resolve, 350));
-      // 兜底底色 = 当前主题的 --background。导出图根 div 自带不透明渐变背景,正常情况下
-      // 它盖住整个区域、兜底色不外露;仅在根背景的 color-mix 渐变在某些渲染路径下失效时
-      // 接管,避免出透明残图。跟随主题,暗色模式兜底也是暗色。
+      // Fallback background color from --background in case the root color-mix gradient fails to render.
       const backgroundFallback = getComputedStyle(document.documentElement)
         .getPropertyValue("--background")
         .trim();
@@ -92,14 +87,14 @@ export function ShareExportDialog({
         filter: exportImageFilter,
       });
       const filename = safeMarkdownFilename(title || "conversation").replace(/\.md$/, ".png");
-      // 域10-1:同 MD,桌面壳落盘 + 定位;浏览器维持下载。
+      // Same as Markdown: desktop writes to disk + reveal; browser triggers download.
       await exportDataUrlFile(dataUrl, filename);
       onOpenChange(false);
     } catch (err) {
       toast.error(
         err instanceof Error
           ? err.message
-          : t("chat_message.export_image_failed", "导出图片失败"),
+          : t("chat_message.export_image_failed", "Failed to export image"),
       );
     } finally {
       setExporting(false);
@@ -108,8 +103,7 @@ export function ShareExportDialog({
 
   return (
     <>
-      {/* 离屏渲染: 备截图。open 时挂载, 给 Markdown / shiki / 字体留渲染时间。
-          放到视口外 (left: -99999px) 而非 display:none —— 后者会让节点无布局, html-to-image 拿不到尺寸。 */}
+      {/* Offscreen render target for screenshot capture. Positioned off-viewport rather than display:none so html-to-image can measure layout. */}
       {open ? (
         <div
           aria-hidden
@@ -128,19 +122,19 @@ export function ShareExportDialog({
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>{t("chat_message.share_dialog_title", "分享对话")}</DialogTitle>
+            <DialogTitle>{t("chat_message.share_dialog_title", "Share conversation")}</DialogTitle>
             <DialogDescription>
-              {t("chat_message.share_dialog_desc", "选择导出格式", {
+              {t("chat_message.share_dialog_desc", "Choose export format", {
                 count: messages.length,
               })}
             </DialogDescription>
           </DialogHeader>
 
           <div className="flex flex-col gap-3 py-2">
-            {/* 全局开关:Markdown 与图片导出都不含思考段落(对齐 APP b2d73a65)。 */}
+            {/* Global toggle: controls reasoning sections in both Markdown and image exports. */}
             <div className="flex items-center justify-between rounded-lg border p-3">
               <span className="text-sm font-medium">
-                {t("chat_message.include_reasoning", "包含思考过程")}
+                {t("chat_message.include_reasoning", "Include reasoning")}
               </span>
               <Switch
                 checked={includeReasoning}
@@ -159,14 +153,14 @@ export function ShareExportDialog({
               ) : (
                 <FileDown className="size-4" />
               )}
-              {t("chat_message.export_markdown", "导出为 Markdown")}
+              {t("chat_message.export_markdown", "Export as Markdown")}
             </Button>
 
             <div className="rounded-lg border p-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2 text-sm font-medium">
                   <ImageIcon className="size-4" />
-                  {t("chat_message.export_image", "导出为图片")}
+                  {t("chat_message.export_image", "Export as image")}
                 </div>
                 <label
                   className={cn(
@@ -174,7 +168,7 @@ export function ShareExportDialog({
                     !includeReasoning && "pointer-events-none opacity-50",
                   )}
                 >
-                  {t("chat_message.expand_reasoning", "展开思考")}
+                  {t("chat_message.expand_reasoning", "Expand reasoning")}
                   <Switch
                     checked={expandReasoning}
                     onCheckedChange={setExpandReasoning}
@@ -189,8 +183,8 @@ export function ShareExportDialog({
                   <ImageIcon className="size-4" />
                 )}
                 {exporting
-                  ? t("chat_message.exporting_image", "正在生成图片...")
-                  : t("chat_message.export_image_btn", "导出图片")}
+                  ? t("chat_message.exporting_image", "Generating image...")
+                  : t("chat_message.export_image_btn", "Export image")}
               </Button>
             </div>
           </div>

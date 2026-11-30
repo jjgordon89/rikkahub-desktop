@@ -1,4 +1,4 @@
-// settings-dialog-store.test.ts — 设置模态开合、二级记忆与深链参数的来源切换。
+// settings-dialog-store.test.ts — Settings modal open/close, sub-tab memory, and deep-link params.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import {
@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 describe("openSettingsDialog", () => {
-  test("深链带 sub 时定位到该一级与二级", () => {
+  test("navigates to section and sub when deep link includes sub", () => {
     openSettingsDialog("?section=models&sub=providers&providerId=p1");
     const state = useSettingsDialogStore.getState();
     expect(state.open).toBe(true);
@@ -41,7 +41,7 @@ describe("openSettingsDialog", () => {
     expect(state.search).toBe("?section=models&sub=providers&providerId=p1");
   });
 
-  test("深链缺 sub 时取该一级记忆的二级", () => {
+  test("uses remembered sub when deep link omits sub", () => {
     setSettingsDialogSection("network");
     setSettingsDialogSub("port");
     setSettingsDialogSection("general");
@@ -49,13 +49,13 @@ describe("openSettingsDialog", () => {
     expect(currentSub()).toBe("port");
   });
 
-  test("旧 id 深链落到新位置", () => {
+  test("maps legacy section id deep link to new location", () => {
     openSettingsDialog("?section=proxy");
     expect(useSettingsDialogStore.getState().section).toBe("network");
     expect(currentSub()).toBe("proxy");
   });
 
-  test("无参打开回到上次停留的一级与二级,并清掉旧深链参数", () => {
+  test("opening without args restores last section/sub and clears stale deep-link params", () => {
     openSettingsDialog("?section=models&sub=providers&providerId=p1");
     setSettingsDialogSection("speech");
     setSettingsDialogSub("asr");
@@ -67,14 +67,14 @@ describe("openSettingsDialog", () => {
     expect(state.search).toBe("");
   });
 
-  test("非法 section 不污染当前位置", () => {
+  test("invalid section does not corrupt current location", () => {
     setSettingsDialogSection("data");
     openSettingsDialog("?section=not-a-section");
     expect(useSettingsDialogStore.getState().section).toBe("data");
     expect(currentSub()).toBe("backup");
   });
 
-  test("toggle 开合往返", () => {
+  test("toggle opens and closes", () => {
     toggleSettingsDialog();
     expect(useSettingsDialogStore.getState().open).toBe(true);
     toggleSettingsDialog();
@@ -82,8 +82,8 @@ describe("openSettingsDialog", () => {
   });
 });
 
-describe("二级记忆", () => {
-  test("切到别的一级再切回,恢复上次的二级", () => {
+describe("sub-section memory", () => {
+  test("restores previous sub when switching away and back", () => {
     setSettingsDialogSection("extensions");
     setSettingsDialogSub("quick");
     setSettingsDialogSection("memory");
@@ -92,18 +92,18 @@ describe("二级记忆", () => {
     expect(currentSub()).toBe("quick");
   });
 
-  test("没记过的一级默认第一个二级", () => {
+  test("defaults to first sub for unvisited section", () => {
     setSettingsDialogSection("stats");
     expect(currentSub()).toBe("usage");
   });
 
-  test("不属于当前一级的二级不会被当成当前页", () => {
+  test("ignores sub that does not belong to current section", () => {
     setSettingsDialogSection("general");
     setSettingsDialogSub("tts");
     expect(currentSub()).toBe("profile");
   });
 
-  test("整页写入与模态共用记忆,并返回补全后的二级", () => {
+  test("full-page write shares memory with modal and returns resolved sub", () => {
     expect(rememberSettingsLocation({ section: "speech", sub: "asr" })).toBe("asr");
     expect(rememberSettingsLocation({ section: "data", sub: null })).toBe("backup");
     setSettingsDialogSection("speech");
@@ -112,18 +112,18 @@ describe("二级记忆", () => {
 });
 
 describe("getSettingsParam", () => {
-  test("模态打开时读模态的深链,不读地址栏", () => {
+  test("reads modal deep-link params when modal is open, ignoring URL", () => {
     setAddressBarSearch("?providerId=from-address-bar");
     openSettingsDialog("?section=models&sub=providers&providerId=from-dialog");
     expect(getSettingsParam("providerId")).toBe("from-dialog");
   });
 
-  test("模态关闭时读整页路由的地址栏", () => {
+  test("reads URL search params when modal is closed", () => {
     setAddressBarSearch("?section=extensions&sub=injection&tab=lorebook");
     expect(getSettingsParam("tab")).toBe("lorebook");
   });
 
-  test("深链只用一次:主动切一级或二级后不再读到页内参数", () => {
+  test("deep link is one-shot: cleared after manual section/sub switch", () => {
     openSettingsDialog("?section=models&sub=providers&providerId=p1");
     setSettingsDialogSub("scenes");
     expect(getSettingsParam("providerId")).toBeNull();
@@ -135,7 +135,7 @@ describe("getSettingsParam", () => {
 });
 
 describe("withSettingsLocation", () => {
-  test("改写 section/sub 且保留其余深链参数", () => {
+  test("rewrites section/sub while preserving other query params", () => {
     const params = new URLSearchParams(
       withSettingsLocation("?section=general&sub=app&providerId=p1", "models", "providers"),
     );
@@ -144,13 +144,13 @@ describe("withSettingsLocation", () => {
     expect(params.get("providerId")).toBe("p1");
   });
 
-  test("无二级时去掉 sub", () => {
+  test("removes sub when section has no sub-sections", () => {
     const params = new URLSearchParams(withSettingsLocation("?section=general&sub=app", "memory", null));
     expect(params.get("section")).toBe("memory");
     expect(params.has("sub")).toBe(false);
   });
 
-  test("空查询串只产出位置本身", () => {
+  test("empty query string produces location only", () => {
     expect(withSettingsLocation("", "about", null)).toBe("?section=about");
     expect(withSettingsLocation("", "data", "server")).toBe("?section=data&sub=server");
   });

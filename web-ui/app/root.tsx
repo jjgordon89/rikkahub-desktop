@@ -48,9 +48,9 @@ import {
 
 const queryClient = new QueryClient();
 
-// 【origin 接力·导入脚本】见 Layout 里 <head> 首个脚本的注释。内联串在模块装配期拼好:
-// 白名单/键名经 JSON.stringify 嵌入,无手拼引号;两个 try 各自兜底(隐私模式下
-// localStorage 抛错、非常规 URL),失败只是不导入/URL 留参,页面照常起。
+// [Origin handoff - import script] See comment on the first <head> script in Layout. Inline string built at module init:
+// Allowlist/keys embedded via JSON.stringify; both try blocks fail safely (e.g. private mode
+// localStorage errors or non-standard URLs) so the page still boots normally.
 const ORIGIN_RELAY_KEYS_JSON = JSON.stringify([...ORIGIN_RELAY_KEYS, ...LEGACY_RELAY_KEYS]);
 const ORIGIN_RELAY_IMPORT_SCRIPT =
   `try{var el=document.getElementById(${JSON.stringify(RELAY_SCRIPT_ID)});if(el){` +
@@ -65,7 +65,7 @@ export const links: Route.LinksFunction = () => [
 ];
 
 export function Layout({ children }: { children: React.ReactNode }) {
-  // 7-1:lang 跟随 i18n 当前语言(此前硬编码 "en");切换语言时同步 <html lang>。
+  // 7-1: sync <html lang> with current i18n language (previously hardcoded "en").
   React.useEffect(() => {
     const sync = (lng: string) => {
       document.documentElement.lang = lng;
@@ -80,49 +80,49 @@ export function Layout({ children }: { children: React.ReactNode }) {
       <head>
         <meta charSet="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        {/* 【origin 接力·导入】服务端在 <head> 开头注入过数据块时,同步写回白名单
-            localStorage 并删除数据块,再剥掉凭证查询参数。必须是 <head> 第一个脚本——
-            下方两段预绘制脚本要读到搬来的值,标签 store 模块初始化时读到的就是旧布局。
-            导入是覆盖(用户最后待在旧 origin,旧数据才是最新);无数据块时零操作,
-            日常启动恒走空路径。白名单与键名从服务端纯模块 @server 引用,单一来源。 */}
+        {/* [Origin handoff - import] When the server injects a data block at the start of <head>, synchronously
+            write allowlisted keys to localStorage, remove the block, and strip the token query param. Must be the first <head> script
+            so the prepaint scripts below and tab store init see the migrated values.
+            Import overwrites (user was last on the old origin); no-op when absent.
+            Allowlist and keys come from the shared @server module (single source of truth). */}
         <script dangerouslySetInnerHTML={{ __html: ORIGIN_RELAY_IMPORT_SCRIPT }} />
-        {/* R1-1:Tauri 壳(lib.rs)用此旗标区分"本应用已加载"与"连接失败错误页",
-            决定是否需要重导航到 sidecar 实际端口。必须内联在 <head> 里尽早执行。 */}
+        {/* R1-1: Tauri shell (lib.rs) uses this flag to distinguish "app loaded" from "connection error page",
+            deciding whether to redirect to the actual sidecar port. Must run inline in <head> as early as possible. */}
         <script dangerouslySetInnerHTML={{ __html: "window.__RIKKAHUB_APP__=1" }} />
-        {/* 【预绘制·读侧】A 族闪动修复:重放上次会话由 AppContent 字体/缩放效果器
-            (本文件,搜 "rikkahub.prepaint.v1" 写侧)算出的最终 CSS 值,让首帧根字号与
-            字体链就是正确值 —— 根治"settings 快照到达后根字号突变、rem 布局(含侧边栏
-            16rem 宽度)整体跳一档"的启动闪动。本脚本零业务逻辑,只做重放;计算单源在
-            效果器,改键名/字段必须两侧同步。scale 与字体都写在 <html> 上:此刻 body 尚未
-            解析,CSS 自定义属性沿继承链生效;效果器挂载后会在 body 覆写同值字体,html
-            层仅作首帧兜底。必须内联在 <head> 里、样式表之前,保证先于首次绘制执行。 */}
+        {/* [Prepaint - read] Group-A flicker fix: replay final CSS values saved by AppContent font/scale effect
+            (search "rikkahub.prepaint.v1" in this file) so the first frame has the right root font size and
+            font chain, eliminating startup flicker when the settings snapshot arrives and shifts rem layout.
+            Pure replay with zero business logic; keep key/fields in sync with the writer.
+            Both scale and fonts are written on <html> (body is not parsed yet, CSS vars inherit; effect overwrites body later).
+            Must run inline in <head> before stylesheets so it executes before first paint.
+            */}
         <script
           dangerouslySetInnerHTML={{
             __html:
               'try{var p=JSON.parse(localStorage.getItem("rikkahub.prepaint.v1"));if(p){var d=document.documentElement;if(typeof p.scale==="number"&&isFinite(p.scale)&&p.scale>0)d.style.setProperty("--rikkahub-ui-scale",String(p.scale));if(p.uiFont&&p.uiFont!=="inherit")d.style.setProperty("--rikkahub-ui-font",p.uiFont);if(p.chatFont&&p.chatFont!=="inherit")d.style.setProperty("--rikkahub-chat-font",p.chatFont)}}catch(e){}',
           }}
         />
-        {/* 【预绘制·读侧】明暗模式:重放 ThemeProvider applyMode(写侧,搜同键名)上次
-            算出的最终明暗值,首帧前把 .dark 挂上 <html> —— 根治暗色用户冷启动的白闪。
-            缺键(首次运行)不动,默认即 light,与 <ThemeProvider defaultTheme="light"> 一致。 */}
+        {/* [Prepaint - read] Dark mode: replay last mode from ThemeProvider applyMode (same key)
+            to apply .dark on <html> before first paint, preventing white flash on cold start.
+            Missing key (first run) leaves default light, matching <ThemeProvider defaultTheme="light">. */}
         <script
           dangerouslySetInnerHTML={{
             __html:
               'try{if(localStorage.getItem("rikkahub.prepaint.theme.v1")==="dark")document.documentElement.classList.add("dark")}catch(e){}',
           }}
         />
-        {/* 启动加载屏关键 CSS:HydrateFallback(本文件末尾)被 SPA 预渲染进 index.html,
-            在 JS 下载/解析完成前就已在 DOM 里,但它此前依赖 app.css 的 Tailwind 类 ——
-            CSS 未就绪时就是白屏。这里内联自包含样式(色值取自 app.css 默认主题的
-            --background/--foreground/--muted-foreground),让加载屏零依赖、随 HTML 解析
-            即刻可见;水合完成后 React Router 自动以真实应用替换,无需手动移除逻辑。
-            版式:品牌行(Logo + 应用名)居中,加载圆点缀于下方;translateY(-6%) 做光学
-            居中——品牌组整体略高于几何中心,与成熟桌面应用启动屏的视觉重心一致。
-            对齐(数据驱动,非目测):Logo 原 viewBox 四周各留 ~89 单位空白,HydrateFallback
-            处以墨迹边界(getBBox + 描边余量)裁剪 viewBox,SVG 盒即兔子可见边界;实测
-            system-ui(Segoe UI) 650 字重下 "RikkaHub" 墨迹高 ≈ 0.82em,故字号 = 兔高/0.82,
-            让文字上边线对齐兔耳、下边线对齐兔底。尺寸全用 px:此刻 app.css 未加载,
-            rem 会在样式表就绪、根字号缩放生效的瞬间跳档。字体用系统栈,零加载零闪动。 */}
+        {/* Critical CSS for startup splash: HydrateFallback (bottom of file) is prerendered into index.html
+            before JS loads, so inline self-contained styles here (colors from app.css default theme
+            --background/--foreground/--muted-foreground) to avoid a blank screen before app.css is ready.
+            React Router replaces it automatically after hydration.
+            Layout: centered brand row (Logo + app name) with loading dots below; translateY(-6%) for optical centering.
+            Alignment: HydrateFallback crops logo viewBox to ink bounds (getBBox + stroke margin);
+            at system-ui 650 weight "RikkaHub" ink height is ~0.82em, so font-size = logoHeight/0.82.
+            Use px everywhere (rem would jump once root font-size scaling loads) and system font stack.
+            */}
+            
+            
+            
         <style
           dangerouslySetInnerHTML={{
             __html: [
@@ -176,22 +176,22 @@ function SilentUpdateChecker() {
 
 
 function AppContent() {
-  // 使用时长活动信标(专题6):窗口可见且聚焦时才向后端上报活动,hb 心跳据此
-  // 只统计用户实际在用的时间段。详见 services/usage-activity.ts。
+  // Usage activity beacon (Topic 6): report activity only while window is visible and focused
+  // so heartbeats count active usage time. See services/usage-activity.ts.
   React.useEffect(() => {
     startUsageActivityBeacon();
   }, []);
-  // KaTeX 字体预热:字体本来在首条数学公式渲染时才按需加载,加载完成又触发
-  // 全列表重排,恰好压在打开会话的关键路径上(探针实测:点击后 ~570ms 才开始
-  // 拉字体,随后一波重排)。启动后的空闲期提前拉取,打开会话时字体已就位。
+  // Preload KaTeX fonts during startup idle time to avoid on-demand font loading and list reflow
+  // on the critical path when opening a conversation with math formulas.
+  
   React.useEffect(() => {
     if (typeof document === "undefined" || !document.fonts?.load) return;
     const warm = () => {
       void document.fonts.load('400 16px "KaTeX_Main"');
       void document.fonts.load('italic 400 16px "KaTeX_Math"');
-      // D9(复查):补齐常用字体族——Size1/3/4(定界符与大算符各档)与 AMS(黑板体/特殊
-      // 符号),否则首次遇到 mathbb 或多层定界符仍会触发按需加载+整列重排。空闲期预取,
-      // 每个 woff2 仅十几 KB 且走本地服务,代价可忽略。
+      // D9: also preload Size1/3/4 (delimiters/large operators) and AMS (blackboard bold/symbols)
+      // to prevent reflow on first mathbb or nested delimiter; tiny local woff2 files.
+      
       void document.fonts.load('400 16px "KaTeX_Size1"');
       void document.fonts.load('400 16px "KaTeX_Size2"');
       void document.fonts.load('400 16px "KaTeX_Size3"');
@@ -209,15 +209,15 @@ function AppContent() {
   useMemorySubscription();
   useAppErrorsSubscription();
   useMcpHealthSubscription();
-  // 域4-1(交互审查 2A):审批等待的桌面通知(窗口不可见时),琥珀点外显在侧栏/标签条。
+  // Domain 4-1: desktop notification for pending approvals when window is hidden; amber dot shown in sidebar/tabs.
   useApprovalNotifications();
   useHotkeys();
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
   React.useEffect(() => {
     if (typeof document === "undefined") return;
-    // 中英文分别设置(Word 式):中文字体经 unicode-range 覆盖族生效(原理见 lib/font-chain.ts,
-    // @font-face 注入见 FontFaceInjector):覆盖族置于链首,中文字形命中它、拉丁字形穿透到
-    // 英文字体。没设中文字体 → 纯英文链,行为同前(向后兼容)。
+    // Separate Latin/CJK font config: CJK font applies via unicode-range override family (see lib/font-chain.ts,
+    // @font-face injected by FontFaceInjector) placed first in the chain so CJK glyphs hit it while Latin falls through.
+    // When no CJK font is set, falls back to the pure Latin chain (backwards compatible).
     const uiEn = String(
       displaySetting?.uiFontFamilyCss ?? displaySetting?.uiFontFamily ?? "",
     ).trim();
@@ -226,34 +226,34 @@ function AppContent() {
     ).trim();
     const uiCjk = String(displaySetting?.uiFontFamilyCjkCss ?? "").trim();
     const chatCjk = String(displaySetting?.chatFontFamilyCjkCss ?? "").trim();
-    // 默认(跟随系统)= var(--font-sans):即参考项目默认链(Inter Variable 起链,
-    // 中文由链内 Noto Sans SC Variable 兜底)。曾把 Noto Sans SC/微软雅黑 排链首,
-    // 拉丁字形永远命中中文字体、轮不到 Inter,英文观感与设计不符(G10)。
+    // Default (follow system) = var(--font-sans) (Inter Variable first, Noto Sans SC Variable fallback for CJK).
+    // Putting CJK fonts first previously caused Latin glyphs to render with CJK metrics (G10).
+    
     const uiFont = composeFontChain(
       uiEn || "var(--font-sans)",
       UI_CJK_OVERRIDE_FAMILY,
       Boolean(uiCjk),
     );
-    // 对话字体:英文未设时基链取界面链(继承观感);都未设时取界面链实值而非
-    // "inherit"——该变量现被嵌入 --rikkahub-code-font 字体栈中间(代码中文字形
-    // 穿透到对话字体),"inherit" 混进栈里会毒化整条 font-family 声明。
+    // Chat font: inherits UI font chain when unset; use concrete chain value instead of "inherit"
+    // because this variable is embedded inside --rikkahub-code-font where "inherit" would invalidate the stack.
+    
     const chatFont = chatCjk
       ? composeFontChain(chatEn || uiFont, CHAT_CJK_OVERRIDE_FAMILY, true)
       : chatEn || uiFont;
     document.body.style.setProperty("--rikkahub-ui-font", uiFont);
     document.body.style.setProperty("--rikkahub-chat-font", chatFont);
-    // 界面字号缩放:写到 <html>(documentElement)上,app.css 的 :root 规则会用它计算根字号。
-    // null/未配置 = 不写变量 = CSS fallback 为 1,根字号保持 16px 浏览器默认,视觉零差异。
+    // UI font scale: written to <html> (documentElement) for app.css :root root font-size calculation.
+    // null/unset removes the var so CSS falls back to 1 (16px browser default).
     const uiScale = Number(displaySetting?.uiFontSize);
     if (Number.isFinite(uiScale) && uiScale > 0 && uiScale !== 1) {
       document.documentElement.style.setProperty("--rikkahub-ui-scale", String(uiScale));
     } else {
-      // 显式清掉,确保从"已缩放"回到"默认"时根字号恢复 16px。
+      // Explicitly remove so returning from scaled to default restores 16px.
       document.documentElement.style.removeProperty("--rikkahub-ui-scale");
     }
-    // 【预绘制·写侧】把本效果器算出的最终 CSS 值持久化,供 Layout <head> 内联脚本
-    // (搜 "rikkahub.prepaint.v1" 读侧)在下次启动首帧前原样重放。settings 尚未就绪
-    // (无镜像的首次运行)时跳过,避免用默认值覆盖上次的真实值。失败静默(尽力而为)。
+    // [Prepaint - write] Persist final CSS values for the Layout <head> inline script
+    // (search "rikkahub.prepaint.v1") to replay before next startup first paint. Skip until settings are ready.
+    
     if (displaySetting !== undefined) {
       try {
         localStorage.setItem(
@@ -265,7 +265,7 @@ function AppContent() {
           }),
         );
       } catch {
-        /* 配额/隐私模式:预绘制缓存缺失仅退化为旧行为 */
+        /* Quota/private mode: missing prepaint cache simply falls back to default behavior */
       }
     }
   }, [
@@ -307,10 +307,10 @@ function AppContent() {
     return () => document.removeEventListener("click", handler);
   }, []);
 
-  // 7-3:未捕获的 Promise 拒绝一网兜底——toast 提示 + 进错误中心(仅本地聚合)。
-  // 各消息动作已有就地 catch,这里兜的是漏网之鱼,避免"点了没反应"的静默失败。
-  // R6-4:AbortError 直接忽略(导航/组件卸载取消请求属正常流,toast 只会制造噪音);
-  // 同 message 30s 内合并进既有条目且不重复 toast(合并逻辑在 reportLocalError)。
+  // 7-3: catch-all for unhandled promise rejections -> toast + local error center.
+  // Individual actions already catch locally; this catches anything missed.
+  // R6-4: ignore AbortError (normal cancellation on navigation/unmount);
+  // deduplicate same message within 30s in reportLocalError.
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     const handler = (event: PromiseRejectionEvent) => {
@@ -333,20 +333,20 @@ function AppContent() {
 
   return (
     <ThemeProvider defaultTheme="light">
-      {/* G7 全局 Tooltip 配置:500ms 出场延迟,300ms 内连续悬停免延迟(浏览器原生手感)。
-          sidebar 子树内嵌的 Provider(0ms)就近覆盖,不受影响。 */}
+      {/* G7 global Tooltip config: 500ms open delay, 300ms skip delay for consecutive hovers.
+          Sidebar's nested Provider (0ms) overrides locally. */}
       <TooltipProvider delayDuration={500} skipDelayDuration={300}>
-      {/* 路由切换即时呈现,不做过渡动画(专题1 B 族终案):AnimatePresence mode="wait" 的
-          串行动画(旧页淡出→新页淡入)必然穿越空白帧,在整页切换场景被感知为闪动;
-          成熟桌面应用的主区域切换均为即时切换 —— React 单次提交内旧页换新页,
-          不存在中间帧,是唯一确定性零闪的形态。 */}
+      {/* Instant route transitions without animation (Topic 1 Group B): AnimatePresence mode='wait'
+          passes through a blank frame perceived as flicker; instant React commit avoids intermediate frames. */}
+          
+          
       <Outlet />
-      {/* 设置模态挂在 Outlet 之后、全局确认框之前:同为 z-50 的 portal 按挂载先后叠放,
-          分区里触发的确认框必须盖在设置模态之上。 */}
+      {/* Mount SettingsDialog after Outlet and before GlobalConfirmDialog: z-50 portals stack in mount order,
+          so confirm dialogs triggered inside settings appear above the settings modal. */}
       <SettingsDialog />
-      {/* 顶带替身:设置模态本体遮罩(z-50)压住真实顶带让它毛玻璃,本替身在更高层复刻
-          品牌行与 [-口×] 保持清晰可点(见 titlebar-overlay.tsx 头注)。挂在 SettingsDialog
-          之后,portal 同层后挂载者居上。 */}
+      {/* Titlebar overlay: settings modal backdrop (z-50) blurs the real titlebar; this overlay replicates
+          the brand row and window controls sharply above it (see titlebar-overlay.tsx). Mounted after SettingsDialog. */}
+          
       <TitleBarOverlay />
       <ExposedBanner />
       <WebAuthGate />
@@ -368,18 +368,18 @@ export default function App() {
   );
 }
 
-// 启动加载屏:样式完全来自 Layout <head> 的内联关键 CSS(不依赖 app.css),
-// 因此从 index.html 解析那一刻起就能正确显示,覆盖"CSS/JS 尚未就绪"的空窗期。
-// Logo 组件 fill/stroke 均为 currentColor,预渲染成静态 SVG 后随容器 color 明暗自适应。
-// 双生子约束:web-ui/public/splash.html(Tauri 壳启动页,窗口创建到后端就绪之间的
-// 占位)与本屏逐像素一致——版式/色值/字号/动画任一处改动,两边同步改(那里是原生
-// HTML,暗色走 prefers-color-scheme 而非 .dark 类)。
+// Startup splash: styled entirely by Layout <head> inline critical CSS (no app.css dependency)
+// so it renders immediately from index.html parse before CSS/JS are ready.
+// Logo uses currentColor and adapts to light/dark automatically.
+// Keep pixel-identical with web-ui/public/splash.html (Tauri native splash shown before backend is ready;
+// note splash.html uses prefers-color-scheme instead of .dark).
+
 export function HydrateFallback() {
   return (
     <div id="rikkahub-splash">
       <div className="sp-brand">
-        {/* viewBox 裁到墨迹边界(getBBox x237 y89 w660 h956,外扩 10 单位描边余量),
-            SVG 盒 = 兔子可见边界,flex 垂直居中即墨迹居中,文字对齐才有可靠基准 */}
+        {/* viewBox cropped to ink bounds (getBBox x237 y89 w660 h956 + 10px stroke margin)
+            so SVG box matches visible bounds for reliable flex/text alignment */}
         <Logo aria-hidden viewBox="227 79 680 976" />
         <span>Rikkahub AgentX</span>
       </div>
