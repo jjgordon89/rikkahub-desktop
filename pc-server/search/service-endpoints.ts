@@ -22,14 +22,12 @@
 export interface SearchServiceEndpointSpec {
   /** 官方请求基址(裸根,不含端点路径)。空串 = 无官方地址(自建实例,必填自定义)。 */
   readonly base: string;
-  /** search 端点规范路径;空串 = 基址即端点(Jina/Tinyfish 形态)。豆包按 mode 二选一,用 searchMode。 */
+  /** search 端点规范路径;空串 = 基址即端点(Jina/Tinyfish 形态)。 */
   readonly search: string;
   /** scrape(fetch)端点规范路径;仅实现了 scrape 的服务登记(Exa/Ollama/Tinyfish)。 */
   readonly fetch?: string;
   /** fetch 与 search 不同主机时的官方基址(仅 Tinyfish:api.fetch.* vs api.search.*)。 */
   readonly fetchBase?: string;
-  /** 豆包两模(GLOBAL/CUSTOM)端点路径随 service.mode 二选一。 */
-  readonly searchMode?: { readonly custom: string; readonly global: string };
   /** 遗留自定义端点字段名(安卓契约):grok=customUrl、jina=searchUrl。searxng 的 url 与统一字段同名,无需登记。 */
   readonly legacyFields?: readonly string[];
 }
@@ -40,15 +38,11 @@ export const SEARCH_SERVICE_ENDPOINTS: Readonly<Record<string, SearchServiceEndp
   rikkahub: { base: "https://api.rikka-ai.com", search: "/v1/search" },
   exa: { base: "https://api.exa.ai", search: "/search", fetch: "/contents" },
   serper: { base: "https://google.serper.dev", search: "/search" },
-  doubao: { base: "https://open.feedcoopapi.com", search: "", searchMode: { custom: "/search_api/web_search", global: "/search_api/global_search" } },
-  zhipu: { base: "https://open.bigmodel.cn", search: "/api/paas/v4/web_search" },
   brave: { base: "https://api.search.brave.com", search: "/res/v1/web/search" },
   searxng: { base: "", search: "/search" },
   tinyfish: { base: "https://api.search.tinyfish.ai", search: "", fetch: "", fetchBase: "https://api.fetch.tinyfish.ai" },
   perplexity: { base: "https://api.perplexity.ai", search: "/search" },
-  bocha: { base: "https://api.bochaai.com", search: "/v1/web-search" },
   linkup: { base: "https://api.linkup.so", search: "/v1/search" },
-  metaso: { base: "https://metaso.cn", search: "/api/v1/search" },
   ollama: { base: "https://ollama.com", search: "/api/web_search", fetch: "/api/web_fetch" },
   jina: { base: "https://s.jina.ai/", search: "", legacyFields: ["searchUrl"] },
   firecrawl: { base: "https://api.firecrawl.dev", search: "/v2/search" },
@@ -86,9 +80,9 @@ function customBaseOf(service: ServiceLike, entry: SearchServiceEndpointSpec): s
   return "";
 }
 
-/** 该类型的全部规范路径(剥尾用):search 两模 + fetch。 */
+/** 该类型的全部规范路径(剥尾用):search + fetch。 */
 function canonicalPaths(entry: SearchServiceEndpointSpec): string[] {
-  const paths = [entry.search, entry.searchMode?.custom, entry.searchMode?.global, entry.fetch]
+  const paths = [entry.search, entry.fetch]
     .filter((path): path is string => typeof path === "string" && path !== "");
   return [...new Set(paths)];
 }
@@ -128,9 +122,7 @@ export function resolveServiceEndpoint(service: ServiceLike, kind: "search" | "f
   let path: string;
   if (kind === "search") {
     base = custom || entry.base;
-    path = entry.searchMode
-      ? (String(service.mode ?? "custom").toLowerCase() === "global" ? entry.searchMode.global : entry.searchMode.custom)
-      : entry.search;
+    path = entry.search;
   } else {
     if (entry.fetch === undefined && entry.fetchBase === undefined) return null;
     // fetch 官方根独立登记(tinyfish);自定义时跟随 search 基址做主机标签换名

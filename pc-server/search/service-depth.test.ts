@@ -25,7 +25,7 @@ describe("深度登记表", () => {
     expect(resolveSearchDepth({ type: "tavily", depth: "standard" })).toBe("advanced");
     expect(resolveSearchDepth({ type: "linkup", depth: "advanced" })).toBe("standard");
     expect(resolveSearchDepth({ type: "rikkahub", depth: "deep" })).toBe("deep");
-    expect(resolveSearchDepth({ type: "zhipu", depth: "deep" })).toBeUndefined();
+    expect(resolveSearchDepth({ type: "brave", depth: "deep" })).toBeUndefined();
   });
 
   test("后端请求体统一走 resolveSearchDepth(不再各自写死回落值)", () => {

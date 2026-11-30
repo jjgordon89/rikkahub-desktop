@@ -25,14 +25,14 @@ describe("注册表覆盖面", () => {
     expect(hasServiceEndpoint("bing_local")).toBe(false);
     expect(hasServiceEndpoint("custom_js")).toBe(false);
     expect(hasServiceEndpoint("unknown_type")).toBe(false);
-    // runSearchWeb 里每个带固定官方端点的类型都必须登记(共 17 家)
-    expect(Object.keys(SEARCH_SERVICE_ENDPOINTS).length).toBe(17);
+    for (const type of ["zhipu", "doubao", "metaso", "bocha"]) expect(hasServiceEndpoint(type)).toBe(false);
+    // runSearchWeb 里每个带固定官方端点的类型都必须登记(共 13 家)
+    expect(Object.keys(SEARCH_SERVICE_ENDPOINTS).length).toBe(13);
   });
 
   test("官方基址单源:各类型登记的 base 与其真实服务地址一致", () => {
     expect(serviceEndpointBase("tavily")).toBe("https://api.tavily.com");
     expect(serviceEndpointBase("exa")).toBe("https://api.exa.ai");
-    expect(serviceEndpointBase("zhipu")).toBe("https://open.bigmodel.cn");
     expect(serviceEndpointBase("rikkahub")).toBe("https://api.rikka-ai.com");
     expect(serviceEndpointBase("searxng")).toBe(""); // 自建实例无官方地址
   });
@@ -73,14 +73,6 @@ describe("resolveServiceEndpoint:base 语义", () => {
     expect(resolveServiceEndpoint(svc("jina"))).toBe("https://s.jina.ai/");
     expect(resolveServiceEndpoint(svc("jina", { searchUrl: "https://relay.example.com/s/" }))).toBe("https://relay.example.com/s/");
     expect(resolveServiceEndpoint(svc("jina", { url: "https://relay.example.com/j/" }))).toBe("https://relay.example.com/j/");
-  });
-
-  test("豆包两模:端点路径随 mode 二选一,自定义基址同样生效", () => {
-    expect(resolveServiceEndpoint(svc("doubao", { mode: "custom" }))).toBe("https://open.feedcoopapi.com/search_api/web_search");
-    expect(resolveServiceEndpoint(svc("doubao", { mode: "global" }))).toBe("https://open.feedcoopapi.com/search_api/global_search");
-    expect(resolveServiceEndpoint(svc("doubao", { mode: "global", url: "https://relay.example.com" }))).toBe("https://relay.example.com/search_api/global_search");
-    // 粘贴的任一模完整端点都剥尾还原
-    expect(resolveServiceEndpoint(svc("doubao", { url: "https://open.feedcoopapi.com/search_api/web_search" }))).toBe("https://open.feedcoopapi.com/search_api/web_search");
   });
 
   test("tinyfish:search 与 fetch 官方不同主机;自定义基址做 search.→fetch. 主机换名", () => {

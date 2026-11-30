@@ -64,7 +64,7 @@ Many thanks to both for covering these distributions.
 - 🛠️ MCP (Model Context Protocol) Streamable HTTP support
 - 📝 Markdown rendering with code highlighting, LaTeX formulas, tables, Mermaid diagrams
 - 🪾 Message branching, regeneration, per-branch model switching
-- 🔍 17 web-search engines: Tavily, Exa, Brave, Perplexity, Bocha, 智谱, 秘塔, Firecrawl,
+- 🔍 15 web-search engines: Tavily, Exa, Brave, Perplexity, Firecrawl,
   Grok, Ollama, Jina, SearXNG, custom JS, …
 - 🧠 Per-assistant or global memory tool, plus recent-chat awareness and a time-gap reminder
 - 🧩 Prompt template variables (model name, current time, locale, device info, …)

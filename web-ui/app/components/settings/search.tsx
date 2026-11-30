@@ -53,19 +53,15 @@ import {
 const SEARCH_SERVICE_TYPE_LABELS: Record<string, string> = {
   bing_local: "Bing",
   rikkahub: "RikkaHub",
-  zhipu: "智谱",
-  doubao: "豆包",
   tavily: "Tavily",
   exa: "Exa",
   searxng: "SearXNG",
   linkup: "LinkUp",
   brave: "Brave",
-  metaso: "秘塔",
   ollama: "Ollama",
   perplexity: "Perplexity",
   firecrawl: "Firecrawl",
   jina: "Jina",
-  bocha: "博查",
   grok: "Grok",
   tinyfish: "Tinyfish",
   serper: "Serper",
@@ -77,19 +73,15 @@ const SEARCH_SERVICE_TYPE_LABELS: Record<string, string> = {
 const SEARCH_SERVICE_CREATABLE_TYPES = [
   "bing_local",
   "rikkahub",
-  "zhipu",
-  "doubao",
   "tavily",
   "exa",
   "searxng",
   "linkup",
   "brave",
-  "metaso",
   "ollama",
   "perplexity",
   "firecrawl",
   "jina",
-  "bocha",
   "grok",
   "tinyfish",
   "serper",
@@ -690,24 +682,6 @@ export function SearchSection({
                 />
               </SettingsField>
             ) : null}
-            {textValue(draft.type) === "doubao" ? (
-              // 豆包(火山 Search-Infinity)两模:global=综合搜索(带图),custom=网页搜索。
-              // 对齐 APP DoubaoOptions 的 Mode 分段选择器。
-              <SettingsField label={t("settings:search.field.mode")} htmlFor={`${fieldId}-mode`}>
-                <Select
-                  value={textValue(draft.mode) || "custom"}
-                  onValueChange={(mode) => patchDraft({ mode })}
-                >
-                  <SelectTrigger id={`${fieldId}-mode`} className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="global">{t("settings:search.field.global")}</SelectItem>
-                    <SelectItem value="custom">{t("settings:search.field.custom")}</SelectItem>
-                  </SelectContent>
-                </Select>
-              </SettingsField>
-            ) : null}
             {textValue(draft.type) === "searxng" ? (
               <>
                 <SettingsField label={t("settings:search.field.engines")} htmlFor={`${fieldId}-engines`}>
@@ -723,7 +697,7 @@ export function SearchSection({
                     id={`${fieldId}-language`}
                     value={textValue(draft.language)}
                     onChange={(event) => patchDraft({ language: event.target.value })}
-                    placeholder="zh-CN"
+                    placeholder="en"
                   />
                 </SettingsField>
                 <SettingsField label={t("settings:search.field.username")} htmlFor={`${fieldId}-username`}>

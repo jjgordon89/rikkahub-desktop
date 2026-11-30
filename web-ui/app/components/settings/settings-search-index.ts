@@ -178,7 +178,6 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   // 网络
   row("network/search", "search.type"),
   literal("network/search", "API Key", { keywords: "api_key" }),
-  row("network/search", "search.field.mode"),
   row("network/search", "search.field.engines"),
   row("network/search", "search.field.language"),
   row("network/search", "search.field.username"),

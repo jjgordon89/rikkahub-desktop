@@ -655,8 +655,6 @@
     "passed": "Passed the test",
     "not_passed": "Did not pass the test",
     "field": {
-      "mode": "Mode",
-      "global": "Global",
       "custom": "Custom",
       "engines": "Engines",
       "language": "Language",

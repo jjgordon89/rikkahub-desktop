@@ -126,22 +126,19 @@ export function defaultSettings(): Settings {
     assistantTags: [],
     // 默认搜索服务清单,顺序对齐 APP SearchServiceOptions.TYPES("add provider" 选择器顺序)。
     // bing_local/rikkahub 是免测预置;其余带空 key 待用户配置。custom_js 不进默认(需写脚本,由用户手动添加)。
+    // 仅中文供应商(智谱/豆包/秘塔/博查)已随英语单语收窄移除;其余保留供用户自行填 key 启用。
     searchServices: [
       { type: "bing_local", id: id(), name: "Bing" },
       { type: "rikkahub", id: id(), name: "RikkaHub", apiKey: "", depth: "standard" },
-      { type: "zhipu", id: id(), name: "智谱", apiKey: "" },
-      { type: "doubao", id: id(), name: "豆包", apiKey: "", mode: "custom" },
       { type: "tavily", id: id(), name: "Tavily", apiKey: "", depth: "advanced" },
       { type: "exa", id: id(), name: "Exa", apiKey: "" },
       { type: "searxng", id: id(), name: "SearXNG", url: "", engines: "", language: "" },
       { type: "linkup", id: id(), name: "LinkUp", apiKey: "", depth: "standard" },
       { type: "brave", id: id(), name: "Brave", apiKey: "" },
-      { type: "metaso", id: id(), name: "秘塔", apiKey: "" },
       { type: "ollama", id: id(), name: "Ollama", apiKey: "" },
       { type: "perplexity", id: id(), name: "Perplexity", apiKey: "" },
       { type: "firecrawl", id: id(), name: "Firecrawl", apiKey: "" },
       { type: "jina", id: id(), name: "Jina", apiKey: "" },
-      { type: "bocha", id: id(), name: "博查", apiKey: "" },
       { type: "grok", id: id(), name: "Grok", apiKey: "", customUrl: "https://api.x.ai/v1/responses", model: "grok-4-fast" },
       { type: "tinyfish", id: id(), name: "Tinyfish", apiKey: "" },
       { type: "serper", id: id(), name: "Serper", apiKey: "" },

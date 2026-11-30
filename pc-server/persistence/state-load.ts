@@ -314,9 +314,17 @@ export function normalizeState(input: Partial<State>): State {
   );
   const dismissedSearchTypes = new Set(normalized.settings.dismissedSearchServiceTypes);
   const searchTypeOf = (service: JsonValue) => String((service as Record<string, JsonValue>).type ?? "").toLowerCase();
-  normalized.settings.searchServices = normalized.settings.searchServices?.length
-    ? normalized.settings.searchServices
+  const selectedSearchService = normalized.settings.searchServices?.[normalized.settings.searchServiceSelected];
+  const selectedSearchId = isRecord(selectedSearchService) ? selectedSearchService.id : undefined;
+  const removedSearchTypes = new Set(["zhipu", "doubao", "metaso", "bocha"]);
+  const supportedSearchServices = normalized.settings.searchServices?.filter((service) => !removedSearchTypes.has(searchTypeOf(service)));
+  normalized.settings.searchServices = supportedSearchServices?.length
+    ? supportedSearchServices
     : defaults.searchServices.filter((service) => !dismissedSearchTypes.has(searchTypeOf(service)));
+  const retainedSearchServiceIndex = normalized.settings.searchServices.findIndex(
+    (service) => isRecord(service) && service.id === selectedSearchId,
+  );
+  normalized.settings.searchServiceSelected = Math.max(0, retainedSearchServiceIndex);
   normalized.settings.webDavConfig = normalizeWebDavConfig(normalized.settings.webDavConfig);
   normalized.settings.s3Config = normalizeS3Config(normalized.settings.s3Config);
   normalized.settings.proxyConfig = normalizeProxyConfig(normalized.settings.proxyConfig);
@@ -324,7 +332,6 @@ export function normalizeState(input: Partial<State>): State {
   // 内置搜索服务补齐(带墓碑豁免):type 不存在且用户没删过 → 补。新增内置服务时在
   // 此登记即可,墓碑机制天然防复活,无需迁移标记。
   const backfillSearchPresets: Array<Record<string, JsonValue>> = [
-    { type: "doubao", id: id(), name: "豆包", apiKey: "", mode: "custom" },
     { type: "serper", id: id(), name: "Serper", apiKey: "" },
     { type: "tinyfish", id: id(), name: "Tinyfish", apiKey: "" },
     { type: "firecrawl", id: id(), name: "Firecrawl", apiKey: "" },
