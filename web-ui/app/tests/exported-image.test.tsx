@@ -37,8 +37,8 @@ function render(includeReasoning: boolean, expandReasoning: boolean): string {
   );
 }
 
-// 折叠头的可见特征:深度思考标题行(测试进程 i18n 已初始化,渲染中文文案)。
-const HEADER_MARK = "深度思考";
+// 折叠头的可见特征:message_parts.deep_thinking 标题行(英语单语,渲染 en-US 文案)。
+const HEADER_MARK = "Deep Thinking";
 
 describe("导出图双开关(包含思考/展开思考)", () => {
   test("include=false:思考段落整体消失——既无折叠头也无正文", () => {

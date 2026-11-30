@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import enSettings from "~/locales/en-US/settings.json";
-import zhSettings from "~/locales/zh-CN/settings.json";
 import { SETTINGS_NAV, resolveSettingsSub, settingsSubItems } from "~/components/settings/settings-nav";
 import { SETTINGS_SEARCH_INDEX, searchSettings } from "~/components/settings/settings-search-index";
 
@@ -92,8 +91,8 @@ function lookup(locale: unknown, key: string): unknown {
   return path.reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], locale);
 }
 
-const zhT = (key: string) => {
-  const value = lookup(zhSettings, key);
+const enT = (key: string) => {
+  const value = lookup(enSettings, key);
   return typeof value === "string" ? value : key;
 };
 
@@ -106,12 +105,11 @@ describe("索引条目合法", () => {
     }
   });
 
-  test("标题 / 同义词 / 页内标签的 key 在两份 locale 都存在", () => {
+  test("标题 / 同义词 / 页内标签的 key 在 en-US 中存在", () => {
     for (const entry of SETTINGS_SEARCH_INDEX) {
       expect(Boolean(entry.titleKey) !== Boolean(entry.label)).toBe(true);
       for (const key of [entry.titleKey, entry.keywordsKey, entry.tabKey]) {
         if (!key) continue;
-        expect(typeof lookup(zhSettings, key), `zh-CN 缺 ${key}`).toBe("string");
         expect(typeof lookup(enSettings, key), `en-US 缺 ${key}`).toBe("string");
       }
     }
@@ -186,40 +184,40 @@ describe("全覆盖锁", () => {
 
 describe("打分", () => {
   test("空查询返回空", () => {
-    expect(searchSettings("", zhT)).toEqual([]);
-    expect(searchSettings("   ", zhT)).toEqual([]);
+    expect(searchSettings("", enT)).toEqual([]);
+    expect(searchSettings("   ", enT)).toEqual([]);
   });
 
   test("结果按分数降序", () => {
-    const results = searchSettings("代理", zhT);
+    const results = searchSettings("proxy", enT);
     expect(results.length).toBeGreaterThan(3);
     for (let i = 1; i < results.length; i++) expect(results[i - 1].score).toBeGreaterThanOrEqual(results[i].score);
   });
 
   test("标题全等 > 前缀 > 包含", () => {
-    const results = searchSettings("代理", zhT);
-    expect(results[0]).toMatchObject({ title: "代理", score: 4 }); // 页面「代理」
-    expect(results.find((r) => r.title === "代理模式")?.score).toBe(3);
-    expect(results.find((r) => r.title === "当前代理")?.score).toBe(2);
+    const results = searchSettings("proxy", enT);
+    expect(results[0]).toMatchObject({ title: "Proxy", score: 4 }); // 页面「Proxy」
+    expect(results.find((r) => r.title === "Proxy mode")?.score).toBe(3);
+    expect(results.find((r) => r.title === "Current proxy")?.score).toBe(2);
   });
 
   test("面包屑命中次于标题命中", () => {
-    const results = searchSettings("记忆", zhT);
-    const byBreadcrumb = results.find((r) => r.title === "AI 写入策略");
+    const results = searchSettings("memory", enT);
+    const byBreadcrumb = results.find((r) => r.title === "AI write strategy");
     expect(byBreadcrumb?.score).toBe(1);
     expect(results[0].score).toBeGreaterThan(1);
   });
 
   test("同义词兜底,大小写不敏感", () => {
-    const results = searchSettings("vpn", zhT);
-    expect(results.map((r) => r.title)).toContain("代理");
+    const results = searchSettings("vPn", enT);
+    expect(results.map((r) => r.title)).toContain("Proxy");
     expect(results.every((r) => r.score === 0.5)).toBe(true);
   });
 
   test("高级区条目带面包屑后缀;无二级的一级页面不重复面包屑", () => {
-    const temperature = searchSettings("温度", zhT)[0];
-    expect(temperature.title).toBe("温度");
-    expect(temperature.breadcrumb).toBe("助手 · 高级设置");
-    expect(searchSettings("关于", zhT)[0]).toMatchObject({ title: "关于", breadcrumb: "" });
+    const temperature = searchSettings("temperature", enT)[0];
+    expect(temperature.title).toBe("Temperature");
+    expect(temperature.breadcrumb).toBe("Assistants · Advanced settings");
+    expect(searchSettings("about", enT)[0]).toMatchObject({ title: "About", breadcrumb: "" });
   });
 });

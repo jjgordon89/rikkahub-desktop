@@ -10,7 +10,7 @@
 
   Reconstructed on top of [Android edition of Rikkahub](https://github.com/rikkahub/rikkahub) by RE.
 
-  [简体中文](README_ZH_CN.md) | [繁體中文](README_ZH_TW.md) | English
+  English
 </div>
 
 ## 🚀 Download
@@ -273,7 +273,7 @@ Set `RIKKAHUB_PASSWORD` whenever the proxy makes the server reachable beyond loc
 - [Zustand](https://zustand-demo.pmnd.rs/) — state management
 - [ky](https://github.com/sindresorhus/ky) — HTTP client
 - [Lucide](https://lucide.dev/) — icon set
-- [i18next](https://www.i18next.com/) — internationalization (zh-CN / en-US)
+- [i18next](https://www.i18next.com/) — internationalization (en-US)
 
 ## 🙏 Credits
 

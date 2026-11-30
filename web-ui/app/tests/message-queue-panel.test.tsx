@@ -24,9 +24,6 @@ import { TooltipProvider } from "~/components/ui/tooltip";
 import type { MessageQueueSnapshotDto } from "~/types/dto";
 import i18n from "~/i18n";
 
-import zhInput from "~/locales/zh-CN/input.json";
-import enInput from "~/locales/en-US/input.json";
-
 function render(queue: MessageQueueSnapshotDto): string {
   return renderToStaticMarkup(
     React.createElement(
@@ -57,11 +54,11 @@ describe("消息队列面板形态", () => {
   test("常态:无提示行(省竖向空间),无「暂停」「停止生成」入口", () => {
     const html = render({ items: [ITEM], held: null });
     expect(html).toContain(ITEM.preview);
-    // 常态提示行已删(用户拍板:贴片太长),i18n 键 queue.hint 一并删除——锁文案不再出现。
-    expect(html).not.toContain("本次回复结束后");
-    // 旧形态的两个疑惑按钮的文案已从词表删除,此处再锁渲染产物不含它们。
-    expect(html).not.toContain("暂停");
-    expect(html).not.toContain("停止生成");
+    // 常态不渲染停摆状态行,也不提供与输入框重复的暂停/继续/停止入口。
+    expect(html).not.toContain("data-held=");
+    expect(html).not.toContain("lucide-pause");
+    expect(html).not.toContain("lucide-play");
+    expect(html).not.toContain(i18n.t("input:chat.stop_generating"));
   });
 
   test("多条时显序号(FIFO 次序),单条时不显", () => {
@@ -126,13 +123,6 @@ describe("消息队列面板形态", () => {
   });
 });
 
-describe("queue 文案双语配对", () => {
-  test("zh-CN 与 en-US 的 queue 键集合完全一致", () => {
-    const zhKeys = Object.keys((zhInput as Record<string, Record<string, string>>).queue).sort();
-    const enKeys = Object.keys((enInput as Record<string, Record<string, string>>).queue).sort();
-    expect(zhKeys).toEqual(enKeys);
-  });
-});
 
 // 贴片外壳在 chat-input 一侧(队列面板不该知道自己被贴在哪),故锁源码。卡外探出三件套
 // 缺一件就退回"与输入框合为一体":贴片排在输入卡**之前**(卡外而非卡内)、左右内缩

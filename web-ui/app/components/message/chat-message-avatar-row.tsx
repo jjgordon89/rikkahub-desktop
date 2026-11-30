@@ -31,14 +31,14 @@ export function ChatMessageAvatarRow({
   assistant,
   model,
 }: ChatMessageAvatarRowProps) {
-  const { t, i18n } = useTranslation(["common", "page"]);
+  const { t } = useTranslation(["common", "page"]);
   const displaySetting = useSettingsStore((state) => state.settings?.displaySetting);
 
   if (!hasMessageContent && !loading) {
     return null;
   }
 
-  const createdAtLabel = formatMessageTimestamp(message.createdAt, i18n.language);
+  const createdAtLabel = formatMessageTimestamp(message.createdAt, "en-US");
 
   if (message.role === "USER") {
     if (!displaySetting?.showUserAvatar) {

@@ -192,8 +192,5 @@ describe("白名单契约(单一来源两侧同步)", () => {
     expect(LEGACY_RELAY_KEYS.includes(defaultKey! + user!)).toBe(true);
     expect(LEGACY_RELAY_KEYS.includes(defaultKey! + light!)).toBe(true);
     expect(LEGACY_RELAY_KEYS.includes(defaultKey! + dark!)).toBe(true);
-    const i18n = readFileSync(join(webUiAppDir, "i18n.ts"), "utf8");
-    expect(i18n.includes('getItem("lang")')).toBe(true);
-    expect(LEGACY_RELAY_KEYS.includes("lang")).toBe(true);
   });
 });

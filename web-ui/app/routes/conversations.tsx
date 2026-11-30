@@ -1437,9 +1437,7 @@ const ConversationPaneView = React.memo(function ConversationPaneView({
   const [translationDialogMessageId, setTranslationDialogMessageId] = React.useState<string | null>(
     null,
   );
-  const [translationLanguage, setTranslationLanguage] = React.useState(() =>
-    i18n.language?.startsWith("zh") ? "zh-CN" : navigator.language || "en-US",
-  );
+  const [translationLanguage, setTranslationLanguage] = React.useState(() => navigator.language || "en-US");
   const [translatingMessage, setTranslatingMessage] = React.useState(false);
   const [systemPromptDialogOpen, setSystemPromptDialogOpen] = React.useState(false);
   const [systemPromptDraft, setSystemPromptDraft] = React.useState("");

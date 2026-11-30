@@ -51,9 +51,9 @@ export const ORIGIN_RELAY_KEYS: readonly string[] = [
 ];
 
 /** [LEGACY-MIGRATION: pre-v4-ui-origin]
- * 旧版(≤ v3)还把主题/语言存在 localStorage 的键族:theme-provider.tsx 的
- * storageKey="vite-ui-theme" 五键 + i18n.ts 的 "lang"。搬它们是为了让跨多版升级的老用户
- * 在新 origin 上照样跑完「主题/语言迁后端」的既有一次性迁移(那些迁移读的就是这些键)。
+ * 旧版(≤ v3)还把主题存在 localStorage 的键族:theme-provider.tsx 的
+ * storageKey="vite-ui-theme" 五键。搬它们是为了让跨多版升级的老用户
+ * 在新 origin 上照样跑完「主题迁后端」的既有一次性迁移(那些迁移读的就是这些键)。
  * 拆除 = 删本数组(见 tmp_doc 方案 §13.11;到期条件:看板 v3 及更早版本日活 <1% 且
  * v4 发布满两版/约三个月)。 */
 export const LEGACY_RELAY_KEYS: readonly string[] = [
@@ -62,7 +62,6 @@ export const LEGACY_RELAY_KEYS: readonly string[] = [
   "vite-ui-theme-user-themes",
   "vite-ui-theme-custom-light",
   "vite-ui-theme-custom-dark",
-  "lang",
 ];
 
 /** 接力页实际读取(以及 POST 校验实际放行)的键全集。 */
