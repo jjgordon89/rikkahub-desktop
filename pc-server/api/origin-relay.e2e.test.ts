@@ -4,13 +4,14 @@
 // 端口一律从 OS 分配端口派生,绝不碰真实默认端口。落地注入的「响应体」断言仅在静态根
 // 存在时执行(CI 的 pc-server 测试不预构建 web-ui;落地判定/记录/一次性不依赖构建产物)。
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { RELAY_POST_PATH, RELAY_QUERY_KEY, serializeUiOriginRecord } from "../foundation/origin-relay";
 import { readUiOriginRecord } from "./origin-relay";
 import { resolveStaticRoot } from "./static";
+import { cleanupTempDir } from "../test-utils/e2e-server";
 
 const serverEntry = join(import.meta.dir, "..", "server.ts");
 
@@ -65,20 +66,6 @@ async function probeClosed(url: string): Promise<"alive" | "closed"> {
 
 function presetRecord(dataDir: string, origin: string): void {
   writeFileSync(join(dataDir, "ui-origin.json"), serializeUiOriginRecord(origin, Date.now()), "utf8");
-}
-
-/** Windows 下刚 kill 的子进程可能还攥着 data 目录句柄几百毫秒,rmSync 会 EBUSY——
- *  小睡重试;仍失败就留给 OS 临时目录清理(此时断言已全部完成,残留不影响结论)。 */
-function cleanupTempDir(dir: string): void {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch {
-      if (attempt >= 5) return;
-      Bun.sleepSync(150);
-    }
-  }
 }
 
 describe("界面 origin 接力(真实服务端)", () => {

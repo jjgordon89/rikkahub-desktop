@@ -48,7 +48,7 @@ import {
 export const PROVIDER_REORDER_MIGRATION = "provider-reorder-1.1.1";
 
 // 2.0.0-preview-v4 二次重排(2026-09-26 用户拍板:钠API 前置 DeepSeek、智谱/月之暗面
-// 紧随、MiniMax/MIMO 贴腾讯混元、硅基流动下架)。同样登记进 import.ts 的恢复保证清单。
+// 紧随、MiniMax/MIMO 贴腾讯混元;硅基流动下架一半已于 2026-10-22 回退)。同样登记进 import.ts 的恢复保证清单。
 export const PROVIDER_REORDER_MIGRATION_V2 = "provider-reorder-2.0.0-preview-v4";
 
 // 2026-09-26 预置供应商改名(显示名精简)。仅当存量行的 name 与旧默认逐字相等才替换

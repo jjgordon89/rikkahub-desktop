@@ -1,6 +1,6 @@
 // persistence/provider-reorder-v2-migration.test.ts — 2.0.0-preview-v4 二次重排+改名+下架
 // 的行为锁(用户拍板 2026-09-26)。锁五条:①老用户(仅 1.1.1 标记)启动即得新顺序,双标记
-// 齐全;②改名只认旧默认名,用户自定义名不动;③硅基流动未配 key 删除、配过 key 保留;
+// 齐全;②改名只认旧默认名,用户自定义名不动;③硅基流动原样保留(2026-10-22 恢复预置,下架清单已清空,凭据永不静默删);
 //④幂等:重跑不再变序;⑤备份恢复形态(双标记已种,import.ts R4-1)不重排 builtin 顺序。
 
 import { describe, expect, test } from "bun:test";
@@ -20,7 +20,7 @@ const SILICONFLOW = "56a94d29-c88b-41c5-8e09-38a7612d6cf8";
 
 const row = (id: string, name: string, apiKey = "") => ({ id, name, apiKey }) as any;
 
-/** v2 迁移前的老用户形态:1.1.1 标记在场,providers 乱序混着旧名(含待下架的硅基流动)。 */
+/** v2 迁移前的老用户形态:1.1.1 标记在场,providers 乱序混着旧名(含硅基流动)。 */
 function legacyState() {
   return {
     appliedMigrations: [PROVIDER_REORDER_MIGRATION],
@@ -44,7 +44,7 @@ function legacyState() {
 }
 
 describe("2.0.0-preview-v4 预置供应商重排迁移", () => {
-  test("老用户启动即得新顺序+新名,双标记齐全,硅基流动(未配 key)移除", () => {
+  test("老用户启动即得新顺序+新名,双标记齐全", () => {
     const state = normalizeState(legacyState());
     const ids = state.settings.providers.map((p) => p.id);
     const idx = (id: string) => ids.indexOf(id);
@@ -63,8 +63,8 @@ describe("2.0.0-preview-v4 预置供应商重排迁移", () => {
     expect(nameOf(ZHIPU)).toBe("智谱");
     expect(nameOf(VERCEL)).toBe("Vercel");
     expect(nameOf(COPILOT)).toBe("Copilot");
-    // 下架清理:未配 key 的硅基流动删除;新标记写入且不冲掉旧标记。
-    expect(ids).not.toContain(SILICONFLOW);
+    // 硅基流动已恢复预置、下架清单为空:原样保留;新标记写入且不冲掉旧标记。
+    expect(ids).toContain(SILICONFLOW);
     expect(state.appliedMigrations).toContain(PROVIDER_REORDER_MIGRATION);
     expect(state.appliedMigrations).toContain(PROVIDER_REORDER_MIGRATION_V2);
   });
@@ -83,7 +83,7 @@ describe("2.0.0-preview-v4 预置供应商重排迁移", () => {
     expect(names).toContain("我的Copilot");
   });
 
-  test("硅基流动配过 key 的保留(SUNSET 语义:不静默删凭据)", () => {
+  test("硅基流动配过 key 的保留(凭据永不静默删)", () => {
     const state = normalizeState({
       ...legacyState(),
       settings: {

@@ -73,6 +73,9 @@ describe("fetchProviderBalance 端到端(issue5)", () => {
     });
     try {
       const provider = {
+        // Provider 契约要求 id/name:auth 解析器按 name 判定订阅流,缺 name 会直接抛 TypeError。
+        id: "stub-balance",
+        name: "Balance Stub",
         type: "openai",
         baseUrl: `http://127.0.0.1:${srv.port}`,
         apiKey: "k",

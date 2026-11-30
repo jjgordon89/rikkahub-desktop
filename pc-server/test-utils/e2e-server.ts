@@ -5,6 +5,8 @@
 // "端口出现≠可服务"的竞态,批7 R1-7 给 bootstrap 加了系统代理预热耗时后被集体暴露,
 // 统一收敛到本助手(等端口 + 轮询就绪闸门)。
 
+import { rmSync } from "node:fs";
+
 export async function waitForServerReady(proc: ReturnType<typeof Bun.spawn>, timeoutMs = 20_000): Promise<number> {
   const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
   const decoder = new TextDecoder();
@@ -36,4 +38,18 @@ export async function waitForServerReady(proc: ReturnType<typeof Bun.spawn>, tim
     await Bun.sleep(25);
   }
   throw new Error("服务端超时未就绪(startup/status.ready 未变 true)");
+}
+
+/** Windows 下刚 kill 的子进程可能还攥着 data 目录句柄几百毫秒,rmSync 会 EBUSY——
+ *  小睡重试;仍失败就留给 OS 临时目录清理(此时断言已全部完成,残留不影响结论)。 */
+export function cleanupTempDir(dir: string): void {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch {
+      if (attempt >= 5) return;
+      Bun.sleepSync(150);
+    }
+  }
 }

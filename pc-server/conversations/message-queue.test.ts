@@ -52,7 +52,7 @@ beforeAll(() => {
       assistantId: "a1",
       assistants: [{ id: "a1", chatModelId: "m1" }],
       chatModelId: "m1",
-      providers: [{ id: "p1", type: "openai", baseUrl: "http://127.0.0.1:0", models: [{ id: "m1" }] }],
+      providers: [{ id: "p1", name: "p1", type: "openai", baseUrl: "http://127.0.0.1:0", models: [{ id: "m1" }] }],
     },
   } as unknown as State);
   configureWorkingSet({

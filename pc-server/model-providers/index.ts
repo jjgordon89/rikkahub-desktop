@@ -170,7 +170,7 @@ export const OAUTH_PROVIDER_ANCHOR_AFTER: Record<string, string> = {
 };
 
 // 预置供应商期望顺序(按 id;2026-09-26 用户重排:钠API 前置于 DeepSeek、智谱/月之暗面
-// 紧随其后,MiniMax/MIMO 贴腾讯混元,硅基流动下架)。老用户也按此重排——内置(builtIn)
+// 紧随其后,MiniMax/MIMO 贴腾讯混元;硅基流动曾下架,2026-10-22 已恢复预置)。老用户也按此重排——内置(builtIn)
 // 供应商排到对应位置,用户新增的自定义供应商不受影响,统一保留在内置供应商之后(保持其
 // 相对顺序)。排序是幂等的:重复执行结果一致,不会反复改动已排好的 state。
 const BUILTIN_PROVIDER_ORDER: readonly string[] = [

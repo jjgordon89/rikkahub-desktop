@@ -109,7 +109,7 @@ describe("预置供应商(对齐 APP)", () => {
     const RID = "a8d2d463-e8c0-41f2-b89e-f5eb8e716cce";
     expect(defaultProviders().some((p) => p.id === RID)).toBe(true);
     expect(SUNSET_PROVIDER_IDS.has(RID)).toBe(false);
-    // 下架后不再参与内置排序(回 MAX_SAFE_INTEGER,沉到自定义区)。
+    // 仍参与内置排序(小于 MAX_SAFE_INTEGER)。
     expect(builtinProviderRank({ id: RID } as any)).toBeLessThan(Number.MAX_SAFE_INTEGER);
   });
 

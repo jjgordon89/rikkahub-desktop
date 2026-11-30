@@ -2,9 +2,9 @@
 // 依据:导入合并以 ...app 为基底(import.ts 七层策略第 1 条),PC 全部写路径为展开合并,
 // normalizeState/导出清洗同为展开——本测试把这条契约锁死,防未来某处改成逐字段重建时静默丢字段。
 // APP 端导入 PC 备份是全量替换语义,PC 若不携带这些字段,用户"手机→PC→手机"一轮后设置归零。
-import { waitForServerReady } from "../test-utils/e2e-server";
+import { cleanupTempDir, waitForServerReady } from "../test-utils/e2e-server";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -136,7 +136,7 @@ describe("安卓独有字段透传(产品决策②)", () => {
     } finally {
       proc.kill();
       await proc.exited;
-      rmSync(dataDir, { recursive: true, force: true });
+      cleanupTempDir(dataDir);
     }
   }, 60_000);
 });
