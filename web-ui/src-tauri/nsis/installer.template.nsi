@@ -234,15 +234,13 @@ Function PageReinstall
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
   ; Upgrading
   ${ElseIf} $R0 = 1
-    ; Override Tauri's default localized strings here. The upstream defaults read like
-    ; "推荐先卸载当前版本后再进行安装" / "请勿卸载" which actively pushes users away from
-    ; cover install — exactly the opposite of what we want. We hard-code Chinese here
-    ; because Rikkahub is Chinese-first; English users will still understand the layout
-    ; (first option is highlighted as recommended).
-    StrCpy $R1 "系统中已安装旧版本的 ${PRODUCTNAME}。两种方式都不会动你的对话记录、模型配置和上传文件，推荐使用「覆盖安装」直接升级。"
-    StrCpy $R2 "覆盖安装（保留全部数据和配置，推荐）"
-    StrCpy $R3 "先卸载再安装（数据和配置仍会保留，仅清理程序文件）"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "选择升级方式"
+    ; Override Tauri's default localized strings here. The upstream defaults recommend
+    ; uninstalling before installing, which pushes users away from cover-install —
+    ; the opposite of what we want. First option is highlighted as recommended.
+    StrCpy $R1 "An older version of ${PRODUCTNAME} is already installed. Neither option touches your chat history, model settings, or uploaded files. In-place upgrade is recommended."
+    StrCpy $R2 "In-place upgrade (keep all data and settings, recommended)"
+    StrCpy $R3 "Uninstall first, then install (data and settings are still kept; only app files are cleaned)"
+    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "Choose Upgrade Method"
   ; Downgrading
   ${ElseIf} $R0 = -1
     StrCpy $R1 "$(newerVersionInstalled)"

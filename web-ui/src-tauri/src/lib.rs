@@ -31,10 +31,11 @@ use tauri_plugin_shell::{
     ShellExt,
 };
 
-/// 界面地址的启动标记包:sidecar 按固定顺序打出 RIKKAHUB_UI_ORIGIN(最终 origin)、
-/// RIKKAHUB_UI_ENTRY(首跳;origin 接力生效时先去旧 origin 的接力页)、RIKKAHUB_PORT。
-/// 界面地址由服务端单源下发(origin 接力换首跳、将来换拨号主机,壳零改动);UI_* 缺失时
-/// 的兜底也在这里(理论不可能——pc-server 契约测试锁服务端必打,顺序 UI_* 在前)。
+/// Startup marker bundle for the UI address: the sidecar prints RIKKAHUB_UI_ORIGIN
+/// (final origin), RIKKAHUB_UI_ENTRY (initial hop; points to the old origin's relay page
+/// when origin relay is active), and RIKKAHUB_PORT in fixed order. The server is the
+/// single source of truth; fallback for missing UI_* markers lives here (contract tests
+/// guarantee UI_* precedes RIKKAHUB_PORT).
 #[derive(Debug, Clone)]
 struct UiStartup {
     port: u16,
@@ -43,8 +44,8 @@ struct UiStartup {
 }
 
 impl UiStartup {
-    /// UI_* 标记缺失时的兜底:与 port-binding.ts 的 UI_HOST("localhost")同值的回退地址。
-    /// 契约测试读本文件锁定该字面量与服务端一致。
+    /// Fallback when UI_* markers are missing: matches UI_HOST ("localhost") in port-binding.ts.
+    /// Contract tests read this file to keep the literal in sync with the server.
     fn fallback(port: u16) -> Self {
         Self {
             port,
@@ -62,11 +63,11 @@ struct SidecarState {
     port: AtomicU16,
 }
 
-/// 全面审查 8-2:壳退出前先请求 sidecar 优雅停机。服务端把 state.json、活库脏行、
-/// 生成中会话、WAL checkpoint 全部刷盘后才返回 200——收到 200 后再 kill 是零丢失的。
-/// 连接/写/读任一步失败或超时(约 3s 上限)则返回 false,调用方直接硬杀兜底(旧行为)。
-/// Windows 上 child.kill() = TerminateProcess,sidecar 的 SIGTERM 钩子不会运行,
-/// 这个 HTTP 通道是 Tauri 形态唯一的优雅停机路径。
+/// Request graceful sidecar shutdown before the shell exits. The server flushes state.json,
+/// dirty DB rows, active generations, and WAL checkpoints before returning 200 — killing
+/// after 200 is lossless. Returns false on connect/write/read failure or timeout (~3s max),
+/// in which case the caller falls back to a hard kill. On Windows, child.kill() calls
+/// TerminateProcess (no SIGTERM hook), so this HTTP channel is the only graceful path.
 fn request_sidecar_shutdown(port: u16) -> bool {
     use std::io::{Read, Write};
     let addr = match format!("127.0.0.1:{port}").parse() {
@@ -78,11 +79,11 @@ fn request_sidecar_shutdown(port: u16) -> bool {
         return false;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    // 服务端刷盘(state 尾随写追平 + 活库 reconcile + checkpoint)通常毫秒级,给足 2.5s。
+    // Server flush (trailing state write + live DB reconcile + checkpoint) takes ms; allow 2.5s.
     let _ = stream.set_read_timeout(Some(Duration::from_millis(2500)));
-    // HTTP/1.1 头部行结束符必须是 CRLF:Rust 多行字符串字面量的换行会被规范化成 bare LF,
-    // Bun 的解析器直接拒收(505 HTTP Version Not Supported)——曾导致优雅停机从未成功、
-    // 每次退出都走硬杀,pending 取证残留,下次启动误报"上次未正常退出"(日志问题 2 真根因)。
+    // HTTP/1.1 header line endings must be CRLF: Rust multiline string literals normalize to
+    // bare LF, which Bun rejects with 505 HTTP Version Not Supported (causing hard kills and
+    // false "unclean shutdown" warnings on next launch).
     let request = format!(
         "POST /api/app/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
     );
@@ -103,7 +104,7 @@ fn shutdown_sidecar(state: &SidecarState) {
     };
     let port = state.port.load(Ordering::Relaxed);
     if port != 0 && request_sidecar_shutdown(port) {
-        // 200 已确认数据落盘,服务端随即自退;稍等让它体面退出,kill 只是兜底清理。
+        // 200 confirms data is flushed and the server is exiting; wait briefly before fallback kill.
         thread::sleep(Duration::from_millis(300));
     }
     let _ = child.kill();
@@ -117,8 +118,8 @@ struct UserConfig {
     /// None = default-on, matching the convention of most modern desktop clients.
     #[serde(default)]
     minimize_to_tray: Option<bool>,
-    /// 专题8:未知字段透传。新版本(或降级前的新字段)写入的键在旧二进制的
-    /// load→save 往返中原样保留,而不是被静默丢弃——"设置遗忘"类问题的预防线。
+    /// Preserve unknown fields across load-save round-trips so keys written by newer
+    /// versions are not silently dropped on downgrade.
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -143,19 +144,17 @@ fn load_user_config(app: &AppHandle) -> UserConfig {
     match serde_json::from_str(&text) {
         Ok(cfg) => cfg,
         Err(_) => {
-            // 专题8:解析失败不再静默回默认值继续跑——那样下一次 save 会把损坏前的
-            // data_dir/托盘设置永久覆盖(用户会以为数据全丢了)。把坏文件挪到一边
-            // 留证可恢复,本次按默认运行。
+            // On parse failure, move the corrupted file aside for recovery instead of
+            // letting the next save overwrite data_dir/tray settings with defaults.
             let _ = fs::rename(&path, path.with_extension("json.corrupted"));
             UserConfig::default()
         }
     }
 }
 
-/// B2(专题8复查):config 的 load-modify-save 无锁并发会互吃字段(后写者整文件覆盖先
-/// 写者的修改),且所有写路径共用同一 tmp 文件,并发写 tmp 会互相截断。所有
-/// "读-改-写"路径(set_data_dir/set_minimize_to_tray/安装器交接合并)持锁完成。
-/// 毒化锁降级为继续持有(配置写入不因某次 panic 永久拒写)。
+/// Serialize all config read-modify-write paths (set_data_dir, set_minimize_to_tray,
+/// installer handoff merge) so concurrent writers cannot clobber each other's fields or
+/// truncate the shared temp file. Recovers from poisoned locks to avoid permanently blocking writes.
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn lock_config_write() -> std::sync::MutexGuard<'static, ()> {
@@ -168,10 +167,8 @@ fn save_user_config(app: &AppHandle, cfg: &UserConfig) -> Result<(), String> {
     let path = config_path(app)?;
     let text = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
-    // 专题8:temp+rename 原子写。此前 fs::write 直接覆盖,崩溃/断电时写一半,
-    // 下次启动解析失败 → data_dir 丢失,应用指回默认数据目录。
-    // B2(专题8复查):rename 前 sync_all 强制数据落盘——否则断电时 rename 元数据可能
-    // 先于文件内容持久化,目标变空/截断文件,原子写形同虚设。
+    // Atomic temp+rename write with sync_all before rename so a crash or power loss
+    // cannot leave a truncated config file that resets data_dir to the default.
     let tmp = path.with_extension("json.tmp");
     {
         let mut file = fs::File::create(&tmp).map_err(|e| format!("Failed to write config: {e}"))?;
@@ -187,13 +184,13 @@ fn save_user_config(app: &AppHandle, cfg: &UserConfig) -> Result<(), String> {
 /// chosen path as a plain-text single line). The installer must never write
 /// user-config.json itself: rewriting a JSON it doesn't fully parse clobbers every
 /// field it doesn't know about — that's exactly how `minimize_to_tray: false` kept
-/// resurrecting to default-on after every update (专题6). We merge here via
+/// resurrecting to default-on after every update. We merge here via
 /// load-modify-save (all other fields survive), then delete the handoff.
 /// Must run before the first resolve_data_dir call so a fresh install's choice takes
 /// effect on the very first launch.
-/// B3(专题6复查):交接文件双格式解码。新版安装器用 FileWriteUTF16LE /BOM 写
-/// (Unicode NSIS 的 FileWrite 按系统 ANSI 码页写,中文路径不是合法 UTF-8);
-/// 无 BOM 则按 UTF-8 尝试(兼容旧版安装器的纯 ASCII 路径)。
+/// Dual-format decoding: newer installers write UTF-16LE with BOM (since Unicode NSIS
+/// FileWrite uses the system ANSI codepage, breaking non-ASCII UTF-8 paths); without BOM,
+/// fall back to UTF-8 for backward compatibility with older installers.
 fn decode_handoff_text(bytes: &[u8]) -> Option<String> {
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
         let units: Vec<u16> = bytes[2..]
@@ -214,8 +211,8 @@ fn consume_installer_data_dir_handoff(app: &AppHandle) {
         return;
     };
     let Some(text) = decode_handoff_text(&bytes) else {
-        // B3:解不出来(旧版安装器 ANSI 写的非 ASCII 路径)必须删文件——重试永远
-        // 同样失败,不删则每次启动都重试一遍且文件永久残留。记日志便于排查。
+        // Unreadable handoff (e.g. non-ASCII ANSI from an older installer): remove it
+        // so we don't retry and fail on every launch.
         eprintln!("[rikkahub] installer handoff file is neither UTF-16LE(BOM) nor UTF-8; discarding");
         let _ = fs::remove_file(&handoff);
         return;
@@ -227,8 +224,7 @@ fn consume_installer_data_dir_handoff(app: &AppHandle) {
         if cfg.data_dir.as_deref() != Some(path) {
             cfg.data_dir = Some(path.to_string());
             if save_user_config(app, &cfg).is_err() {
-                // 合并失败(磁盘/权限):保留交接文件,下次启动重试。本次启动
-                // resolve_data_dir 读到旧配置——与安装前行为一致,不丢数据。
+                // Save failed (disk/permissions): keep the handoff file to retry next launch.
                 return;
             }
         }
@@ -266,10 +262,10 @@ fn exe_dir() -> PathBuf {
 
 /// Block until the sidecar prints its `RIKKAHUB_PORT:<n>` marker (meaning Bun.serve bound
 /// successfully — the UI_* markers arrive earlier on the same stream) or the child dies.
-/// R1-1：服务端已改为"先绑端口打标记、迁移后置"，标记正常应在数秒内到达；子进程仍存活
-/// 就继续等——旧的 20s 硬超时会把正在迁移大数据的后端连坐杀死（迁移下次从头再来），
-/// 形成"每次启动都超时被杀"的死循环。真正的失败（端口耗尽/数据目录被锁/迁移崩溃）
-/// 都会让子进程退出，由 child_dead 分支兜住并展示 RIKKAHUB_FATAL 标记带出的真实原因（R1-4）。
+/// Since the server binds the port before running migrations, the marker normally arrives
+/// within seconds; keep waiting as long as the child is alive instead of imposing a hard
+/// timeout that could kill a large migration. Real failures (port exhaustion, locked data dir,
+/// migration crash) exit the child and surface via `RIKKAHUB_FATAL`.
 fn wait_for_sidecar_startup(
     port_rx: std::sync::mpsc::Receiver<UiStartup>,
     child_dead: &AtomicBool,
@@ -301,16 +297,15 @@ fn wait_for_sidecar_startup(
     }
 }
 
-/// R1-4：启动失败文案分诊。优先展示 sidecar 退出前打出的 `RIKKAHUB_FATAL:<code>:<message>`
-/// 标记（端口耗尽/数据目录被另一实例锁定/迁移失败各有真实原因，服务端给的已是用户可读
-/// 中文）；没有标记才回通用文案——绝不再无条件断言"端口被占用"（那会误导用户反复改
-/// 端口陷入无解循环，而真实原因可能是实例锁）。
+/// Format the startup failure message. Prefer the `RIKKAHUB_FATAL:<code>:<message>` marker
+/// emitted by the sidecar before exiting (which carries the actual cause such as port
+/// exhaustion, instance lock, or migration failure); fall back to a generic message otherwise.
 fn startup_failure_message(fatal_message: &Mutex<Option<String>>) -> String {
     if let Some(message) = fatal_message.lock().unwrap().clone() {
-        return format!("Rikkahub AgentX 启动失败：\n\n{message}");
+        return format!("Rikkahub AgentX failed to start:\n\n{message}");
     }
-    "Rikkahub AgentX 启动失败：后端进程意外退出。\n\n\
-     请重启尝试，诊断信息见应用安装目录下 pc-data/logs/server.log。"
+    "Rikkahub AgentX failed to start: the backend process exited unexpectedly.\n\n\
+     Please restart and try again. Diagnostic logs are in pc-data/logs/server.log under the install directory."
         .to_string()
 }
 
@@ -330,9 +325,9 @@ fn spawn_sidecar(
         // `--no-open` skips the sidecar's "auto-launch system browser" behavior, which is
         // meant for portable / standalone use. Inside the Tauri shell the webview already
         // navigates to the same URL, so a second browser window would just be noise.
-        // `--ui-shell` tells the sidecar there IS a UI consumer behind it: origin 接力
-        // (界面 origin 变化时在旧 origin 挂临时接力页搬界面状态)只在有界面消费者时
-        // 启用——否则无头实例会在可能是生产端口的旧端口上挂监听。
+        // `--ui-shell` tells the sidecar there IS a UI consumer behind it: origin relay
+        // (hosting a temporary relay page on the old origin to migrate UI state when the
+        // origin changes) is only enabled when a UI consumer is present.
         .args(["--no-open", "--ui-shell"])
         .env("RIKKAHUB_PC_DATA_DIR", &data_dir);
         // NOTE: we deliberately do NOT pass PORT here. The sidecar now picks its own port
@@ -357,8 +352,8 @@ fn spawn_sidecar(
     let dead = Arc::new(AtomicBool::new(false));
     let dead_clone = dead.clone();
 
-    // R1-4：sidecar 退出前打出的单行诊断标记（RIKKAHUB_FATAL:<code>:<message>），由
-    // stdout 泵捕获；child_dead 后 startup_failure_message 用它替换通用文案。
+    // Single-line diagnostic marker (`RIKKAHUB_FATAL:<code>:<message>`) emitted before exit,
+    // captured by the stdout pump and displayed by startup_failure_message.
     let fatal: FatalMessage = Arc::new(Mutex::new(None));
     let fatal_clone = fatal.clone();
 
@@ -395,7 +390,7 @@ fn spawn_sidecar(
                             }
                         } else if let Some(rest) = trimmed.strip_prefix("RIKKAHUB_PORT:") {
                             if let Ok(p) = rest.trim().parse::<u16>() {
-                                // 成对出现才可信;缺一即整体回退,保证 origin/entry 是同一套地址。
+                                // Only trust a complete pair; fall back together if either is missing.
                                 let startup = match (ui_origin.take(), ui_entry.take()) {
                                     (Some(origin), Some(entry)) => UiStartup { port: p, ui_origin: origin, ui_entry: entry },
                                     _ => UiStartup::fallback(p),
@@ -403,8 +398,8 @@ fn spawn_sidecar(
                                 let _ = port_tx_clone.send(startup);
                             }
                         }
-                        // R1-4：`RIKKAHUB_FATAL:<code>:<message>`。code 对齐退出码，目前
-                        // 仅进日志；文案由服务端给出（已是用户可读中文）。
+                        // `RIKKAHUB_FATAL:<code>:<message>`: code aligns with exit code (logged only);
+                        // message is user-readable text provided by the server.
                         if let Some(rest) = trimmed.strip_prefix("RIKKAHUB_FATAL:") {
                             let message = rest
                                 .split_once(':')
@@ -536,8 +531,8 @@ fn tray_strings() -> TrayStrings {
         .unwrap_or(false);
     if is_zh {
         TrayStrings {
-            show: "显示主窗口",
-            quit: "退出 Rikkahub AgentX",
+            show: "Show window",
+            quit: "Quit Rikkahub AgentX",
             tooltip: "Rikkahub AgentX",
         }
     } else {
@@ -672,16 +667,17 @@ fn launch_installer(path: String) -> Result<(), String> {
         .map_err(|e| format!("Failed to launch installer: {e}"))
 }
 
-/// 启动安装器为独立进程,脱离壳可能所在的 Job Object。
+/// Launch the installer as a detached process outside any Job Object the shell may be in.
 ///
-/// 壳(rikkahub.exe)自己不入它给 sidecar 建的 KILL_ON_JOB_CLOSE job,正常双击启动时安装器
-/// 不会被连坐;但若壳被外部放进 job(从 IDE / 沙箱 / 进程监视器拉起),Windows 会自动把安装器
-/// 加入同一 job,壳退出时 KILL_ON_JOB_CLOSE 会连坐杀掉安装器。CREATE_BREAKAWAY_FROM_JOB 让
-/// 子进程脱离 job;若所处 job 不允许 breakaway,回退普通 spawn 保证安装器至少能启动。
+/// The shell itself is not in the KILL_ON_JOB_CLOSE job created for the sidecar, so normal
+/// launches are unaffected. However, if the shell was started inside an external job (IDE,
+/// sandbox, process monitor), Windows inherits that job and would kill the installer when
+/// the shell exits. CREATE_BREAKAWAY_FROM_JOB detaches it; if breakaway is disallowed, fall
+/// back to a regular spawn.
 ///
-/// 注意:这里只用 CreateProcess 不用 ShellExecute("runas")——当前 installMode=currentUser,
-/// 安装器 manifest 是 asInvoker,CreateProcess 直接启动不弹 UAC;改 runas 会强制提升、每次
-/// 更新都弹 UAC,是 UX 退化。将来 installMode 改 perMachine/both 再换 ShellExecuteW。
+/// Note: uses CreateProcess rather than ShellExecute("runas") because installMode=currentUser
+/// has an asInvoker manifest and needs no UAC prompt. Switch to ShellExecuteW if installMode
+/// ever changes to perMachine/both.
 #[cfg(windows)]
 fn spawn_installer(installer: &Path) -> std::io::Result<std::process::Child> {
     use std::os::windows::process::CommandExt;
@@ -704,7 +700,7 @@ fn show_startup_error(app: &AppHandle, message: &str) {
     app.dialog()
         .message(message)
         .kind(MessageDialogKind::Error)
-        .title("Rikkahub AgentX 启动失败")
+        .title("Rikkahub AgentX Failed to Start")
         .blocking_show();
 }
 
@@ -727,15 +723,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_os::init())
-        // 域4-1(专题-交互审查 2A):审批等待桌面通知——AI 等审批而窗口失焦时提醒。
+        // Desktop notifications when AI is waiting for approval while the window is unfocused.
         .plugin(tauri_plugin_notification::init())
-        // 专题8:记忆窗口尺寸/位置/最大化状态,退出时保存、启动时恢复。
-        // D12(复查):排除 VISIBLE——可见性由应用自己管(就绪后 show、托盘 hide),
-        // 插件若恢复"上次退出时隐藏在托盘"的不可见态,下次启动窗口不出现;若过早
-        // 恢复可见又会在前端就绪前闪白屏。
-        // H1:排除 DECORATIONS——窗饰是应用设计决策(G 轮回归原生标题栏),不是用户
-        // 窗口状态;不排除的话,插件会把无边框时代存下的 decorations:false 恢复回去,
-        // 导致升级后"缩小/放大/关闭"行整个消失。
+        // Persist window size, position, and maximized state across restarts.
+        // Exclude VISIBLE: visibility is managed by the app (show when ready, hide to tray)
+        // so restoring a hidden-in-tray state won't make the window vanish on next launch.
+        // Exclude DECORATIONS: native titlebar is an app design choice, not user window state;
+        // restoring a legacy decorations:false would hide minimize/maximize/close buttons.
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
@@ -756,16 +750,15 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
-            // 专题8续(尺寸记忆跳动):主窗口在 tauri.conf.json 里以 visible:false 创建,
-            // window-state 插件在窗口创建钩子里(先于 setup)已把记忆的尺寸/位置/最大化
-            // 恢复到隐藏窗口上,此刻再显示——首帧即上次几何,消除"默认大小闪现→跳到
-            // 记忆大小"的割裂。放在 setup 最前,保持"启动即见窗"的原有体验。
+            // Main window is created with visible:false in tauri.conf.json so window-state can
+            // restore saved size/position/maximized state before showing — avoiding a visible
+            // jump from default geometry to saved geometry on first frame.
             if let Some(window) = handle.get_webview_window("main") {
                 let _ = window.show();
             }
 
-            // 安装器数据目录交接必须先于 spawn_sidecar(内部 resolve_data_dir 决定
-            // 传给后端的 RIKKAHUB_PC_DATA_DIR),否则全新安装的首次启动用错目录。
+            // Consume the installer data-dir handoff before spawn_sidecar (which calls
+            // resolve_data_dir for RIKKAHUB_PC_DATA_DIR) so fresh installs use the chosen dir.
             consume_installer_data_dir_handoff(&handle);
 
             // Start the sidecar, then wait for it to print its `RIKKAHUB_PORT:<n>` marker. The
@@ -781,14 +774,14 @@ pub fn run() {
                     (port_rx, dead, fatal)
                 }
                 Err(err) => {
-                    show_startup_error(&handle, &format!("Rikkahub AgentX 后端启动失败：\n\n{err}"));
+                    show_startup_error(&handle, &format!("Rikkahub AgentX backend failed to start:\n\n{err}"));
                     handle.exit(1);
                     return Ok(());
                 }
             };
 
-            // R1-1：就绪等待移出 setup 主线程。服务端"先绑端口"后标记正常数秒内到达，
-            // 但极端情况（安全软件拦截、磁盘极慢）下可能更久——在主线程上等会冻结窗口。
+            // Move readiness wait off the setup main thread: the port marker usually arrives in
+            // seconds, but antivirus or slow disks can delay it and would freeze the window.
             let wait_handle = handle.clone();
             thread::spawn(move || {
                 let startup = match wait_for_sidecar_startup(port_rx, &child_dead, &fatal_message) {
@@ -806,20 +799,15 @@ pub fn run() {
 
                 wait_handle.emit("sidecar://ready", true).ok();
 
-                // 端口标记到达 = Bun.serve 已在监听。窗口初始 URL（tauri.conf.json）指向
-                // 内嵌的 splash.html（本地资源，零网络依赖——旧实现直指 8080，启动空窗期
-                // 必然先落在 WebView2 的「无法访问此页面」，几乎每次启动都闪一次报错页）。
-                // 守卫按三面旗判定：
-                //   __RIKKAHUB_APP__ + origin===最终 origin → SPA 已就位,不打扰(比完整
-                //     origin 而非仅端口:端口顺延/将来改拨主机后的旧页也会被迁走);
-                //   __RIKKAHUB_RELAY__ / __RIKKAHUB_NAV__ → 接力页进行中/本文档已发起导航,
-                //     不打断(避免把接力页拉回最终 origin 白跑一趟);
-                //   其余(splash 页、错误页、旧 origin 活页)→ 发起导航:只有启动屏
-                //     (__RIKKAHUB_SPLASH__)才去首跳 ENTRY——origin 接力生效时它指向旧 origin
-                //     的接力页,由接力页读出旧界面状态后带凭证跳回;其余文档一律直达最终
-                //     origin。3 次 × 700ms 的冗余保留:单次 eval 可能落空(文档切换瞬间)。
-                // splash 页视觉与 SPA 的 HydrateFallback 逐像素一致,用户感知为一整段连续
-                // 的品牌启动屏。
+                // Port marker received = Bun.serve is listening. The window starts on the bundled
+                // splash.html (local asset, no network needed) to avoid flashing a WebView2 error page.
+                // Guard flags:
+                //   __RIKKAHUB_APP__ + origin === final origin -> SPA is already loaded, leave it alone;
+                //   __RIKKAHUB_RELAY__ / __RIKKAHUB_NAV__ -> relay or navigation already in progress;
+                //   otherwise (splash, error page, old origin) -> navigate: splash goes to ui_entry
+                //   (relay page on old origin when active), others go directly to ui_origin.
+                // Retry 3x every 700ms in case an eval lands during a document transition.
+                // splash.html matches the SPA's HydrateFallback pixel-for-pixel for a seamless launch.
                 if let Some(window) = wait_handle.get_webview_window("main") {
                     let js = format!(
                         "(function(){{var e={e:?},f={f:?};try{{if(window.__RIKKAHUB_APP__&&location.origin===f)return;if(window.__RIKKAHUB_RELAY__||window.__RIKKAHUB_NAV__)return;window.__RIKKAHUB_NAV__=1;location.replace(window.__RIKKAHUB_SPLASH__?e:f)}}catch(x){{location.replace(f)}}}})()",

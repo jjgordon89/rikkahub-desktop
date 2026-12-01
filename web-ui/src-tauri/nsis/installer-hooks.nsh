@@ -9,15 +9,15 @@
 ; handoff file %APPDATA%\com.rikkahub.agentx.desktop\installer-data-dir.txt. The Rust shell consumes
 ; it on next launch: merges the path into user-config.json (load-modify-save) and deletes
 ; the file. The installer NEVER writes user-config.json itself — that file has exactly one
-; writer (the shell). 专题6教训:本钩子曾以覆盖模式重写整个 user-config.json 且只写
-; data_dir 一个字段,每次升级都会抹掉 minimize_to_tray 等其他用户偏好("托盘设置
-; 自己复活"的根因)。交接文件是纯文本裸路径(无 JSON 转义、无尾随换行)。
+; writer (the shell). Previously, this hook overwrote user-config.json with only the
+; data_dir field, wiping out other preferences like minimize_to_tray on every update.
+; The handoff file is a plain-text raw path (no JSON escaping, no trailing newline).
 ;
 ; UPGRADE SAFETY: on re-install, the page reads the previously persisted data_dir from
 ; user-config.json (written by the Rust shell), falling back to a still-unconsumed
 ; handoff file (installed but never launched), and SKIPS the page if it finds one.
 ; Without this, an existing user who once picked e.g. D:\MyData\rikkahub-data would have
-; their data_dir silently reset to $INSTDIR\pc-data when they click "下一步" on the
+; their data_dir silently reset to $INSTDIR\pc-data when they click "Next" on the
 ; default-prefilled page, orphaning the old files in place. Cover-installs MUST preserve
 ; the existing choice.
 ;
@@ -31,10 +31,10 @@ Var RIKKAHUB_DATA_DIR
 Var RIKKAHUB_DATA_TEXT
 Var RIKKAHUB_DATA_BROWSE
 Var RIKKAHUB_EXISTING_DATA_DIR
-; B3(专题6复查):"1" = 用户真的在数据目录页上确认过选择(PageLeave 只在页面展示时运行)。
-; 升级路径里页面被 Abort 跳过时,$RIKKAHUB_DATA_DIR 来自旧配置的 ANSI 回读(中文路径
-; 会乱码),而那条路径下交接文件本就是纯冗余(同值幂等重写)——不写即可彻底断开
-; "乱码预填 → 写回交接 → 壳层合并污染好配置"的链条。
+; "1" = user explicitly confirmed their choice on the data-dir page (PageLeave only runs
+; when the page is shown). When the page is skipped via Abort on upgrade, $RIKKAHUB_DATA_DIR
+; comes from an ANSI read of the old config (non-ASCII paths would be garbled), and writing
+; the handoff file there is redundant anyway — skipping the write prevents corrupting the config.
 Var RIKKAHUB_DATA_DIR_FROM_PAGE
 
 Function RikkahubDataDirPageCreate
@@ -46,11 +46,11 @@ Function RikkahubDataDirPageCreate
       StrCpy $RIKKAHUB_DATA_DIR $RIKKAHUB_EXISTING_DATA_DIR
       Abort
     ${EndIf}
-    ; Fresh install: default mirrors the user's chosen install dir — "数据路径默认跟着 exe 走".
+    ; Fresh install: default mirrors the user's chosen install dir (data lives next to exe).
     StrCpy $RIKKAHUB_DATA_DIR "$INSTDIR\pc-data"
   ${EndIf}
 
-  !insertmacro MUI_HEADER_TEXT "选择数据保存位置" "对话记录、设置和上传的文件都会放在这里。"
+  !insertmacro MUI_HEADER_TEXT "Choose Data Directory" "Chat history, settings, and uploaded files will be stored here."
 
   nsDialogs::Create 1018
   Pop $0
@@ -58,20 +58,20 @@ Function RikkahubDataDirPageCreate
     Abort
   ${EndIf}
 
-  ; 8-1:应用内没有更换数据目录的入口(升级安装也会跳过本页复用旧目录),文案不得承诺
-  ; "应用内随时换位置"。待前端补齐迁移 UI(复制数据→校验→切指针→重启)后再恢复表述。
-  ${NSD_CreateLabel} 0u 0u 100% 30u "Rikkahub 会把所有的对话历史、应用设置、上传的文件和导出的备份保存到下面的目录。$\r$\n请谨慎选择：安装后暂不支持在应用内更换位置。"
+  ; In-app data directory switching is not yet supported (upgrades also skip this page and
+  ; reuse the existing directory), so do not promise changing it later in-app.
+  ${NSD_CreateLabel} 0u 0u 100% 30u "Rikkahub stores all chat history, app settings, uploaded files, and exported backups in the directory below.$\r$\nPlease choose carefully: changing this location inside the app is not supported yet."
 
-  ${NSD_CreateLabel} 0u 36u 100% 10u "数据保存目录："
+  ${NSD_CreateLabel} 0u 36u 100% 10u "Data directory:"
 
   ${NSD_CreateText} 0u 50u 80% 14u "$RIKKAHUB_DATA_DIR"
   Pop $RIKKAHUB_DATA_TEXT
 
-  ${NSD_CreateBrowseButton} 82% 50u 18% 14u "浏览..."
+  ${NSD_CreateBrowseButton} 82% 50u 18% 14u "Browse..."
   Pop $RIKKAHUB_DATA_BROWSE
   ${NSD_OnClick} $RIKKAHUB_DATA_BROWSE RikkahubDataDirBrowse
 
-  ${NSD_CreateLabel} 0u 72u 100% 30u "提示：放到 D 盘等大容量分区可以避免占用系统盘空间，但路径里最好不要包含中文字符。"
+  ${NSD_CreateLabel} 0u 72u 100% 30u "Tip: Choosing a large drive (such as D:) avoids filling up your system drive. Avoid non-ASCII characters in the path if possible."
 
   nsDialogs::Show
 FunctionEnd
@@ -85,7 +85,7 @@ Function RikkahubDataDirPageLeave
 FunctionEnd
 
 Function RikkahubDataDirBrowse
-  nsDialogs::SelectFolderDialog "选择数据保存位置" "$RIKKAHUB_DATA_DIR"
+  nsDialogs::SelectFolderDialog "Choose Data Directory" "$RIKKAHUB_DATA_DIR"
   Pop $0
   ${If} $0 != error
     ${NSD_SetText} $RIKKAHUB_DATA_TEXT "$0"
@@ -135,14 +135,14 @@ rded_close:
   FileClose $0
 
 rded_handoff:
-  ; config json 没给出 data_dir → 查未消费的交接文件(装了但从没启动过的场景)。
+  ; If user-config.json has no data_dir, check for an unconsumed handoff file (installed but never launched).
   StrCmp $RIKKAHUB_EXISTING_DATA_DIR "" 0 rded_done
   IfFileExists "$APPDATA\com.rikkahub.agentx.desktop\installer-data-dir.txt" 0 rded_done
   ClearErrors
   FileOpen $0 "$APPDATA\com.rikkahub.agentx.desktop\installer-data-dir.txt" r
   IfErrors rded_done
-  ; B3:新版交接文件是 UTF-16LE 带 BOM(FF FE),旧版安装器是 ANSI。嗅探 BOM 分派:
-  ; FileReadUTF16LE 自动跳过 BOM(NSIS 3.0b3+),ANSI 旧文件走原 FileRead 兼容。
+  ; Newer handoff files are UTF-16LE with BOM (FF FE); older installers wrote ANSI.
+  ; Sniff the BOM: FileReadUTF16LE skips the BOM automatically (NSIS 3.0b3+), else fall back to FileRead.
   FileReadByte $0 $2
   FileReadByte $0 $3
   FileSeek $0 0 SET
@@ -165,13 +165,14 @@ FunctionEnd
 ; write user-config.json here: rewriting a JSON we don't fully parse clobbers every
 ; field we don't know about (this is how minimize_to_tray kept resurrecting on updates).
 ;
-; B3(专题6复查)两处改动:
-; 1. 只在用户真的在页面上确认过选择时才写交接(FROM_PAGE 门禁)。页面被跳过的升级
-;    路径里配置已持有同值,重写是纯冗余,且 ANSI 回读的中文路径已乱码——写回反而
-;    把好配置改坏(用户会以为数据全丢)。静默安装(/S)不进自定义页,同样不写。
-; 2. FileWriteUTF16LE /BOM 代替 FileWrite:Unicode NSIS 的 FileWrite 按系统 ANSI 码页
-;    写出,壳层按 UTF-8 读,含中文路径必读失败 → 安装器选择被静默忽略且文件永不
-;    删除。壳层侧按 BOM 双格式解码(兼容旧 ANSI 文件),同安装包内两侧天然同版。
+; Two key safeguards:
+; 1. Only write the handoff when the user actually confirmed on the page (FROM_PAGE gate).
+;    On upgrade (page skipped), the config already holds the same value; rewriting it is
+;    redundant and would corrupt non-ASCII paths read back as ANSI. Silent installs (/S)
+;    also skip the custom page and do not write.
+; 2. Use FileWriteUTF16LE /BOM instead of FileWrite: Unicode NSIS FileWrite uses the system
+;    ANSI codepage, which breaks UTF-8 decoding in the shell for non-ASCII paths. The shell
+;    decodes both UTF-16LE(BOM) and UTF-8 for backward compatibility.
 ; No trailing newline — the shell and RikkahubReadExistingDataDir read the line as-is.
 !macro NSIS_HOOK_POSTINSTALL
   ${If} $RIKKAHUB_DATA_DIR != ""

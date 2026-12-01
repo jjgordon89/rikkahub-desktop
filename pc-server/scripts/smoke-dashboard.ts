@@ -319,7 +319,7 @@ console.log("[dashboard]");
   check("nonce injected into template", !html.includes("__NONCE__") && /<script nonce="[a-f0-9]{32}">/.test(html));
   check("chart.js has SRI", html.includes('integrity="sha384-'));
 
-  check("new sections and charts mounted", html.includes("功能与质量") && html.includes("renderQuality") && html.includes("cmp-toggle") && html.includes("geo-pie") && html.includes("user-pager"), null);
+  check("new sections and charts mounted", html.includes("Features & Quality") && html.includes("renderQuality") && html.includes("cmp-toggle") && html.includes("geo-pie") && html.includes("user-pager"), null);
   check("today bucket removed", !html.includes('data-d="1"'));
 
   const m = html.match(/<script nonce="[a-f0-9]{32}">([\s\S]*?)<\/script>/);

@@ -87,11 +87,11 @@ The following organizations sponsor Rikkahub's ongoing development. Our thanks t
   <tr>
     <td width="120" align="center">
       <a href="https://naapi.cc">
-        <img src="icons/naapi.jpg" width="100" alt="钠API" />
+        <img src="icons/naapi.jpg" width="100" alt="NaAPI" />
       </a>
     </td>
     <td>
-      <a href="https://naapi.cc"><b>钠API</b></a><br/>
+      <a href="https://naapi.cc"><b>NaAPI</b></a><br/>
       One-stop access to 100+ top global models — ChatGPT, Claude, Gemini and more —
       with competitive pricing and superior stability.
     </td>
