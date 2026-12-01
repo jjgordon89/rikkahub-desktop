@@ -1,8 +1,8 @@
-// issue4 回归网:头像引用跨端双向改写(WebDAV 备份恢复"头像丢失"的修复面,专题3 H-1)。
-// 端到端(createSettingsBackupZipToPath / applyAndroidZipBackupFromPath)已用隔离数据目录
-// 手工实证双向正确;涉全局 state 与真实落盘,不进单测。这里锁纯函数层:
-//   PC→APP:avatar.type FQN 化 + /api/files/<id>/content 反写安卓 upload URI
-//   APP→PC:FQN 回短格式 + file:///…/upload/<name> 改写 /api/files/<id>/content
+// issue4 regression: bidirectional cross-platform avatar ref rewriting (fix for "missing avatar" on WebDAV restore, Topic 3 H-1).
+// End-to-end (createSettingsBackupZipToPath / applyAndroidZipBackupFromPath) was manually verified with isolated data dirs;
+// touches global state and disk so excluded from unit tests. Here we lock the pure function layer:
+//   PC->APP: FQN-ize avatar.type + rewrite /api/files/<id>/content to Android upload URI
+//   APP->PC: shorten FQN + rewrite file:///.../upload/<name> to /api/files/<id>/content
 import { describe, expect, test } from "bun:test";
 
 import { rewriteAndroidFileUrlsDeep } from "./file-refs";
@@ -15,8 +15,8 @@ import {
 
 const IMAGE_FQN = "me.rerere.rikkahub.data.model.Avatar.Image";
 
-describe("PC→APP:导出侧头像改写", () => {
-  test("助手与用户头像:类型 FQN 化 + url 反写为安卓 upload URI", () => {
+describe("PC->APP: export-side avatar rewriting", () => {
+  test("assistant and user avatars: FQN-izes type and rewrites url to Android upload URI", () => {
     const settings = {
       assistants: [{ id: "a1", avatar: { type: "url", url: "/api/files/7/content" } }],
       displaySetting: { userAvatar: { type: "url", url: "/api/files/7/content" } },
@@ -33,7 +33,7 @@ describe("PC→APP:导出侧头像改写", () => {
     expect(rewritten.displaySetting.userAvatar).toEqual(expected);
   });
 
-  test("backupNameById 未命中的 id 原样保留(附件缺失不产出悬空 file:// 引用)", () => {
+  test("keeps ids not found in backupNameById unchanged (missing attachment does not emit dangling file:// ref)", () => {
     const out = rewritePcUrlsToAndroidUpload(
       JSON.stringify({ url: "/api/files/99/content" }),
       new Map([[7, "avatar.png"]]),
@@ -42,8 +42,8 @@ describe("PC→APP:导出侧头像改写", () => {
   });
 });
 
-describe("APP→PC:导入侧头像改写", () => {
-  test("FQN 回短格式 + file:// upload URI 改写为 /api/files/<id>/content", () => {
+describe("APP->PC: import-side avatar rewriting", () => {
+  test("shortens FQN and rewrites file:// upload URI to /api/files/<id>/content", () => {
     const settings = {
       assistants: [{
         id: "a1",
@@ -64,7 +64,7 @@ describe("APP→PC:导入侧头像改写", () => {
     expect(rewritten.displaySetting.userAvatar).toEqual(expected);
   });
 
-  test("fileSchemeOnly:普通文本里碰巧出现 upload/<名字> 不被误改", () => {
+  test("fileSchemeOnly: does not mistakenly rewrite upload/<name> in plain text", () => {
     const out = rewriteAndroidFileUrlsDeep(
       { systemPrompt: "see upload/abc-123.png for details" },
       new Map([["abc-123.png", 3]]),
@@ -73,7 +73,7 @@ describe("APP→PC:导入侧头像改写", () => {
     expect(out.systemPrompt).toBe("see upload/abc-123.png for details");
   });
 
-  test("/data/data 前缀(部分 ROM 的 filesDir 直接路径)同样命中", () => {
+  test("also matches /data/data prefix (direct filesDir path on some ROMs)", () => {
     const out = rewriteAndroidFileUrlsDeep(
       { url: "file:///data/data/me.rerere.rikkahub/files/upload/abc-123.png" },
       new Map([["abc-123.png", 3]]),
@@ -83,8 +83,8 @@ describe("APP→PC:导入侧头像改写", () => {
   });
 });
 
-describe("PC→APP:订阅供应商 OAuth 凭证剥离(方案 §3 决策④)", () => {
-  test("to-android 剥 authMode/oauth 但保留供应商行;refresh token 不进移动端 zip", () => {
+describe("PC->APP: strips subscription provider OAuth credentials (spec §3 decision #4)", () => {
+  test("to-android strips authMode/oauth while keeping provider row; refresh token excluded from mobile zip", () => {
     const settings = {
       providers: [
         {
@@ -97,25 +97,25 @@ describe("PC→APP:订阅供应商 OAuth 凭证剥离(方案 §3 决策④)", ()
             credential: { type: "oauth", access: "acc", refresh: "ref-secret", expires: 9999999999000 },
           },
         },
-        { id: "p-plain", name: "OpenAI", apiKey: "sk-x" }, // 无 oauth → 不动
+        { id: "p-plain", name: "OpenAI", apiKey: "sk-x" }, // No oauth -> unchanged
       ],
-      chatModelId: "p-codex", // 引用仍可解析(行保留)
+      chatModelId: "p-codex", // Reference remains resolvable (row kept)
     };
     const out = rewriteAvatarsInSettings(settings, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
     const codex = out.providers.find((p: any) => p.id === "p-codex");
-    // authMode/oauth 都被剥(APP 侧表现同「未填 key」),行与其余字段保留
+    // Both authMode and oauth are stripped (APP treats as missing key); row and other fields preserved
     expect(codex.authMode).toBeUndefined();
     expect(codex.oauth).toBeUndefined();
     expect(codex.name).toBe("ChatGPT");
     const text = JSON.stringify(out);
     expect(text).not.toContain("ref-secret");
-    // 引用不悬空
+    // Reference not dangling
     expect(out.chatModelId).toBe("p-codex");
-    // 无 oauth 的供应商行原样
+    // Provider row without oauth unchanged
     expect(out.providers.find((p: any) => p.id === "p-plain")).toEqual({ id: "p-plain", name: "OpenAI", apiKey: "sk-x" });
   });
 
-  test("to-pc 方向不剥(PC→PC 跨机恢复带上凭证,免重登,与 apiKey 同策略)", () => {
+  test("to-pc does not strip (PC->PC cross-machine restore keeps credentials like apiKey)", () => {
     const settings = {
       providers: [
         {

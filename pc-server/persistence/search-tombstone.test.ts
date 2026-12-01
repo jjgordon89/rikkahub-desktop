@@ -1,7 +1,7 @@
-// persistence/search-tombstone.test.ts — R1-12 回归:内置搜索服务补齐必须尊重删除墓碑。
-// 锁住的语义:①无墓碑时缺失的内置 type 照常补齐(老行为);②有墓碑的 type 不复活
-// (重启/备份恢复同走 normalizeState,一并覆盖);③空列表回填 defaults 时同样豁免墓碑;
-// ④墓碑规范化(小写去重)。
+// persistence/search-tombstone.test.ts — R1-12 regression: built-in search service backfill respects tombstones.
+// Locks: (1) missing built-in types backfill when no tombstone, (2) tombstoned types do not resurrect
+// (covered across restart/restore via normalizeState), (3) empty-list default backfill also respects tombstones,
+// (4) tombstones are normalized (lowercased and deduplicated).
 
 import { describe, expect, test } from "bun:test";
 import { normalizeState } from "./state-load";
@@ -12,8 +12,8 @@ function searchTypes(state: ReturnType<typeof normalizeState>): string[] {
     .map((s) => String(s.type ?? "").toLowerCase());
 }
 
-describe("R1-12 搜索服务删除墓碑", () => {
-  test("无墓碑:缺失的内置 type 照常补齐(老用户升级行为不变)", () => {
+describe("R1-12 search service deletion tombstones", () => {
+  test("no tombstone: missing built-in types backfill as before", () => {
     const state = normalizeState({
       settings: { searchServices: [{ type: "bing_local", id: "b1", name: "Bing" }] } as any,
     });
@@ -23,7 +23,7 @@ describe("R1-12 搜索服务删除墓碑", () => {
     expect(types).toContain("grok");
   });
 
-  test("有墓碑:删掉的内置 type 不复活,其余照补", () => {
+  test("with tombstone: deleted built-in type stays removed, others backfill", () => {
     const state = normalizeState({
       settings: {
         searchServices: [{ type: "bing_local", id: "b1", name: "Bing" }],
@@ -36,7 +36,7 @@ describe("R1-12 搜索服务删除墓碑", () => {
     expect(types).toContain("firecrawl");
   });
 
-  test("空列表回填 defaults 时同样豁免墓碑", () => {
+  test("empty list default backfill also respects tombstones", () => {
     const state = normalizeState({
       settings: { searchServices: [], dismissedSearchServiceTypes: ["tavily"] } as any,
     });
@@ -45,7 +45,7 @@ describe("R1-12 搜索服务删除墓碑", () => {
     expect(types).not.toContain("tavily");
   });
 
-  test("已下架的中文搜索服务从存量配置移除,并保留原选中项", () => {
+  test("deprecated Chinese search services are stripped while preserving active selection", () => {
     const state = normalizeState({
       settings: {
         searchServices: [
@@ -63,7 +63,7 @@ describe("R1-12 搜索服务删除墓碑", () => {
     expect((state.settings.searchServices[state.settings.searchServiceSelected] as Record<string, JsonValue>).id).toBe("t1");
   });
 
-  test("存量配置全是已下架类型时回填受支持的默认服务", () => {
+  test("all-deprecated config backfills supported default services", () => {
     const state = normalizeState({
       settings: { searchServices: [{ type: "bocha", id: "b1", name: "Bocha" }] } as any,
     });
@@ -72,7 +72,7 @@ describe("R1-12 搜索服务删除墓碑", () => {
     expect(state.settings.searchServiceSelected).toBe(0);
   });
 
-  test("墓碑规范化:大小写混杂与重复收敛为小写去重", () => {
+  test("tombstone normalization: lowercases and deduplicates", () => {
     const state = normalizeState({
       settings: {
         searchServices: [{ type: "bing_local", id: "b1", name: "Bing" }],

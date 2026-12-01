@@ -1,7 +1,7 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/output-accumulator.ts(v0.83.0)。
-// PC 适配(§5.3):新增 tempFileDir 选项——超长输出落盘到工作区 tmp/ 而非系统 tmpdir
-// (删工作区即删痕迹,不在系统临时目录留孤儿文件)。其余逐字保留。
+// Source: packages/coding-agent/src/core/tools/output-accumulator.ts (v0.83.0).
+// PC adaptation (§5.3): added tempFileDir option — spill oversized output to workspace tmp/ instead of
+// system tmpdir (deleting workspace cleans up files, leaving no orphans). Rest preserved verbatim.
 
 import { randomBytes } from "node:crypto";
 import { createWriteStream, mkdirSync, type WriteStream } from "node:fs";
@@ -13,7 +13,7 @@ export interface OutputAccumulatorOptions {
   maxLines?: number;
   maxBytes?: number;
   tempFilePrefix?: string;
-  /** 落盘目录(PC 适配):缺省回退系统 tmpdir(pi 原行为)。 */
+  /** Spill directory (PC adaptation): defaults to system tmpdir (upstream pi behavior). */
   tempFileDir?: string;
 }
 
@@ -221,9 +221,9 @@ export class OutputAccumulator {
     if (this.tempFilePath) {
       return;
     }
-    // PC 适配:注入目录可能尚不存在(工作区 tmp/ 被手动清理),落盘前确保
+    // PC adaptation: injected dir may not exist (e.g. workspace tmp/ was manually cleared); ensure before spilling
     if (this.tempFileDir) {
-      try { mkdirSync(this.tempFileDir, { recursive: true }); } catch { /* 落盘失败降级为仅截断显示 */ }
+      try { mkdirSync(this.tempFileDir, { recursive: true }); } catch { /* spill failed; degrade to truncated display */ }
     }
     this.tempFilePath = defaultTempFilePath(this.tempFilePrefix, this.tempFileDir);
     this.tempFileStream = createWriteStream(this.tempFilePath);

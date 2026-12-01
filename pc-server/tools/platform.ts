@@ -1,5 +1,5 @@
-// tools/platform.ts — 本地工具调用的平台能力（剪贴板、系统 TTS）
-// 纪律：只封装 OS 命令调用，不依赖业务状态。
+// tools/platform.ts — Platform capabilities for local tool calls (clipboard, system TTS)
+// Rule: wraps OS command calls only; no business state dependencies.
 
 import { existsSync, rmSync, readFileSync } from "node:fs";
 import { bumpAnalyticsTtsCount } from "../app-config/analytics";

@@ -1,5 +1,5 @@
-// foundation/utils.ts — 纯工具函数
-// 纪律：不依赖业务状态，不引入副作用。
+// foundation/utils.ts — Pure utility functions
+// Discipline: no business state, no side effects.
 
 import type { JsonValue, Message, MessagePart, TextPart, ToolOutputEntry } from "./types";
 
@@ -112,8 +112,8 @@ export function safeJsonStringify(value: unknown): string {
 }
 
 export function backupStamp(): string {
-  // 对齐安卓 DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")——安卓用的是本地时区,
-  // 此前 toISOString() 是 UTC,中国用户导出的文件名时间早 8 小时,跨端排序错位(1-9)。
+  // Aligned with Android DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss") in local timezone
+  // (toISOString() was UTC, causing cross-platform filename sort mismatches).
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
@@ -255,7 +255,7 @@ export function reorderByIds<T extends JsonValue>(items: T[], ids: string[]) {
 
 
 /**
- * 首次升级到 SQLite 版:① 备份 .bak → ② 灌库 → ③ 写瘦 state.json。
- * @returns true=已迁移/迁移成功(从活库读);false=灌库失败(本次用 parsed.conversations 兜底,
- *          state.json 保持原样,下次启动重试)。
+ * First upgrade to SQLite: 1) backup .bak -> 2) populate DB -> 3) write slim state.json.
+ * @returns true if migrated (read from live DB); false if DB population failed (fall back to
+ *          parsed.conversations and keep state.json intact to retry next startup).
  */

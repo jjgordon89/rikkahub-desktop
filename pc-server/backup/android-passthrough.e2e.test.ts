@@ -1,7 +1,7 @@
-// 产品决策②回归:安卓独有 settings 字段经 "APP→PC 导入→PC 使用→PC 导出" 全链路原样透传。
-// 依据:导入合并以 ...app 为基底(import.ts 七层策略第 1 条),PC 全部写路径为展开合并,
-// normalizeState/导出清洗同为展开——本测试把这条契约锁死,防未来某处改成逐字段重建时静默丢字段。
-// APP 端导入 PC 备份是全量替换语义,PC 若不携带这些字段,用户"手机→PC→手机"一轮后设置归零。
+// Product decision #2 regression: Android-only settings fields pass through unchanged across APP->PC import -> PC usage -> PC export.
+// Basis: import merge uses ...app as base (import.ts 7-layer strategy rule 1), all PC write paths use spread merge,
+// normalizeState/export sanitization also use spread — this test locks the contract so future field-by-field rebuilds cannot silently drop fields.
+// Android imports PC backups with full-replacement semantics; if PC omits these fields, a phone->PC->phone round-trip resets settings.
 import { cleanupTempDir, waitForServerReady } from "../test-utils/e2e-server";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
@@ -12,7 +12,7 @@ import { readZipEntries } from "../files/index";
 
 const serverEntry = join(import.meta.dir, "..", "server.ts");
 
-// ── 合法 zip 构造器(带真 CRC32;PowerShell/unzip 解压前校验,zip-structure 的 CRC=0 版不够)──
+// ── Valid zip builder (real CRC32; PowerShell/unzip validates before extracting, zip-structure's CRC=0 version is not enough) ──
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -67,8 +67,8 @@ function buildStoredZip(entries: Array<{ name: string; data: Buffer }>): Buffer 
   return Buffer.concat([...localChunks, centralDir, eocd]);
 }
 
-describe("安卓独有字段透传(产品决策②)", () => {
-  test("APP zip 导入 → /settings 可见 → PC 导出 zip 的 settings.json 原样携带", async () => {
+describe("Android-only field passthrough (product decision #2)", () => {
+  test("APP zip import -> visible in /settings -> preserved verbatim in PC exported zip settings.json", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rkh-passthrough-e2e-"));
     const proc = Bun.spawn(["bun", serverEntry, "--port", "18260", "--no-open"], {
       env: { ...process.env, RIKKAHUB_PC_DATA_DIR: dataDir, RIKKAHUB_ANALYTICS: "0" },
@@ -79,17 +79,17 @@ describe("安卓独有字段透传(产品决策②)", () => {
       const port = await waitForServerReady(proc);
       const base = `http://127.0.0.1:${port}`;
 
-      // 安卓 settings.json:PC 类型系统不认识的顶层字段 + 助手内字段
+      // Android settings.json: top-level and per-assistant fields unknown to PC's type system
       const androidSettings = {
         fastModelId: "android-fast-model-uuid",
-        // APP 原生开关(手机端关掉了聊天建议):PC 未定制(出厂默认 true)→ 合并采纳 APP 值。
-        // titleGenerationEnabled 是 PC 先行字段,APP 备份没有 → 必须保 PC(默认 true)。
+        // Android native toggle (suggestions disabled on phone): PC uncustomized (factory default true) -> merge adopts APP value.
+        // titleGenerationEnabled is a PC-first field absent in APP backup -> must keep PC default (true).
         enableSuggestion: false,
         backupReminderConfig: { enabled: true, intervalDays: 7 },
         customThemes: [{ id: "t1", name: "AMOLED", seed: "#000000" }],
         assistants: [{
           id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-          name: "手机端助手",
+          name: "Mobile Assistant",
           androidOnlyPerAssistantFlag: "keep-me",
         }],
         displaySetting: { showDateTimeInMessage: true },
@@ -105,11 +105,11 @@ describe("安卓独有字段透传(产品决策②)", () => {
       });
       expect(importRes.status).toBe(200);
 
-      // 导入后 PC 运行时 settings 里字段在场(saveState 写回的就是它)
+      // After import, fields are present in PC runtime settings (which saveState persists)
       const settings = await (await fetch(`${base}/api/settings`)).json() as Record<string, unknown>;
       expect(settings.fastModelId).toBe("android-fast-model-uuid");
-      expect(settings.enableSuggestion).toBe(false); // APP 关闭态按标量语义采纳
-      expect(settings.titleGenerationEnabled).toBe(true); // APP 无此键 → 保 PC 默认
+      expect(settings.enableSuggestion).toBe(false); // APP disabled state adopted via scalar semantics
+      expect(settings.titleGenerationEnabled).toBe(true); // Missing in APP -> keep PC default
       expect((settings.backupReminderConfig as Record<string, unknown>).intervalDays).toBe(7);
       expect(Array.isArray(settings.customThemes) && (settings.customThemes as unknown[]).length).toBe(1);
       const importedAssistant = (settings.assistants as Array<Record<string, unknown>>)
@@ -117,7 +117,7 @@ describe("安卓独有字段透传(产品决策②)", () => {
       expect(importedAssistant?.androidOnlyPerAssistantFlag).toBe("keep-me");
       expect((settings.displaySetting as Record<string, unknown>).showDateTimeInMessage).toBe(true);
 
-      // PC 导出 zip → settings.json 原样携带(APP 全量替换导入时不归零)
+      // PC exported zip -> settings.json carries them verbatim (so APP full-replace import does not reset them)
       const exportRes = await fetch(`${base}/api/data/export`);
       expect(exportRes.status).toBe(200);
       const zipBuf = Buffer.from(await exportRes.arrayBuffer());
@@ -125,7 +125,7 @@ describe("安卓独有字段透传(产品决策②)", () => {
       expect(entry).toBeDefined();
       const exported = JSON.parse(entry!.data.toString("utf8")) as Record<string, unknown>;
       expect(exported.fastModelId).toBe("android-fast-model-uuid");
-      // 关闭态随导出回带(APP 全量替换导入后建议仍是关的);PC 先行键原样携带,APP 安全忽略。
+      // Disabled state round-trips on export (suggestions stay off after APP import); PC-first keys are carried verbatim and safely ignored by APP.
       expect(exported.enableSuggestion).toBe(false);
       expect(exported.titleGenerationEnabled).toBe(true);
       expect((exported.backupReminderConfig as Record<string, unknown>).intervalDays).toBe(7);

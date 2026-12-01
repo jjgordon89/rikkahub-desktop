@@ -1,10 +1,9 @@
-// A4 回归(专题9复查):MCP OAuth 端口漂移防护。DCR 注册把 redirect_uris 固化成注册时
-// 的 localhost:<端口>;端口顺延/手改后,旧 clientId 重新授权会被授权服务器以
-// invalid redirect_uri 拒绝且报错在浏览器侧。startMcpOAuth 现依据 redirectUriDriftAction
-// 决策:漂移且支持 DCR → 换新身份重注册;不支持 → 应用内明确报错;
-// 预配置/旧状态(无 redirectUri 记录) → 保持不动。
-// issue #62 起服务端占满 127.0.0.1 与 ::1:只在 localhost / 127.0.0.1 之间换写法不算漂移,
-// 且授权与换码必须逐字沿用注册时的那个回调。
+// A4 regression (Topic 9): MCP OAuth port-drift guard. DCR pins redirect_uris to localhost:<port>;
+// if the port changes, re-auth with the old clientId fails with invalid redirect_uri in the browser.
+// startMcpOAuth uses redirectUriDriftAction: drift + DCR -> reregister; no DCR -> fail in-app;
+// preconfigured/legacy state (no recorded redirectUri) -> keep.
+// Since #62, server binds both 127.0.0.1 and ::1: switching localhost <-> 127.0.0.1 on the same port
+// is not drift, and auth/token exchange must reuse the exact registered callback.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 
 import { canonicalResource, completeMcpOAuth, isSameLoopbackCallback, oauthStateOf, redirectUriDriftAction, startMcpOAuth } from "./mcp-oauth";
@@ -16,28 +15,28 @@ const CUR = "http://localhost:8090/api/mcp/oauth/callback";
 const OLD = "http://localhost:8080/api/mcp/oauth/callback";
 
 describe("redirectUriDriftAction", () => {
-  test("无既有授权状态:keep(走常规首次注册)", () => {
+  test("no existing auth state: keep (normal initial registration)", () => {
     expect(redirectUriDriftAction(null, CUR, true)).toBe("keep");
   });
 
-  test("回调地址未变:keep(沿用旧 clientId)", () => {
+  test("callback unchanged: keep (reuse existing clientId)", () => {
     expect(redirectUriDriftAction({ clientId: "c1", redirectUri: CUR }, CUR, true)).toBe("keep");
   });
 
-  test("漂移 + 支持动态注册:reregister(换新身份,旧授权作废属预期)", () => {
+  test("drift + DCR supported: reregister (new identity, old auth invalidated as expected)", () => {
     expect(redirectUriDriftAction({ clientId: "c1", redirectUri: OLD }, CUR, true)).toBe("reregister");
   });
 
-  test("漂移 + 不支持动态注册:fail(应用内报错,不送用户去浏览器撞墙)", () => {
+  test("drift + no DCR: fail (in-app error instead of browser redirect failure)", () => {
     expect(redirectUriDriftAction({ clientId: "c1", redirectUri: OLD }, CUR, false)).toBe("fail");
   });
 
-  test("redirectUri 无记录(预配置 clientId/本字段引入前的旧授权):keep,不擅自换身份", () => {
+  test("no recorded redirectUri (preconfigured / legacy auth): keep without replacing identity", () => {
     expect(redirectUriDriftAction({ clientId: "c1" }, CUR, true)).toBe("keep");
     expect(redirectUriDriftAction({ clientId: "c1", redirectUri: null }, CUR, false)).toBe("keep");
   });
 
-  test("只换了回环写法(localhost ↔ 127.0.0.1,同端口):keep,两种 DCR 能力下都不动身份", () => {
+  test("loopback host alias only (localhost <-> 127.0.0.1, same port): keep regardless of DCR", () => {
     const literal = "http://127.0.0.1:8080/api/mcp/oauth/callback";
     expect(redirectUriDriftAction({ clientId: "c1", redirectUri: OLD }, literal, true)).toBe("keep");
     expect(redirectUriDriftAction({ clientId: "c1", redirectUri: literal }, OLD, false)).toBe("keep");
@@ -46,20 +45,20 @@ describe("redirectUriDriftAction", () => {
 
 describe("isSameLoopbackCallback", () => {
   const path = "/api/mcp/oauth/callback";
-  test("localhost 与 127.0.0.1 互换(大小写不敏感)视为同一回调", () => {
+  test("treats localhost and 127.0.0.1 (case-insensitive) as the same callback", () => {
     expect(isSameLoopbackCallback(`http://localhost:8080${path}`, `http://127.0.0.1:8080${path}`)).toBe(true);
     expect(isSameLoopbackCallback(`http://LOCALHOST:8080${path}`, `http://localhost:8080${path}`)).toBe(true);
   });
-  test("逐字相同即同一回调(包括非回环的网页部署地址)", () => {
+  test("identical strings match (including non-loopback web deployment URLs)", () => {
     expect(isSameLoopbackCallback(`https://rikka.example.com${path}`, `https://rikka.example.com${path}`)).toBe(true);
   });
-  test("端口、路径、查询、scheme 任一不同都不等价", () => {
+  test("different port, path, query, or scheme are not equivalent", () => {
     expect(isSameLoopbackCallback(`http://localhost:8080${path}`, `http://127.0.0.1:8081${path}`)).toBe(false);
     expect(isSameLoopbackCallback(`http://localhost:8080${path}`, `http://127.0.0.1:8080/other`)).toBe(false);
     expect(isSameLoopbackCallback(`http://localhost:8080${path}?a=1`, `http://127.0.0.1:8080${path}`)).toBe(false);
     expect(isSameLoopbackCallback(`https://localhost:8080${path}`, `http://127.0.0.1:8080${path}`)).toBe(false);
   });
-  test("[::1]、局域网地址不参与互换;非法地址不等价", () => {
+  test("[::1] and LAN addresses are not interchangeable; invalid URLs are not equivalent", () => {
     expect(isSameLoopbackCallback(`http://[::1]:8080${path}`, `http://localhost:8080${path}`)).toBe(false);
     expect(isSameLoopbackCallback(`http://192.168.1.5:8080${path}`, `http://localhost:8080${path}`)).toBe(false);
     expect(isSameLoopbackCallback("not a url", `http://localhost:8080${path}`)).toBe(false);
@@ -67,8 +66,8 @@ describe("isSameLoopbackCallback", () => {
 });
 
 // ---------------------------------------------------------------------------
-// startMcpOAuth → completeMcpOAuth 全链路:模拟 MCP 资源服务器 + 授权服务器,断言授权 URL、
-// 动态注册与换码请求里实际发出的 redirect_uri。
+// Full startMcpOAuth -> completeMcpOAuth flow: mock MCP resource + auth servers and assert
+// the actual redirect_uri sent in DCR, authorize URL, and token exchange.
 // ---------------------------------------------------------------------------
 
 const registrations: string[][] = [];
@@ -86,8 +85,8 @@ beforeAll(() => {
       if (pathname === "/mcp") {
         return new Response("", { status: 401, headers: { "WWW-Authenticate": `Bearer resource_metadata="${base}/prm"` } });
       }
-      // 无 PRM 服务器(APP 4ba5d79f 互操作场景):不回 401、well-known 全 404——
-      // 发现链必须回退到服务器 origin 当 issuer。
+      // Server without PRM (Android 4ba5d79f interop): no 401, well-known returns 404 ->
+      // discovery must fall back to server origin as issuer.
       if (pathname === "/plain-mcp") return new Response("ok");
       if (pathname === "/prm") return Response.json({ resource: `${base}/mcp`, authorization_servers: [base] });
       if (pathname === "/.well-known/oauth-authorization-server") {
@@ -118,7 +117,7 @@ afterEach(() => {
 });
 afterAll(async () => {
   authServer.stop(true);
-  // persistOauth → updateSettings → saveState 是 fire-and-forget:先 drain 在途落盘再复位(同 auth.test.ts)。
+  // persistOauth -> updateSettings -> saveState is fire-and-forget: drain in-flight writes before reset.
   await flushSaveState();
   setState(priorState);
 });
@@ -132,8 +131,8 @@ function storedOauth() {
   return oauthStateOf((state.settings.mcpServers as Array<Record<string, JsonValue>>)[0]!);
 }
 
-describe("startMcpOAuth 回调地址(全链路)", () => {
-  test("只换回环写法:沿用 clientId 不重注册,授权与换码逐字用注册时的回调", async () => {
+describe("startMcpOAuth callback URL (end-to-end)", () => {
+  test("loopback alias change only: reuses clientId without DCR, uses registered callback verbatim", async () => {
     const registered = "http://localhost:8080/api/mcp/oauth/callback";
     withServer({ enabled: true, clientId: "c1", redirectUri: registered });
 
@@ -149,7 +148,7 @@ describe("startMcpOAuth 回调地址(全链路)", () => {
     expect(storedOauth()).toMatchObject({ clientId: "c1", redirectUri: registered, accessToken: "at" });
   });
 
-  test("端口变了仍是漂移:以当前地址重注册,授权与换码都用新地址", async () => {
+  test("port change is still drift: reregisters with current URL and uses it for auth and token exchange", async () => {
     const current = "http://127.0.0.1:8081/api/mcp/oauth/callback";
     withServer({ enabled: true, clientId: "c1", redirectUri: "http://localhost:8080/api/mcp/oauth/callback" });
 
@@ -166,38 +165,38 @@ describe("startMcpOAuth 回调地址(全链路)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 互操作增强(APP b8e0fec4/4ba5d79f):canonicalResource 根路径去尾斜杠 + PRM 缺失
-// 回退服务器 origin 当授权服务器。
+// Interop enhancements (Android b8e0fec4/4ba5d79f): strip trailing slash on root in canonicalResource
+// and fall back to server origin when PRM is missing.
 // ---------------------------------------------------------------------------
-describe("canonicalResource(根路径无尾斜杠)", () => {
-  test("根路径剥掉尾部斜杠,非根路径保持", () => {
+describe("canonicalResource (no trailing slash on root)", () => {
+  test("strips trailing slash on root path and preserves non-root paths", () => {
     expect(canonicalResource("https://mcp.mongodb.com/")).toBe("https://mcp.mongodb.com");
     expect(canonicalResource("https://mcp.mongodb.com")).toBe("https://mcp.mongodb.com");
     expect(canonicalResource("https://example.com/mcp/")).toBe("https://example.com/mcp/");
     expect(canonicalResource("https://example.com/mcp#frag")).toBe("https://example.com/mcp");
   });
-  test("带查询的根路径不剥(查询与路径语义绑定)", () => {
+  test("preserves root path with query string", () => {
     expect(canonicalResource("https://example.com/?a=1")).toBe("https://example.com/?a=1");
   });
-  test("非法 URL 原样返回", () => {
+  test("returns invalid URLs as-is", () => {
     expect(canonicalResource("not a url")).toBe("not a url");
   });
 });
 
-describe("PRM 缺失回退服务器 origin", () => {
-  test("无 RFC 9728 元数据的服务器:以 origin 为 issuer 完成发现与授权", async () => {
+describe("PRM missing fallback to server origin", () => {
+  test("server without RFC 9728 metadata: completes discovery and auth using origin as issuer", async () => {
     setState({
       settings: { mcpServers: [{ id: "s2", url: `${base}/plain-mcp`, commonOptions: { name: "Plain" } }] },
     } as unknown as State);
     const { authorizationUrl } = await startMcpOAuth("s2", "http://localhost:8080/api/mcp/oauth/callback");
     const auth = new URL(authorizationUrl);
-    // issuer=origin → well-known 在同源命中,授权端点来自该元数据。
+    // issuer=origin -> well-known hits same origin, authorization endpoint comes from that metadata.
     expect(auth.searchParams.get("redirect_uri")).toBe("http://localhost:8080/api/mcp/oauth/callback");
     expect(registrations).toHaveLength(1);
     expect(auth.searchParams.get("resource")).toBe(`${base}/plain-mcp`);
   });
 
-  test("元数据在场时不走回退(声明 authorization_servers 优先)", async () => {
+  test("does not fall back when metadata is present (declared authorization_servers takes precedence)", async () => {
     withServer({});
     const { authorizationUrl } = await startMcpOAuth("s1", "http://localhost:8080/api/mcp/oauth/callback");
     expect(new URL(authorizationUrl).searchParams.get("resource")).toBe(`${base}/mcp`);
@@ -205,11 +204,10 @@ describe("PRM 缺失回退服务器 origin", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 回调地址回环归一(APP #1972):发起端点把回环主机统一写成 localhost 字面量再交给
-// startMcpOAuth——部分授权服务器前置 WAF 拦截请求体里带 IPv4 主机的 URL,127.0.0.1
-// 写法会让 DCR 403。非回环 origin 原样透传(网页部署形态)。
+// Loopback callback normalization (Android #1972): normalize loopback host to literal localhost
+// before calling startMcpOAuth so WAFs blocking IPv4 URLs do not 403 DCR. Non-loopback passes through.
 // ---------------------------------------------------------------------------
-describe("oauth/start 端点的回环归一", () => {
+describe("oauth/start loopback normalization", () => {
   async function startViaHandler(origin: string): Promise<{ authorizationUrl: string }> {
     const url = new URL(`${origin}/api/settings/mcp-server/oauth/start`);
     const request = new Request(url, { method: "POST", body: JSON.stringify({ serverId: "s1" }) });
@@ -218,20 +216,20 @@ describe("oauth/start 端点的回环归一", () => {
     return (await response.json()) as { authorizationUrl: string };
   }
 
-  test("界面以 127.0.0.1 访问:DCR 注册的是 localhost 回调(不是 IPv4 主机)", async () => {
+  test("UI accessed via 127.0.0.1: DCR registers localhost callback (not IPv4 host)", async () => {
     withServer({});
     const { authorizationUrl } = await startViaHandler("http://127.0.0.1:8080");
     expect(registrations).toEqual([["http://localhost:8080/api/mcp/oauth/callback"]]);
     expect(new URL(authorizationUrl).searchParams.get("redirect_uri")).toBe("http://localhost:8080/api/mcp/oauth/callback");
   });
 
-  test("界面以 localhost 访问:本就是字面量,逐字透传", async () => {
+  test("UI accessed via localhost: already literal, passed through verbatim", async () => {
     withServer({});
     await startViaHandler("http://localhost:8080");
     expect(registrations).toEqual([["http://localhost:8080/api/mcp/oauth/callback"]]);
   });
 
-  test("非回环 origin(网页部署):原样透传不归一", async () => {
+  test("non-loopback origin (web deployment): passed through without normalization", async () => {
     withServer({});
     const { authorizationUrl } = await startViaHandler("https://rikka.example.com");
     expect(new URL(authorizationUrl).searchParams.get("redirect_uri")).toBe("https://rikka.example.com/api/mcp/oauth/callback");

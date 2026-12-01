@@ -1,12 +1,12 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/bash.ts(v0.85.1)。schema/description/execute
-// 逐字保留(timeout 语义、OutputAccumulator 有界累积、100ms onUpdate 节流、截断落盘
-// 提示文案、abort/timeout 错误文案、非零退出码报错);TUI 渲染弃用。
-// PC 适配:
-// - schema 从 TypeBox 转写为等价 OpenAI JSON Schema(字段/描述原文);
-// - 删去 pi 私有 PI_* 会话环境变量注入与 spawnHook(pi CLI 私货);
-// - details 增加 exitCode(§5.3:pi 靠报错文本传非零码,PC 渲染徽标需要结构化值);
-// - tempFileDir 选项:截断落盘进工作区 tmp/ 而非系统 tmpdir(M1-5 接线)。
+// Source: packages/coding-agent/src/core/tools/bash.ts (v0.85.1). Schema/description/execute
+// preserved verbatim (timeout semantics, bounded OutputAccumulator, 100ms onUpdate throttle,
+// truncation spill notice, abort/timeout error text, non-zero exit code error); TUI rendering dropped.
+// PC adaptations:
+// - schema translated from TypeBox to equivalent OpenAI JSON Schema (verbatim fields/descriptions);
+// - removed pi-private PI_* session env injection and spawnHook (pi CLI internals);
+// - added exitCode to details (§5.3: pi encodes non-zero codes in error text; PC badge needs structured value);
+// - tempFileDir option: spill truncated output into workspace tmp/ instead of system tmpdir (M1-5 wiring).
 
 import { constants } from "node:fs";
 import { access as fsAccess } from "node:fs/promises";
@@ -47,7 +47,7 @@ export interface BashToolInput {
 export interface BashToolDetails {
   truncation?: TruncationResult;
   fullOutputPath?: string;
-  /** PC 适配:结构化退出码(pi 只在报错文本里携带非零码) */
+  /** PC adaptation: structured exit code (pi only carries non-zero codes in error text) */
   exitCode?: number | null;
 }
 
@@ -151,7 +151,7 @@ export interface BashToolOptions {
   operations?: BashOperations;
   /** Optional explicit shell path from settings */
   shellPath?: string;
-  /** 截断落盘目录(PC 适配:工作区 tmp/)。缺省系统 tmpdir(pi 原行为)。 */
+  /** Directory for truncated output spill files (PC adaptation: workspace tmp/). Defaults to system tmpdir (original pi behavior). */
   tempFileDir?: string;
 }
 

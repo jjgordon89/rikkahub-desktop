@@ -1,6 +1,6 @@
-// service-endpoints.test.ts — 搜索端点注册表的行为锁。
-// 核心不变量:「换根不换路径」的 base 语义;完整端点粘贴/遗留字段值幂等还原;
-// 遗留字段名(安卓契约)不被统一 url 吞并;未登记类型/空自建地址返回 null 走兜底。
+// service-endpoints.test.ts — Behavioral lock for the search endpoint registry.
+// Core invariants: swap-origin-keep-path base semantics, idempotent full-endpoint/legacy normalization,
+// Android legacy field names preserved, unregistered types / empty self-hosted URLs return null.
 
 import { describe, expect, test } from "bun:test";
 
@@ -16,8 +16,8 @@ import {
 
 const svc = (type: string, fields: Record<string, unknown> = {}) => ({ type, ...fields });
 
-describe("注册表覆盖面", () => {
-  test("与搜索服务的可换址集合一致:bing_local/custom_js 不登记", () => {
+describe("registry coverage", () => {
+  test("matches configurable search services: bing_local/custom_js unregistered", () => {
     expect(hasServiceEndpoint("tavily")).toBe(true);
     expect(hasServiceEndpoint("grok")).toBe(true);
     expect(hasServiceEndpoint("jina")).toBe(true);
@@ -26,20 +26,20 @@ describe("注册表覆盖面", () => {
     expect(hasServiceEndpoint("custom_js")).toBe(false);
     expect(hasServiceEndpoint("unknown_type")).toBe(false);
     for (const type of ["zhipu", "doubao", "metaso", "bocha"]) expect(hasServiceEndpoint(type)).toBe(false);
-    // runSearchWeb 里每个带固定官方端点的类型都必须登记(共 13 家)
+    // Every fixed-endpoint type in runSearchWeb must be registered (13 total)
     expect(Object.keys(SEARCH_SERVICE_ENDPOINTS).length).toBe(13);
   });
 
-  test("官方基址单源:各类型登记的 base 与其真实服务地址一致", () => {
+  test("official base single source of truth matches real service URLs", () => {
     expect(serviceEndpointBase("tavily")).toBe("https://api.tavily.com");
     expect(serviceEndpointBase("exa")).toBe("https://api.exa.ai");
     expect(serviceEndpointBase("rikkahub")).toBe("https://api.rikka-ai.com");
-    expect(serviceEndpointBase("searxng")).toBe(""); // 自建实例无官方地址
+    expect(serviceEndpointBase("searxng")).toBe(""); // Self-hosted instance has no official base URL
   });
 });
 
-describe("resolveServiceEndpoint:base 语义", () => {
-  test("未自定义 = 官方基址 + 规范路径", () => {
+describe("resolveServiceEndpoint: base semantics", () => {
+  test("default = official base + canonical path", () => {
     expect(resolveServiceEndpoint(svc("tavily"))).toBe("https://api.tavily.com/search");
     expect(resolveServiceEndpoint(svc("exa"))).toBe("https://api.exa.ai/search");
     expect(resolveServiceEndpoint(svc("exa"), "fetch")).toBe("https://api.exa.ai/contents");
@@ -48,34 +48,34 @@ describe("resolveServiceEndpoint:base 语义", () => {
     expect(resolveServiceEndpoint(svc("firecrawl"))).toBe("https://api.firecrawl.dev/v2/search");
   });
 
-  test("自定义基址:换根不换路径", () => {
+  test("custom base: swaps origin and keeps path", () => {
     expect(resolveServiceEndpoint(svc("tavily", { url: "https://relay.example.com" }))).toBe("https://relay.example.com/search");
     expect(resolveServiceEndpoint(svc("tavily", { url: "https://relay.example.com/" }))).toBe("https://relay.example.com/search");
     expect(resolveServiceEndpoint(svc("exa", { url: "https://relay.example.com" }), "fetch")).toBe("https://relay.example.com/contents");
   });
 
-  test("粘贴完整端点幂等还原:填官方完整端点 = 官方地址,不会拼出 /search/search", () => {
+  test("pasting full endpoint is idempotent without duplicating /search/search", () => {
     expect(resolveServiceEndpoint(svc("tavily", { url: "https://api.tavily.com/search" }))).toBe("https://api.tavily.com/search");
     expect(resolveServiceEndpoint(svc("exa", { url: "https://api.exa.ai/search" }))).toBe("https://api.exa.ai/search");
     expect(resolveServiceEndpoint(svc("exa", { url: "https://api.exa.ai/contents" }), "fetch")).toBe("https://api.exa.ai/contents");
-    // 中转完整端点:剥尾重拼,基址保留
+    // Relay full endpoint: strips suffix and rejoins cleanly
     expect(resolveServiceEndpoint(svc("tavily", { url: "https://relay.example.com/search" }))).toBe("https://relay.example.com/search");
   });
 
-  test("存量 grok 行:预置的完整官方 customUrl 幂等还原(存量值零迁移)", () => {
+  test("legacy grok entry: preset full official customUrl normalizes idempotently", () => {
     expect(resolveServiceEndpoint(svc("grok", { customUrl: "https://api.x.ai/v1/responses" }))).toBe("https://api.x.ai/v1/responses");
     expect(resolveServiceEndpoint(svc("grok", { customUrl: "https://relay.example.com/v1/responses" }))).toBe("https://relay.example.com/v1/responses");
-    // url 优先于 legacy
+    // url takes precedence over legacy
     expect(resolveServiceEndpoint(svc("grok", { url: "https://relay.example.com", customUrl: "https://api.x.ai/v1/responses" }))).toBe("https://relay.example.com/responses");
   });
 
-  test("jina:端点即所填值本身(官方形态含尾斜杠),searchUrl 遗留字段兜底", () => {
+  test("jina: endpoint is the value itself (trailing slash), falls back to legacy searchUrl", () => {
     expect(resolveServiceEndpoint(svc("jina"))).toBe("https://s.jina.ai/");
     expect(resolveServiceEndpoint(svc("jina", { searchUrl: "https://relay.example.com/s/" }))).toBe("https://relay.example.com/s/");
     expect(resolveServiceEndpoint(svc("jina", { url: "https://relay.example.com/j/" }))).toBe("https://relay.example.com/j/");
   });
 
-  test("tinyfish:search 与 fetch 官方不同主机;自定义基址做 search.→fetch. 主机换名", () => {
+  test("tinyfish: different official hosts for search/fetch; custom base rewrites search.->fetch.", () => {
     expect(resolveServiceEndpoint(svc("tinyfish"))).toBe("https://api.search.tinyfish.ai");
     expect(resolveServiceEndpoint(svc("tinyfish"), "fetch")).toBe("https://api.fetch.tinyfish.ai");
     expect(resolveServiceEndpoint(svc("tinyfish", { url: "https://relay.example.com" }))).toBe("https://relay.example.com");
@@ -83,47 +83,47 @@ describe("resolveServiceEndpoint:base 语义", () => {
     expect(resolveServiceEndpoint(svc("tinyfish", { url: "https://relay.search.example.com" }), "fetch")).toBe("https://relay.fetch.example.com/");
   });
 
-  test("无 fetch 实现的服务请求 fetch 返回 null(调用方走通用兜底)", () => {
+  test("services without fetch support return null for fetch", () => {
     expect(resolveServiceEndpoint(svc("tavily"), "fetch")).toBeNull();
     expect(resolveServiceEndpoint(svc("brave"), "fetch")).toBeNull();
   });
 
-  test("searxng:必填自建地址,空 = null;填后拼 /search", () => {
+  test("searxng: requires self-hosted URL, empty -> null, appends /search", () => {
     expect(resolveServiceEndpoint(svc("searxng"))).toBeNull();
     expect(resolveServiceEndpoint(svc("searxng", { url: "https://search.example.com" }))).toBe("https://search.example.com/search");
     expect(resolveServiceEndpoint(svc("searxng", { url: "https://search.example.com/" }))).toBe("https://search.example.com/search");
   });
 
-  test("未登记类型返回 null", () => {
+  test("unregistered type returns null", () => {
     expect(resolveServiceEndpoint(svc("custom_js", { searchScript: "…" }))).toBeNull();
     expect(resolveServiceEndpoint({})).toBeNull();
   });
 });
 
-describe("requireServiceEndpoint:已知分支的确定性", () => {
-  test("可解析时与 resolve 一致", () => {
+describe("requireServiceEndpoint: deterministic behavior", () => {
+  test("matches resolve when resolvable", () => {
     expect(requireServiceEndpoint(svc("tavily", { url: "https://relay.example.com" }))).toBe("https://relay.example.com/search");
   });
 
-  test("searxng 空地址抛人话错误", () => {
+  test("throws clear error when searxng URL is empty", () => {
     expect(() => requireServiceEndpoint(svc("searxng"))).toThrow(/SearXNG/);
   });
 });
 
-describe("中转标识与 UI 落点字段", () => {
-  test("hasCustomServiceEndpoint:只有真正换了址的行亮标识", () => {
+describe("custom endpoint flag and UI field mapping", () => {
+  test("hasCustomServiceEndpoint: true only when origin actually differs", () => {
     expect(hasCustomServiceEndpoint(svc("tavily"))).toBe(false);
     expect(hasCustomServiceEndpoint(svc("tavily", { url: "https://relay.example.com" }))).toBe(true);
-    // 粘贴官方完整端点 = 没换址,不亮
+    // Pasting official full endpoint counts as default
     expect(hasCustomServiceEndpoint(svc("tavily", { url: "https://api.tavily.com/search" }))).toBe(false);
-    // grok 存量预置官方完整 customUrl = 没换址,不亮
+    // Legacy grok preset official customUrl counts as default
     expect(hasCustomServiceEndpoint(svc("grok", { customUrl: "https://api.x.ai/v1/responses" }))).toBe(false);
     expect(hasCustomServiceEndpoint(svc("grok", { customUrl: "https://relay.example.com/v1/responses" }))).toBe(true);
-    // 未登记类型不亮
+    // Unregistered type returns false
     expect(hasCustomServiceEndpoint(svc("bing_local"))).toBe(false);
   });
 
-  test("customUrlFieldOf:UI 输入框绑定字段——grok/jina 用安卓契约遗留名,其余统一 url", () => {
+  test("customUrlFieldOf: grok/jina use Android legacy field names, others use url", () => {
     expect(customUrlFieldOf("grok")).toBe("customUrl");
     expect(customUrlFieldOf("jina")).toBe("searchUrl");
     expect(customUrlFieldOf("tavily")).toBe("url");

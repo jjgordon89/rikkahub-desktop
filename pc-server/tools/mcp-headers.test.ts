@@ -1,13 +1,13 @@
-// MCP 请求头形状单源的行为锁定。
-// 背景:安卓 McpCommonOptions.headers 是 List<Pair<String,String>>,kotlinx 只认 {first,second};
-// 旧版设置页示例是 [["k","v"]] 元组——落进备份后 APP 的 settings 解码整体失败。
+// Behavior lock for single-source MCP header shapes.
+// Background: Android McpCommonOptions.headers is List<Pair<String,String>>, kotlinx only accepts {first,second};
+// legacy settings page examples used [["k","v"]] tuples — which broke Android settings decoding in backups.
 import { describe, expect, test } from "bun:test";
 
 import { PC_AVATAR_TYPE_TO_ANDROID, rewriteAvatarsInSettings } from "../backup/export";
 import { normalizeMcpHeaders, readMcpHeaders, toMcpHeaderPairs } from "./mcp-headers";
 
-describe("readMcpHeaders:三种历史形状都能读", () => {
-  test("安卓 Pair / 元组 / 键值 混合,顺序保留", () => {
+describe("readMcpHeaders: reads all three historical shapes", () => {
+  test("mixed Android Pair / tuple / key-value shapes preserve order", () => {
     expect(
       readMcpHeaders([
         { first: "Authorization", second: "Bearer a" },
@@ -23,20 +23,20 @@ describe("readMcpHeaders:三种历史形状都能读", () => {
     ]);
   });
 
-  test("非数组 / 非法项安全跳过,缺值补空串", () => {
+  test("safely skips non-arrays and invalid items, defaults missing values to empty string", () => {
     expect(readMcpHeaders(undefined)).toEqual([]);
     expect(readMcpHeaders("x")).toEqual([]);
     expect(readMcpHeaders([null, 3, ["only-name"]])).toEqual([{ name: "only-name", value: "" }]);
   });
 });
 
-describe("写入形状 = 安卓 Pair 序列化", () => {
-  test("toMcpHeaderPairs / normalizeMcpHeaders 输出 {first,second}", () => {
+describe("write shape = Android Pair serialization", () => {
+  test("toMcpHeaderPairs / normalizeMcpHeaders output {first,second}", () => {
     expect(toMcpHeaderPairs([{ name: "A", value: "1" }])).toEqual([{ first: "A", second: "1" }]);
     expect(normalizeMcpHeaders([["A", "1"]])).toEqual([{ first: "A", second: "1" }]);
   });
 
-  test("导出给 APP 时旧元组被归一;to-pc 方向原样不动", () => {
+  test("normalizes legacy tuples when exporting to Android; leaves to-pc unchanged", () => {
     const settings = {
       mcpServers: [{ id: "s1", type: "sse", url: "https://x", commonOptions: { name: "S", headers: [["Authorization", "Bearer t"]] } }],
     };

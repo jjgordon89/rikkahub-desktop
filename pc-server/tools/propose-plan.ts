@@ -1,8 +1,8 @@
-// tools/propose-plan.ts — 规划模式结构化计划提交工具
-// 对齐安卓 rikkahub-agent:
-// 在 PLAN 模式下完成代码审查与设计后调用本工具，向用户呈现包含计划标题、概览、
-// 执行步骤和 Markdown 详情的交互式卡片。
-// 用户审核通过后自动切换会话至 BUILD 模式，开启写权限执行任务。
+// tools/propose-plan.ts — Structured plan submission tool for PLAN mode
+// Aligned with Android rikkahub-agent:
+// Called in PLAN mode after code review and design to present an interactive card with plan title, overview,
+// execution steps, and Markdown details.
+// After user approval, automatically switches the conversation to BUILD mode with write permissions enabled.
 
 import type { ToolOutputEntry } from "../foundation/types";
 
@@ -49,7 +49,7 @@ export const proposePlanToolSchema = {
   },
 };
 
-/** 解析 propose_plan 参数 */
+/** Parse propose_plan arguments */
 export function parseProposePlanInput(args: unknown): ProposePlanInput {
   if (!args || typeof args !== "object") {
     return { title: "Implementation Plan" };
@@ -65,7 +65,7 @@ export function parseProposePlanInput(args: unknown): ProposePlanInput {
   return { title, overview, steps, plan_markdown };
 }
 
-/** 用户决策后产出工具输出结果 */
+/** Produce tool output result after user decision */
 export function formatProposePlanResult(approved: boolean, feedback?: string): ToolOutputEntry[] {
   const payload = approved
     ? {

@@ -1,12 +1,7 @@
-// 流式工具续传回放纪律回归（2026-09-05 内测报障 + 同类加固）：流式 toolCalls 按
-// index/output_index 建槽是潜在稀疏数组，encodeNextTurn 两分支（Responses input /
-// chat-completions messages）必须消费归一化密集数组——洞经 JSON.stringify 变 null
-// 项，火山等严格端点 400（MissingParameter input.role）。报障场景：GLM-5.3@火山
-// plan /responses 端点，reasoning 项占 0 号槽，function_call 从 1 号起。
-// 2026-09-07 追加：Responses 的 function_call 有两个 id（item.id=fc_… 条目 id /
-// item.call_id=call_… 调用配对 id），参数帧只带 item_id ——误取会把建槽 id 从 call_
-// 改写成 fc_，一次调用落库两张卡、空参卡进第二问历史即 400 input.arguments。
-// mock.module 纪律同 tool-loop.test.ts：展开真实模块只覆盖目标导出。
+// Regression tests for streaming tool continuation replay:
+// - Sparse toolCalls arrays must be compacted before encodeNextTurn (holes serialize as null -> 400).
+// - Responses function_call has item.id (fc_...) and item.call_id (call_...); argument deltas
+//   only carry item_id and must not overwrite call_id.
 import { describe, expect, mock, test } from "bun:test";
 
 import * as actualLogs from "../api/logs";
@@ -24,14 +19,14 @@ function sse(frames: string[]): Response {
   });
 }
 
-describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
-  test("reasoning 占槽的稀疏洞不得进续传 input（无 null 项），call_id 与 output 项配对", async () => {
+describe("Responses API tool continuation (sparse array & dual-id regressions)", () => {
+  test("sparse hole from reasoning slot must not enter continuation input; call_id pairs with output", async () => {
     const captured: Array<Record<string, any>> = [];
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: unknown, init: any) => {
       captured.push(JSON.parse(String(init?.body ?? "{}")));
       if (captured.length === 1) {
-        // 第一轮：reasoning 项占 output_index 0，function_call 在 1 号槽（真实报障形态）。
+        // Turn 1: reasoning occupies output_index 0, function_call is at index 1.
         return sse([
           JSON.stringify({ type: "response.output_item.added", output_index: 0, item: { type: "reasoning", id: "rs_1" } }),
           JSON.stringify({
@@ -56,14 +51,14 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
         "https://ark.example/api/plan/v3/responses",
         { "Content-Type": "application/json" },
         { model: "glm-5-3-flash", stream: true, input: [{ role: "user", content: "hi" }] },
-        { id: "p1", name: "火山引擎", type: "openai" } as never,
+        { id: "p1", name: "Volcengine", type: "openai" } as never,
         { id: "a1", mcpServers: [] } as never,
         hooks,
       );
       expect(text).toBe("done");
       expect(captured.length).toBe(2);
       const input = captured[1].input as unknown[];
-      // 根因回归：稀疏洞序列化产物是 null 项——一个都不能有。
+      // Regression: sparse holes serialize as null items; none allowed.
       expect(input.some((item) => item == null)).toBe(false);
       const functionCall = input.find((item: any) => item?.type === "function_call") as Record<string, unknown>;
       const functionOutput = input.find((item: any) => item?.type === "function_call_output") as Record<string, unknown>;
@@ -74,21 +69,16 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
     }
   });
 
-  test("responseApiToolCallItems：归一化密集数组 → 标准 function_call 回放项", () => {
+  test("responseApiToolCallItems: dense array -> standard function_call replay items", () => {
     expect(responseApiToolCallItems([{ id: "c1", name: "t", arguments: "{}" }])).toEqual([
       { type: "function_call", call_id: "c1", name: "t", arguments: "{}" },
     ]);
   });
 
-  // ── 2026-09-07 内测报障：第二问必炸 MissingParameter input.arguments ──────────
-  // Responses 的 function_call 带两个语义不同的 id（官方 OpenAPI FunctionToolCall）：
-  //   item.id      = 输出【条目】id（fc_…，可选）
-  //   item.call_id = 工具【调用】配对 id（call_…，必填，回传时必须用它）
-  // 而 arguments.delta/done 两帧按 spec 只带 item_id（= fc_…）、无 call_id 字段。
-  // 旧写法 `item_id ?? call_id` 把建槽 id 从 call_ 改写成 fc_，一次调用落库两张卡
-  // （空参的 call_ 卡 + 有参的 fc_ 卡），空参卡进第二问历史编码即 400。
-  describe("function_call 双 id 不得串台（第二问 input.arguments 400）", () => {
-    test("responseEventToDelta：added 取 call_id；参数帧不得拿 item_id 当调用 id", () => {
+  // ── Dual-id regression: function_call item.id vs item.call_id ────────────────
+  // arguments.delta/done only carry item_id (fc_...); must not overwrite call_id (call_...).
+  describe("function_call dual-id must not collide", () => {
+    test("responseEventToDelta: added uses call_id; argument frames must not use item_id as call_id", () => {
       const added = responseEventToDelta({
         type: "response.output_item.added",
         output_index: 1,
@@ -101,12 +91,12 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
         { type: "response.function_call_arguments.done", output_index: 1, item_id: "fc_1", arguments: "{}" },
       ]) {
         const delta = responseEventToDelta(frame) as { tool_calls: Array<{ id: string }> };
-        // 空串即"本帧无调用 id"，由 mergeToolCallDeltas 的真值判定保留已建槽的 call_id。
+        // Empty string means no call_id in this frame; mergeToolCallDeltas preserves existing call_id.
         expect(delta.tool_calls[0]!.id).toBe("");
       }
     });
 
-    test("整链：官方双 id 形态只产一张卡，参数完整；续传与历史编码均无空参项", async () => {
+    test("end-to-end: dual-id produces a single card with full arguments", async () => {
       const captured: Array<Record<string, any>> = [];
       const created: Array<Record<string, unknown>> = [];
       const realFetch = globalThis.fetch;
@@ -120,7 +110,7 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
               output_index: 1,
               item: { type: "function_call", id: "fc_1", call_id: "call_1", name: "lookup", arguments: "" },
             }),
-            // 参数帧只带 item_id（官方 spec 形态，无 call_id）。
+            // Argument frames only carry item_id (per spec, no call_id).
             JSON.stringify({ type: "response.function_call_arguments.delta", output_index: 1, item_id: "fc_1", delta: '{"q":' }),
             JSON.stringify({ type: "response.function_call_arguments.done", output_index: 1, item_id: "fc_1", arguments: '{"q":1}' }),
             "[DONE]",
@@ -142,17 +132,17 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
           "https://ark.cn-beijing.volces.com/api/plan/v3/responses",
           { "Content-Type": "application/json" },
           { model: "deepseek-v4-flash", stream: true, input: [{ role: "user", content: "hi" }] },
-          { id: "p1", name: "火山引擎", type: "openai" } as never,
+          { id: "p1", name: "Volcengine", type: "openai" } as never,
           { id: "a1", mcpServers: [] } as never,
           hooks,
         );
-        // 一次调用只建一张卡（旧行为：call_1 空参卡 + fc_1 有参卡＝两张）。
+        // Single call produces one card (not two).
         expect([...new Set(created.map((event) => event.toolCallId))]).toEqual(["call_1"]);
         const input = captured[1].input as Array<Record<string, any>>;
         const calls = input.filter((item) => item?.type === "function_call");
         expect(calls).toHaveLength(1);
         expect(calls[0]).toMatchObject({ call_id: "call_1", arguments: '{"q":1}' });
-        // 空 arguments 是第二问 400 的直接触发物——回传体里一个都不许有。
+        // No empty arguments allowed in continuation payload.
         expect(calls.every((call) => String(call.arguments ?? "").trim().length > 0)).toBe(true);
       } finally {
         globalThis.fetch = realFetch;
@@ -160,22 +150,21 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
     });
   });
 
-  test("arguments.done 帧缺 item_id/call_id 时不得抹掉已建槽的 call_id；帧全程无 id 时归一化兜底非空", async () => {
+  test("arguments.done missing id preserves existing call_id; missing all ids falls back to non-empty", async () => {
     const captured: Array<Record<string, any>> = [];
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: unknown, init: any) => {
       captured.push(JSON.parse(String(init?.body ?? "{}")));
       if (captured.length === 1) {
         return sse([
-          // 工具A：added 带 call_id，随后 done 帧无 item_id/call_id（id 归 ""）——
-          // 旧 merge 用 ?? 判定，空串覆盖真 id，续传配对全空。
+          // Tool A: added has call_id, done has no id.
           JSON.stringify({
             type: "response.output_item.added",
             output_index: 0,
             item: { type: "function_call", call_id: "call_real", name: "lookup", arguments: "" },
           }),
           JSON.stringify({ type: "response.function_call_arguments.done", output_index: 0, arguments: '{"q":1}' }),
-          // 工具B：全程无任何 id（劣质中转形态）——归一化必须兜底生成非空 id。
+          // Tool B: no id in any frame — normalization must synthesize a non-empty id.
           JSON.stringify({
             type: "response.output_item.added",
             output_index: 1,
@@ -199,7 +188,7 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
         "https://ark.example/api/plan/v3/responses",
         { "Content-Type": "application/json" },
         { model: "glm-5-3-flash", stream: true, input: [{ role: "user", content: "hi" }] },
-        { id: "p1", name: "火山引擎", type: "openai" } as never,
+        { id: "p1", name: "Volcengine", type: "openai" } as never,
         { id: "a1", mcpServers: [] } as never,
         hooks,
       );
@@ -209,9 +198,9 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
       const outputs = input.filter((item) => item?.type === "function_call_output");
       expect(calls).toHaveLength(2);
       expect(outputs).toHaveLength(2);
-      // 工具A：done 帧空 id 不覆盖 added 的真 call_id。
+      // Tool A: empty id in done frame does not overwrite call_id.
       expect(calls[0].call_id).toBe("call_real");
-      // 工具B：兜底 id 非空，且 function_call 与 output 配对同源。
+      // Tool B: synthesized id is non-empty and matches between call and output.
       expect(String(calls[1].call_id).length).toBeGreaterThan(0);
       expect(outputs.map((item) => item.call_id)).toEqual(calls.map((item) => item.call_id));
     } finally {
@@ -219,13 +208,13 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
     }
   });
 
-  test("chat-completions 续传同纪律：不规范中转 index 跳号建槽的洞不得进 tool_calls", async () => {
+  test("chat-completions continuation: sparse index holes must not enter tool_calls", async () => {
     const captured: Array<Record<string, any>> = [];
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: unknown, init: any) => {
       captured.push(JSON.parse(String(init?.body ?? "{}")));
       if (captured.length === 1) {
-        // 不规范上游：唯一一个工具调用的 index 从 1 起（规范应为 0）——建槽产 0 号洞。
+        // Non-compliant upstream starts tool index at 1, leaving index 0 empty.
         return sse([
           JSON.stringify({
             choices: [{ delta: { tool_calls: [{ index: 1, id: "call_b", type: "function", function: { name: "lookup", arguments: "{}" } }] } }],
@@ -247,7 +236,7 @@ describe("Responses API 工具续传（火山 input.role 400 回归）", () => {
         "https://relay.example/v1/chat/completions",
         { "Content-Type": "application/json" },
         { model: "any-model", stream: true, messages: [{ role: "user", content: "hi" }] },
-        { id: "p2", name: "中转", type: "openai" } as never,
+        { id: "p2", name: "Relay", type: "openai" } as never,
         { id: "a1", mcpServers: [] } as never,
         hooks,
       );

@@ -1,9 +1,8 @@
-// agents/agent-mode.ts — 会话 Agent 模式(BUILD 与 PLAN 状态机)
-// 对齐安卓 rikkahub-agent:
-// - PLAN: 规划模式。只读检查(读文件/搜索/查环境),状态修改与执行工具硬锁定;
-//   调查完成后调用 propose_plan 生成交互式计划卡片供用户审核。
-// - BUILD: 建造模式。全功能工具可用,执行具体构建与修改任务。
-// 用户可通过 /plan 与 /build 指令即时切换,或在审核通过 propose_plan 后自动切换至 BUILD。
+// agents/agent-mode.ts — Conversation agent mode (BUILD vs PLAN state machine)
+// Aligned with Android rikkahub-agent:
+// - PLAN: read-only inspection; mutating/execution tools are locked until propose_plan is approved.
+// - BUILD: full tool access for implementation tasks.
+// Users switch via /plan and /build, or automatically to BUILD upon approving propose_plan.
 
 export type AgentMode = "build" | "plan";
 
@@ -29,12 +28,12 @@ const READ_ONLY_TOOLS = new Set<string>([
   "skill_get_content",
 ]);
 
-/** 判定某工具在 PLAN 模式下是否允许调用 */
+/** Check whether a tool is allowed in PLAN mode. */
 export function isToolAllowedInPlanMode(toolName: string): boolean {
   return READ_ONLY_TOOLS.has(toolName);
 }
 
-/** PLAN 模式系统提示词注入 */
+/** System prompt injection for PLAN mode. */
 export const PLAN_MODE_SYSTEM_PROMPT = `
 [AGENT MODE: PLAN]
 You are currently operating in PLAN MODE.

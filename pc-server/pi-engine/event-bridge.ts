@@ -1,34 +1,34 @@
-// pi-engine/event-bridge.ts — pi AgentSessionEvent → 我们的 GenerationEvent 映射桥(P2)
+// pi-engine/event-bridge.ts — Mapping bridge from pi AgentSessionEvent -> GenerationEvent (P2)
 //
-// 定位:pi 会话是"另一个产生 GenerationEvent 的引擎"。桥只做纯映射(无 I/O、无落库、
-// 无广播),产出交给与聊天引擎同源的应用器(conversations/generation-apply.ts)——
-// parts 形状、touchStream 落库/合帧广播、幂等规则由那里统一保证,写入面零新增。
+// Role: pi session is another engine emitting GenerationEvents. This bridge is pure mapping
+// (no I/O, persistence, or broadcast), feeding conversations/generation-apply.ts
+// which uniformly handles part shapes, touchStream persistence/broadcast, and idempotency.
 //
-// 映射字典(方案 §4.5,对照 pi/packages/agent/src/types.ts:422 AgentEvent 与
-// coding-agent/src/core/agent-session.ts:139 AgentSessionEvent 全联合校准):
+// Mapping dictionary (plan §4.5, aligned with pi AgentEvent and AgentSessionEvent):
+//
 //   message_update.text_delta      → text_delta
 //   message_update.thinking_delta  → reasoning_delta
-//   message_update.toolcall_start/delta/end → tool_call_created(id/name 齐备即建卡,
-//     幂等)+ tool_input_delta(参数增量)+ 终局 tool_call_created(完整参数)
-//   tool_execution_start           → tool_call_created(兜底幂等建卡,approvalState auto)
-//   tool_execution_update          → tool_result(partialResult.content 全量快照替换;
-//     单 text 条目恰好命中 node-delta 的 isStreamableToolPart 快路,SSE 走 text_delta 帧)
-//   tool_execution_end             → tool_result(成功 → content 映射;失败 → {error} 载荷,
-//     与聊天引擎 toolExecutionErrorPayload 的历史契约形状一致)
-//   result.details.workspace       → 首个 text 条目的 metadata.workspace(P3:我们的
-//     customTools 打包的 diff/exitCode 等结构化细节,还原口径与聊天引擎
-//     runtime.toToolResult 逐字一致——前端渲染器与安卓导出适配层吃同一形状)
-//   bash_execution_update          → tool_result(增量累加;仅当该工具卡未被
-//     tool_execution_update 通道认领,防双写。P3 我们的 bash customTool 若经
-//     session.executeBash({id: toolCallId}) 流式输出,即由此通道回写)
-//   message_end(assistant)         → engine_fidelity(P7:块结构/签名注解,先发)
-//                                    + usage(pi Usage → 我们的 TokenUsage 口径,P5 精化)
-//   agent_end                      → 无 part 操作;终局结果经 outcome() 由 runner 消费
-//   compaction_*/auto_retry_*/summarization_retry_* → P2 无 part 操作(P5 接会话状态 UI)
-//   其余生命周期/队列/条目事件      → 无 part 操作
+//   message_update.toolcall_start/delta/end -> tool_call_created (once id/name ready,
+//     idempotent) + tool_input_delta (arg deltas) + final tool_call_created (full args)
+//   tool_execution_start           -> tool_call_created (fallback idempotent card, approvalState auto)
+//   tool_execution_update          -> tool_result (full snapshot replace; single text item
+//     hits node-delta's isStreamableToolPart fast path for SSE text_delta)
+//   tool_execution_end             -> tool_result (success -> content; failure -> {error} payload,
+//     matching chat engine's toolExecutionErrorPayload contract)
+//   result.details.workspace       -> first text item's metadata.workspace (P3: structured
+//     diff/exitCode from customTools, matching runtime.toToolResult)
 //
-// 升级 pi 的回归门:switch 对 event.type 穷举 + never 断言,pi 新增事件类型会让我们的
-// typecheck 直接失败,倒逼重新校准本字典(方案 §〇 "升级 pi = 重新 vendor + 跑桥契约测试")。
+//   bash_execution_update          -> tool_result (incremental append; only if card not
+//     claimed by tool_execution_update, preventing double writes)
+//
+//   message_end(assistant)         -> engine_fidelity (P7: block structure/signatures, first)
+//                                    + usage (pi Usage -> TokenUsage, P5)
+//   agent_end                      -> no part ops; final outcome consumed by runner via outcome()
+//   compaction_*/auto_retry_*/summarization_retry_* -> transient engine_status (P5)
+//   other lifecycle/queue/item events -> no part ops
+//
+// Regression gate for pi upgrades: exhaustive switch + never assertion fails typecheck
+// if pi adds a new event type.
 
 import type { AgentSessionEvent } from "../../pi/packages/coding-agent/src/core/agent-session.ts";
 import type {
@@ -42,9 +42,9 @@ import type { EngineFidelityBlock, GenerationEvent } from "../inference-engine/e
 import type { JsonValue, ToolOutputEntry } from "../foundation/types";
 import { reportError } from "../observability/app-errors";
 
-/** pi Usage → 我们的 TokenUsage(conversations/helpers ensureUsage 同形)。
- *  口径:promptTokens 含缓存读写(对齐 OpenAI prompt_tokens 语义);cachedTokens=cacheRead。
- *  P5 统计对齐阶段按 provider 逐一精化(方案 §六 P5-2)。 */
+/** Map pi Usage -> TokenUsage (matching conversations/helpers ensureUsage).
+ *  promptTokens includes cache read/write (OpenAI semantics); cachedTokens=cacheRead.
+ *  Refined per provider in P5 (plan §6 P5-2). */
 export function mapPiUsage(usage: PiUsage): Record<string, JsonValue> {
   const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
   return {
@@ -55,8 +55,8 @@ export function mapPiUsage(usage: PiUsage): Record<string, JsonValue> {
   };
 }
 
-/** pi 工具产出(text/image)→ 我们的 ToolOutputEntry。image 是 base64 裸数据,
- *  封装成 data URL(前端 ImagePart 渲染契约)。 */
+/** Map pi tool output (text/image) -> ToolOutputEntry. Raw base64 images are
+ *  wrapped as data URLs (frontend ImagePart contract). */
 export function mapPiToolContent(content: readonly (TextContent | ImageContent)[]): ToolOutputEntry[] {
   const entries: ToolOutputEntry[] = [];
   for (const item of content) {
@@ -73,9 +73,9 @@ function contentText(content: readonly (TextContent | ImageContent)[]): string {
     .join("\n");
 }
 
-/** pi 工具结果的宽松视图(AgentToolResult;details 只认我们 customTools 打的两种标记:
- *  {workspace:{tool,details}}(工作区工具,还原为 part metadata)与
- *  {app:{output}}(通用工具/MCP 桥,entries 整批还原),其他引擎侧 details 不进 part)。 */
+/** Loose view of pi AgentToolResult; details only recognizes two customTools tags:
+ *  {workspace:{tool,details}} (workspace tools -> part metadata) and
+ *  {app:{output}} (general tools / MCP bridge -> entries verbatim). */
 interface PiToolResultView {
   content?: (TextContent | ImageContent)[];
   details?: unknown;
@@ -88,9 +88,9 @@ function workspaceMetadataOf(details: unknown): Record<string, JsonValue> | null
   return { workspace: workspace as JsonValue };
 }
 
-/** 通用工具桥的 {app:{output}} 标记:general-tools 已把聊天引擎实体化产物
- *  (realizeToolResult,含 /api/files 图片 URL)原样打包,直接作为 part.output——
- *  UI 渲染契约与聊天引擎逐字一致,不经 pi content 往返(那会把文件 URL 图降级)。 */
+/** Extract {app:{output}} from general-tools: preserves materialized chat-engine output
+ *  (realizeToolResult, including /api/files image URLs) directly as part.output
+ *  without round-tripping through pi content. */
 function appOutputOf(details: unknown): ToolOutputEntry[] | null {
   if (!details || typeof details !== "object" || Array.isArray(details)) return null;
   const app = (details as Record<string, unknown>).app;
@@ -99,12 +99,12 @@ function appOutputOf(details: unknown): ToolOutputEntry[] | null {
   return Array.isArray(output) ? (output as ToolOutputEntry[]) : null;
 }
 
-/** 工具结果 → ToolOutputEntry[](tool_execution_update/end 共用)。metadata 附着规则
- *  与聊天引擎 runtime.toToolResult 逐字一致:挂首个 text 条目;无 text 条目而 details
- *  存在时,补一个空 text 载体。
- *  P7 来源标记:{app:{output}} 通道(通用工具实体化产物)在首条目 metadata 打
- *  pi:{src:"app"}——模型面文本是 openAiToolOutput(entries) 的再计算产物,与工作区
- *  工具"逐字 content"通道在多条目时不可从形状区分,捕获时标记供 DB→pi 重建选路。 */
+/** Map tool result -> ToolOutputEntry[] (shared by update/end). Metadata attaches to the
+ *  first text item (matching runtime.toToolResult), or a synthetic empty text item if needed.
+ *
+ *  P7 source tag: {app:{output}} tags the first entry with pi:{src:"app"} so DB->pi
+ *  reconstruction can distinguish it from verbatim workspace tool content.
+ */
 export function mapPiToolResult(result: PiToolResultView | undefined): ToolOutputEntry[] {
   const appOutput = appOutputOf(result?.details);
   if (appOutput) {
@@ -130,39 +130,39 @@ export function mapPiToolResult(result: PiToolResultView | undefined): ToolOutpu
   return entries;
 }
 
-/** 桥观察到的会话终局(runner 据此决定 return / throw)。 */
+/** Terminal session outcome observed by the bridge (used by runner to return/throw). */
 export interface PiBridgeOutcome {
-  /** 最后一条 assistant 消息的 stopReason(未见到则 null)。 */
+  /** stopReason of the last assistant message (null if none seen). */
   stopReason: string | null;
-  /** stopReason 为 error 时的错误文案。 */
+  /** Error message when stopReason is error. */
   errorMessage: string | null;
-  /** 全程累计的 assistant 可见文本(runner 的返回值,替代聊天引擎的 allContent)。 */
+  /** Accumulated visible assistant text (runner return value, replacing chat engine's allContent). */
   text: string;
 }
 
 interface ToolCardState {
-  /** 是否已发过建卡事件(tool_call_created 幂等,但避免无谓重复帧)。 */
+  /** Whether tool_call_created was already emitted (avoids redundant frames). */
   created: boolean;
-  /** 流式参数累计文本(toolcall_delta)。 */
+  /** Accumulated streaming argument text (toolcall_delta). */
   argsText: string;
-  /** 部分输出通道:bash_execution_update 增量累加,或 tool_execution_update 全量快照。
-   *  一旦 partial-result 通道出现,bash 增量通道对该卡失效(防双写)。 */
+  /** Partial output channel: bash_execution_update (delta) or tool_execution_update (snapshot).
+   *  Once partial-result appears, bash-delta is disabled for this card (prevents double writes). */
   outputMode: "none" | "bash-delta" | "partial-result";
-  /** bash-delta 通道的累计输出。 */
+  /** Accumulated output for the bash-delta channel. */
   bashText: string;
 }
 
-/** 有状态映射桥:一次生成一个实例。状态只服务于关联(卡去重/参数累计/输出通道仲裁),
- *  不持有任何外部资源。 */
+/** Stateful mapping bridge: one instance per generation. State only tracks correlation
+ *  (card dedup / arg accumulation / output channel arbitration); holds no external resources. */
 export function createPiEventBridge() {
   const cards = new Map<string, ToolCardState>();
-  /** message_update 流式工具块:contentIndex → toolCallId(建卡后参数增量寻址用)。 */
+  /** Streaming tool blocks in message_update: contentIndex -> toolCallId. */
   const streamingToolByIndex = new Map<number, string>();
-  /** 正在执行的工具(tool_execution_start..end 窗口),bash_execution_update 无 id 时
-   *  唯一在执行的工具即目标。 */
+  /** Currently executing tools (tool_execution_start..end); sole active tool is the target
+   *  when bash_execution_update omits id. */
   const executing = new Set<string>();
   const outcome: PiBridgeOutcome = { stopReason: null, errorMessage: null, text: "" };
-  /** P7 保真:本轮引擎消息序号(每个 assistant message_end 递增,注解分组键)。 */
+  /** P7 fidelity: engine message sequence number (incremented per assistant message_end). */
   let engineMessageOrdinal = 0;
 
   function card(toolCallId: string): ToolCardState {
@@ -183,13 +183,13 @@ export function createPiEventBridge() {
       toolCallId,
       toolName,
       input,
-      // P2 语义:工具在 pi 会话进程内执行,无审批环节 → auto。P3 审批内化到
-      // customTools.execute 后,pending/approved 生命周期由工具自身经 sink 驱动。
+      // P2: tools run in-process with approvalState auto. In P3, customTools.execute drives
+      // pending/approved lifecycle directly via sink.
       approvalState: { type: "auto" },
     }];
   }
 
-  /** 流式 assistant 消息事件(message_update.assistantMessageEvent)。 */
+  /** Streaming assistant message events (message_update.assistantMessageEvent). */
   function handleAssistantStream(ev: AssistantMessageEvent): GenerationEvent[] {
     switch (ev.type) {
       case "text_delta":
@@ -198,9 +198,9 @@ export function createPiEventBridge() {
         return ev.delta ? [{ kind: "reasoning_delta", text: ev.delta }] : [];
       case "toolcall_start":
       case "toolcall_delta": {
-        // partial.content[contentIndex] 是构建中的 ToolCall。id/name 一齐即建卡
-        // (OpenAI 首帧带 id+name,Anthropic content_block_start 带,Google 一次性给全);
-        // 未齐则等 toolcall_end 兜底——绝不用空 id 建卡(id 是全链路关联键)。
+        // partial.content[contentIndex] is the in-progress ToolCall. Create card once id & name
+        // are both present; otherwise wait for toolcall_end (never create a card with empty id).
+        //
         const partial = ev.partial.content[ev.contentIndex];
         const events: GenerationEvent[] = [];
         if (partial && partial.type === "toolCall" && partial.id && partial.name) {
@@ -218,8 +218,8 @@ export function createPiEventBridge() {
       }
       case "toolcall_end": {
         streamingToolByIndex.delete(ev.contentIndex);
-        // 终局建卡/更新:完整参数以 pi 解析后的对象为准(与聊天引擎"终局建卡事件
-        // 覆盖流内下界"同构,应用器幂等更新)。
+        // Final card creation/update with parsed arguments from pi (idempotent in applier).
+        //
         const input = JSON.stringify(ev.toolCall.arguments ?? {});
         const entry = card(ev.toolCall.id);
         entry.created = true;
@@ -231,8 +231,8 @@ export function createPiEventBridge() {
           approvalState: { type: "auto" },
         }];
       }
-      // start/end 帧不产生 part 操作:文本/思维链 part 由应用器随首个增量惰性创建,
-      // 思维链收口由应用器的 addStreamText(遇正文自动收口)与生成收尾 finishReasoningParts 保证。
+      // start/end frames emit no part ops: text/reasoning parts are created lazily on first delta,
+      // and reasoning closes via addStreamText / finishReasoningParts.
       case "start":
       case "text_start":
       case "text_end":
@@ -244,9 +244,9 @@ export function createPiEventBridge() {
     }
   }
 
-  /** P7 保真:assistant 引擎消息 content → 块序列(len 供合并 part 文本切回原块;
-   *  sig/redacted 是思维链重放签名;toolCallId 对齐工具卡)。conditional spread
-   *  保证无 undefined 键(注解走 JSON 落库)。 */
+  /** P7 fidelity: map assistant content -> block sequence (len splits merged text back;
+   *  sig/redacted preserve thinking signatures; toolCallId aligns tool cards).
+   *  Conditional spread avoids undefined keys in JSON persistence. */
   function fidelityBlocks(message: AssistantMessage): EngineFidelityBlock[] {
     const blocks: EngineFidelityBlock[] = [];
     for (const item of message.content) {
@@ -273,7 +273,7 @@ export function createPiEventBridge() {
       .filter((item): item is TextContent => item.type === "text")
       .map((item) => item.text)
       .reduce((sum, text) => (sum ? `${sum}\n${text}` : text), outcome.text);
-    // 保真注解先于 usage:结构事件与统计事件互不依赖,固定顺序便于契约测试断言。
+    // Emit fidelity before usage: fixed order simplifies contract test assertions.
     const events: GenerationEvent[] = [
       {
         kind: "engine_fidelity",
@@ -295,15 +295,15 @@ export function createPiEventBridge() {
       case "message_update":
         return event.message.role === "assistant" ? handleAssistantStream(event.assistantMessageEvent) : [];
       case "message_end": {
-        // assistant:收敛 usage 与终局文本。toolResult:不在此回写(tool_execution_end
-        // 已带 result+isError,双通道回写必双写)。user/自定义消息:P2 无 part 语义。
+        // assistant: settle usage & final text. toolResult: handled by tool_execution_end
+        // (avoiding double write). user/custom messages: no part ops.
         if (event.message.role === "assistant") return recordAssistantEnd(event.message as AssistantMessage);
         return [];
       }
       case "tool_execution_start": {
         executing.add(event.toolCallId);
-        // 兜底幂等建卡:流式建卡失败(provider 不回流式工具块)时,执行开始也能出卡;
-        // 已建卡时应用器按"只升不降"更新参数,无副作用。
+        // Fallback idempotent card creation when provider omits streaming toolcall blocks.
+        //
         return createCardEvents(event.toolCallId, event.toolName, JSON.stringify(event.args ?? {}));
       }
       case "tool_execution_update": {
@@ -311,47 +311,47 @@ export function createPiEventBridge() {
         entry.outputMode = "partial-result";
         const partial = event.partialResult as PiToolResultView | undefined;
         if (!partial?.content?.length) return [];
-        // partial 快照非终局:不落 toolFinishedAt(issue #59 每工具计时终点)。
+        // Partial snapshot is non-final: does not set toolFinishedAt (issue #59).
         return [{ kind: "tool_result", toolCallId: event.toolCallId, output: mapPiToolResult(partial), final: false }];
       }
       case "tool_execution_end": {
         executing.delete(event.toolCallId);
         const result = event.result as PiToolResultView | undefined;
         if (event.isError) {
-          // 历史契约:失败工具的 output 是 {error} 裸载荷(前端与消息回放层按此解析;
-          // 与聊天引擎 toolExecutionErrorPayload 一致,失败不附 metadata)。
+          // Legacy contract: failed tool output is a bare {error} payload without metadata.
+          //
           const text = result?.content?.length ? contentText(result.content) : "Tool execution failed";
           return [{ kind: "tool_result", toolCallId: event.toolCallId, output: [{ error: text }] }];
         }
         return [{ kind: "tool_result", toolCallId: event.toolCallId, output: mapPiToolResult(result) }];
       }
       case "bash_execution_update": {
-        // 归属仲裁:显式 id 优先;无 id 时仅当恰有一个工具在执行。找不到归属或该卡已被
-        // partial-result 通道认领 → 丢弃(宁缺毋双写;会话级 "!" bash 不属于任何工具卡)。
+        // Target resolution: explicit id first; otherwise sole executing tool. Drop if ambiguous
+        // or already claimed by partial-result (session-level "!" bash has no tool card).
         const targetId = event.id ?? (executing.size === 1 ? [...executing][0] : undefined);
         if (!targetId) return [];
         const entry = card(targetId);
         if (!entry.created || entry.outputMode === "partial-result") return [];
         entry.outputMode = "bash-delta";
         entry.bashText += event.delta;
-        // bash 流式增量非终局:执行还在跑,秒数继续走表(tool_execution_end 才定格)。
+        // bash delta is non-final: timer keeps running until tool_execution_end.
         return [{ kind: "tool_result", toolCallId: targetId, output: [{ type: "text", text: entry.bashText }], final: false }];
       }
-      // 引擎瞬态状态(P5):压缩/自动重试/摘要重试 → engine_status,协调器直通 SSE
-      // 状态条,不落库不产 part。end/finished 一律回 busy:false(状态条即清)。
+      // Transient engine status (P5): compaction/auto-retry/summary-retry -> engine_status
+      // (forwarded to SSE status bar, not persisted). end/finished always emit busy:false.
       case "compaction_start":
         return [{ kind: "engine_status", status: { busy: true, phase: "compacting", reason: event.reason } }];
       case "compaction_end": {
-        // pi 0.84.2 起 compaction_end 失败分支携带 errorMessage(同 session_compact_failed
-        // 扩展事件的信息,但走我们已订阅的 AgentSessionEvent 主通道——接扩展事件是冗余副本)。
-        // 摘要生成失败走 summarization_retry_* 自动重试(上面已映射成状态条,非终败);
-        // aborted 时 errorMessage 为 undefined,天然排除。
-        // reason 分流(内测反馈:/compact 失败双 toast):manual = 用户主动压缩,失败已由
-        // HTTP 错误路径给出人话 toast(runner PI_COMPACT_ERROR_TEXT 映射),此处再报即同一
-        // 失败重复打扰;threshold/overflow = 生成期间自动压缩,用户不知情,失败必须上报
-        // (压缩没发生=后续可能上下文溢出)。
+        // Since pi 0.84.2, compaction_end carries errorMessage on failure.
+        //
+        // Summarization retries emit summarization_retry_*; aborted has errorMessage undefined.
+        //
+        // Filter by reason: manual compaction already shows a toast via HTTP error path;
+        // only report auto compaction (threshold/overflow) failures to the error center.
+        //
+        //
         if (event.errorMessage && event.reason !== "manual") {
-          reportError("pi-engine", "error", "会话上下文压缩失败,继续对话可能超出模型上下文窗口", event.errorMessage);
+          reportError("pi-engine", "error", "Compaction failed; continuing the conversation may exceed the model context window.", event.errorMessage);
         }
         return [{ kind: "engine_status", status: { busy: false } }];
       }
@@ -365,12 +365,12 @@ export function createPiEventBridge() {
       case "auto_retry_end":
         return [{ kind: "engine_status", status: { busy: false } }];
       case "summarization_retry_scheduled":
-        // 摘要生成失败自动重试:对用户仍是"压缩中"(reason 桥不可知,归 manual 展示同文案)。
+        // Summarization retry: still shown to user as "compacting".
         return [{ kind: "engine_status", status: { busy: true, phase: "compacting" } }];
       case "summarization_retry_finished":
         return [{ kind: "engine_status", status: { busy: false } }];
-      // 生命周期/会话状态事件:无 part 操作。agent_end 的终局语义经 outcome() 由
-      // runner 消费。
+      // Lifecycle/session state events: no part ops; agent_end is consumed via outcome().
+      //
       case "agent_start":
       case "agent_end":
       case "agent_settled":
@@ -384,7 +384,7 @@ export function createPiEventBridge() {
       case "summarization_retry_attempt_start":
         return [];
       default: {
-        // 穷举门:pi 升级新增事件类型 → 编译失败,倒逼校准映射字典。
+        // Exhaustiveness check: fails typecheck if pi adds a new event type.
         const unreachable: never = event;
         void unreachable;
         return [];
@@ -392,10 +392,10 @@ export function createPiEventBridge() {
     }
   }
 
-  /** steer 边界分段:协调器已把落点换到新开的 continuation 节点,此后的终局文本与保真
-   *  注解都是"新气泡"的口径——累计文本清零(否则 runner 返回值把上一段整段回填进新气泡),
-   *  引擎消息序号归零(新节点的 pi-fidelity 记录必须从 0 连续,稀疏数组经 JSON 落库成
-   *  null 会让 context-encoder 的 fidelityOf 整条判废、退化 legacy 重建)。 */
+  /** Steer boundary split: coordinator switched to a new continuation node, so reset
+   *  accumulated text (avoids backfilling previous segment) and engine message seq
+   *  (pi-fidelity records must be contiguous from 0). */
+  
   function beginSegment(): void {
     outcome.text = "";
     engineMessageOrdinal = 0;

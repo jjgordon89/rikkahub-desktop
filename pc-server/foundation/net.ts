@@ -1,5 +1,5 @@
-// foundation/net.ts — 代理与网络工具
-// 纪律：纯函数，不直接读取 state；调用方通过参数传入 ProxyConfig。
+// foundation/net.ts — Proxy and network utilities
+// Rule: pure functions, never read state directly; callers pass ProxyConfig.
 
 import { isRecord } from "./utils";
 import { RUNNING_IN_CONTAINER, RUNTIME_PLATFORM } from "./platform";
@@ -7,28 +7,26 @@ import { defaultPreferredPort } from "./port-binding";
 import type { ProxyConfig , ProxyMode } from "./types";
 
 export let lastDetectedSystemProxy: string | undefined;
-// 实际监听端口（Bun.serve 绑定后赋值）。端口顺延后可能与 preferredPort 不同，
-// proxyStatusPayload 返回给前端用于显示"当前运行端口"。
+// Actual listening port (assigned after Bun.serve binds). May differ from preferredPort
+// after port fallback; proxyStatusPayload returns it to the UI.
 let actualServingPort: number | undefined;
 export function setActualServingPort(port: number) { actualServingPort = port; }
 export function getActualServingPort(): number | undefined { return actualServingPort; }
 
-// ── 品牌 User-Agent(台账 §7.3)─────────────────────────────────────────────
-// 此前所有不带显式 UA 的出站请求发的是 Bun 运行时默认 "Bun/<version>",上游把客户端认成
-// 命令行脚本而非应用。改为品牌 UA。
+// ── Branded User-Agent (§7.3) ────────────────────────────────────────────
+// Outbound requests without an explicit UA previously sent Bun's default "Bun/<version>".
+// Use a branded UA instead.
 //
-// 为什么惰性解析而不在模块顶层算:APP_VERSION 单源在 updates/index.ts,而后者顶层
-// import 本模块(fetchWithTimeout)。net 顶层若急切引用 APP_VERSION,会撞上 ESM 循环的
-// TDZ(updates 模块体先跑→触发 net 顶层→APP_VERSION 尚未初始化)。惰性 getter 首次被调
-// 时(首个出站请求)两模块早已初始化完毕,彻底绕开。版本在进程内不变,缓存一次即可。
+// Lazy resolution avoids ESM circular TDZ with updates/index.ts (which imports fetchWithTimeout
+// from this module). Cached once since APP_VERSION is constant per process.
 import { APP_VERSION } from "../updates/index";
 let cachedDefaultUserAgent: string | undefined;
 export function getDefaultUserAgent(): string {
   return (cachedDefaultUserAgent ??= `RikkaHub-Desktop/${APP_VERSION}`);
 }
 
-/** 生效 UA:用户在 设置 → 网络 → 端口与请求 配了自定义 UA 用它(去空白),否则品牌默认。对齐安卓
- *  DataSourceModule 拦截器:userAgent.trim().ifEmpty { 默认 }。 */
+/** Effective UA: custom UA from Settings -> Network -> Port & Requests (trimmed), or branded default.
+ *  Matches Android DataSourceModule interceptor: userAgent.trim().ifEmpty { default }. */
 export function resolveUserAgent(cfg: ProxyConfig | undefined | null): string {
   const custom = cfg?.userAgent?.trim();
   return custom ? custom : getDefaultUserAgent();
@@ -45,8 +43,8 @@ export function parseProxyServerValue(value: string): string | undefined {
       const [k, v] = piece.split("=");
       if (k && v) map.set(k.trim().toLowerCase(), v.trim());
     }
-    // P0-3: 不 fallback 到 socks=。Bun fetch 只支持 http/https 代理，把 SOCKS 端口当
-    // HTTP 代理用会导致 CONNECT 握手挂起。注册表只有 socks= 时返回 undefined（等同无系统代理）。
+    // P0-3: Do not fall back to socks=. Bun fetch only supports http/https proxies; using a
+    // SOCKS port as HTTP hangs CONNECT. Return undefined when registry only has socks=.
     const target = map.get("https") ?? map.get("http");
     if (!target) return undefined;
     return /^https?:\/\//i.test(target) ? target : `http://${target}`;
@@ -54,9 +52,8 @@ export function parseProxyServerValue(value: string): string | undefined {
   return /^https?:\/\//i.test(value) ? value : `http://${value}`;
 }
 
-// R1-7:reg/gsettings 读取全部改异步(Bun.spawn),消灭"fetch 拦截器内同步 spawn 阻塞
-// 事件循环数十 ms"的病灶。运行期唯一热路径入口是缓存读(readSystemProxy);这两个函数
-// 只被启动预热、后台刷新和 settings/proxy/detect 端点调用。
+// R1-7: async reg/gsettings reads via Bun.spawn to avoid blocking the event loop in the
+// fetch interceptor. Hot path reads cached readSystemProxy; these run on warmup/refresh/detect.
 async function runCommandText(cmd: string[]): Promise<{ exitCode: number; stdout: string }> {
   const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore" });
   const stdout = await new Response(proc.stdout).text();
@@ -81,16 +78,15 @@ export async function readWindowsSystemProxy(): Promise<string | undefined> {
   }
 }
 
-// Linux 桌面 GNOME 代理读取（gsettings）。仅处理 mode='manual'（明确主机端口）；
-// 'none' 返回 undefined；'auto'（PAC）不支持（我们不实现 PAC 解析）。
-// KDE 暂不支持，用户可在 UI 手动填代理（mode=manual）。
+// Linux GNOME proxy reader (gsettings). Handles mode='manual' only; 'none' returns undefined;
+// 'auto' (PAC) is unsupported. KDE users can configure manual proxy in UI.
 export async function readGnomeProxy(): Promise<string | undefined> {
   if (process.platform !== "linux") return undefined;
   try {
     const get = async (args: string[]) => (await runCommandText(["gsettings", ...args])).stdout.trim();
     const modeRaw = await get(["get", "org.gnome.system.proxy", "mode"]);
     if (!modeRaw || modeRaw === "'none'") return undefined;
-    if (modeRaw !== "'manual'") return undefined; // 'auto'（PAC）未实现
+    if (modeRaw !== "'manual'") return undefined; // 'auto' (PAC) not implemented
     const host = (await get(["get", "org.gnome.system.proxy.http", "host"])).replace(/^'|'$/g, "");
     const port = await get(["get", "org.gnome.system.proxy.http", "port"]);
     if (!host || !port || host === "''" || port === "0") return undefined;
@@ -100,10 +96,8 @@ export async function readGnomeProxy(): Promise<string | undefined> {
   }
 }
 
-// 专题10-②:PAC(自动配置脚本)存在性探测。应用不解析 PAC(实现成本高、收益低),本函数
-// 仅供"检测系统代理"按钮的诊断提示:常规系统代理未检出但存在 PAC 配置时,告诉用户
-// 去代理工具查 HTTP 端口手动填写,而不是留下"未检测到系统代理"的死胡同。
-// 不进代理解析主链路(resolveEffectiveProxy),探测失败一律视作无 PAC。
+// Topic 10-2: PAC (Proxy Auto-Config) presence probe for the 'Detect System Proxy' diagnostic.
+// Not used in resolveEffectiveProxy; failures are treated as no PAC.
 export async function detectSystemPacUrl(): Promise<string | undefined> {
   try {
     if (RUNTIME_PLATFORM === "win") {
@@ -119,11 +113,11 @@ export async function detectSystemPacUrl(): Promise<string | undefined> {
       const url = (await runCommandText(["gsettings", "get", "org.gnome.system.proxy", "autoconfig-url"])).stdout
         .trim()
         .replace(/^'|'$/g, "");
-      // GNOME mode='auto' 即 PAC 模式;url 可能为空(WPAD 自动发现),仍算存在 PAC。
+      // GNOME mode='auto' means PAC; url may be empty (WPAD) and still counts as PAC.
       return url || "wpad";
     }
   } catch {
-    // 纯诊断增强,探测异常绝不能影响检测主流程。
+    // Purely diagnostic; probe errors must never affect the main detection flow.
   }
   return undefined;
 }
@@ -146,16 +140,14 @@ function scheduleSystemProxyRefresh(): void {
     .finally(() => { systemProxyRefreshInFlight = false; });
 }
 
-/** R1-7:启动时(首个业务出站 fetch 之前,见 bootstrap 第 2 步)预热一次缓存,
- *  之后 readSystemProxy 永不阻塞。 */
+/** R1-7: warm up system proxy cache at startup before the first outbound fetch. */
 export async function primeSystemProxyCache(): Promise<void> {
   systemProxyCache = { value: await detectSystemProxy(), ts: Date.now() };
 }
 
-/** R1-7:同步读缓存(fetch 拦截器 per-request 调用,不能阻塞)。TTL 过期返回陈值并触发
- *  后台单飞刷新(stale-while-revalidate)——旧实现 TTL 过期后的首个出站 fetch 要同步
- *  spawn 两次 reg query,阻塞事件循环数十 ms,多路流式并发时表现为周期性微卡。
- *  冷缓存(未预热,常规启动流程不会发生)返回 undefined 并触发后台刷新,该次请求按直连走。 */
+/** R1-7: synchronous cache read for the per-request fetch interceptor (stale-while-revalidate).
+ *  Returns stale value on TTL expiry and triggers a single-flight background refresh.
+ *  Cold cache returns undefined (direct) and triggers background refresh. */
 export function readSystemProxy(): string | undefined {
   if (!systemProxyCache) {
     scheduleSystemProxyRefresh();
@@ -185,12 +177,12 @@ export function resolveEffectiveProxy(cfg: ProxyConfig): { url: string | undefin
   const mode = cfg?.mode ?? "auto";
 
   if (mode === "direct") {
-    // 强制直连：完全忽略系统代理声明，用户显式选择的逃生口
+    // Force direct: ignore system proxy completely
     return { url: undefined, source: "none" };
   }
 
   if (mode === "env") {
-    // 完全由 env 控制（Docker）：读当前 env 值用于展示，不由我们写入（applyEffectiveProxy 也是 no-op）
+    // Controlled by env (Docker): read current env for display only (applyEffectiveProxy is a no-op)
     const envUrl = process.env.HTTPS_PROXY?.trim() || process.env.HTTP_PROXY?.trim();
     return { url: envUrl || undefined, source: envUrl ? "env" : "none" };
   }
@@ -203,7 +195,7 @@ export function resolveEffectiveProxy(cfg: ProxyConfig): { url: string | undefin
     return { url: undefined, source: "none" };
   }
 
-  // mode === "auto": 跟随系统代理（Windows 注册表 / GNOME gsettings）
+  // mode === "auto": follow system proxy (Windows registry / GNOME gsettings)
   const system = readSystemProxy();
   lastDetectedSystemProxy = system;
   if (system) return { url: system, source: "system" };
@@ -211,8 +203,8 @@ export function resolveEffectiveProxy(cfg: ProxyConfig): { url: string | undefin
 }
 
 export function applyEffectiveProxy(cfg: ProxyConfig) {
-  // 代理的 per-request 应用由 installProxyFetchInterceptor 安装的拦截器负责。
-  // 此函数仅做日志输出，保留调用点不变（updateSettings / settings/proxy POST 都调它）。
+  // Per-request proxy application is handled by installProxyFetchInterceptor.
+  // This function only logs; call sites remain unchanged.
   const mode = cfg?.mode ?? "auto";
   if (mode === "env") {
     const envUrl = process.env.HTTPS_PROXY?.trim() || process.env.HTTP_PROXY?.trim();
@@ -223,10 +215,9 @@ export function applyEffectiveProxy(cfg: ProxyConfig) {
   console.log(url ? `[proxy] ${source}: ${redactProxyForLog(url)}` : "[proxy] direct (no proxy)");
 }
 
-// bypassRules 匹配（逻辑移植自 opencode proxy-from-env 的 shouldProxy + kelivo CIDR）。
-// localhost/127.0.0.1/::1 永远 bypass（硬编码，即使没配 rules）；用户 rules 支持精确域名 /
-// 通配（*.example.com / .example.com）/ host:port 端口限定 / IPv4 CIDR 网段（10.0.0.0/8）。
-// CIDR 仅当 target 是 IP 字面量时生效（域名请求时拿到的是域名不是 IP，CIDR 没法判断）。
+// bypassRules matching (ported from opencode proxy-from-env shouldProxy + kelivo CIDR).
+// localhost/127.0.0.1/::1 always bypass. Supports exact domain, wildcards (*.example.com /
+// .example.com), host:port, and IPv4 CIDR (10.0.0.0/8, applies to IP literals only).
 export function shouldBypassProxy(targetUrl: string, userRules: string): boolean {
   let hostname: string;
   let port: number;
@@ -235,7 +226,7 @@ export function shouldBypassProxy(targetUrl: string, userRules: string): boolean
     hostname = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
     port = u.port ? parseInt(u.port, 10) : u.protocol === "https:" || u.protocol === "wss:" ? 443 : 80;
   } catch {
-    return false; // URL 解析不出，不 bypass（让请求正常发出，由调用方处理错误）
+    return false; // Unparseable URL: do not bypass; let caller handle the error
   }
   const noProxy = `localhost,127.0.0.1,::1,${userRules}`.toLowerCase();
   for (const rule of noProxy.split(/[,\s]/)) {
@@ -244,18 +235,18 @@ export function shouldBypassProxy(targetUrl: string, userRules: string): boolean
     const parsed = trimmed.match(/^(.+):(\d+)$/);
     const rh = parsed ? parsed[1] : trimmed;
     const rp = parsed ? parseInt(parsed[2], 10) : 0;
-    if (rp && rp !== port) continue; // 端口限定的规则，端口不匹配跳过
-    if (rh === "*") return true; // 全 bypass
+    if (rp && rp !== port) continue; // Port-scoped rule mismatch
+    if (rh === "*") return true; // Bypass all
     if (rh.includes("/")) {
-      // CIDR 网段（10.0.0.0/8）：target 必须是 IPv4 字面量
+      // CIDR range (10.0.0.0/8): target must be an IPv4 literal
       if (ipInCidr(hostname, rh)) return true;
       continue;
     }
     if (rh.startsWith("*")) {
-      // *.example.com 匹配 example.com 及子域
+      // *.example.com matches example.com and subdomains
       if (hostname === rh.slice(2) || hostname.endsWith(rh.slice(1))) return true;
     } else if (rh.startsWith(".")) {
-      // .example.com 匹配子域
+      // .example.com matches subdomains
       if (hostname.endsWith(rh)) return true;
     } else {
       if (hostname === rh) return true;
@@ -264,7 +255,7 @@ export function shouldBypassProxy(targetUrl: string, userRules: string): boolean
   return false;
 }
 
-// IPv4 点分十进制 → 无符号 32 位整数。非法格式返回 null。
+// Dotted-quad IPv4 -> unsigned 32-bit int. Returns null on invalid input.
 export function ipv4ToInt(ip: string): number | null {
   const parts = ip.split(".");
   if (parts.length !== 4) return null;
@@ -277,8 +268,8 @@ export function ipv4ToInt(ip: string): number | null {
   return n >>> 0;
 }
 
-// IPv4 CIDR 网段匹配（移植自 kelivo _matchesCidr，简化为仅 IPv4）。
-// cidr 格式 "10.0.0.0/8"；prefix 0 = 全匹配，32 = 精确 IP。
+// IPv4 CIDR range match (simplified from kelivo _matchesCidr).
+// Format "10.0.0.0/8"; prefix 0 = match all, 32 = exact IP.
 export function ipInCidr(ip: string, cidr: string): boolean {
   const ci = cidr.indexOf("/");
   if (ci < 0) return false;
@@ -293,12 +284,11 @@ export function ipInCidr(ip: string, cidr: string): boolean {
   return ((ipInt & mask) >>> 0) === ((netInt & mask) >>> 0);
 }
 
-// Bun fetch 在进程首次网络请求时快照 HTTPS_PROXY/HTTP_PROXY/NO_PROXY env 并永久锁定
-// （实测 Bun 1.3.13；1.4.0 经 scripts/proxy-behavior-smoke.ts 复核锁仍在、direct/manual 分流
-// 与错误分类正则均未漂移）。本函数在 server 启动早期（首次 fetch 前）安装拦截：
-//   - 非容器部署：清空 env 防 Bun 锁定旧代理
-//   - 容器部署（mode=env）：保留 docker 注入的 HTTPS_PROXY，让 Bun 快照它
-//   - 替换 globalThis.fetch，per-request 按当前代理状态显式传 proxy 选项
+// Bun fetch snapshots HTTPS_PROXY/HTTP_PROXY/NO_PROXY on the first request and locks them.
+// Install this interceptor early at startup before any fetch:
+//   - Non-container: clear env so Bun doesn't lock a stale proxy
+//   - Container (mode=env): preserve Docker-injected HTTPS_PROXY
+//   - Wrap globalThis.fetch to pass per-request proxy options dynamically
 export function installProxyFetchInterceptor(getProxyConfig: () => ProxyConfig): void {
   if (!RUNNING_IN_CONTAINER) {
     delete process.env.HTTPS_PROXY;
@@ -310,44 +300,28 @@ export function installProxyFetchInterceptor(getProxyConfig: () => ProxyConfig):
   }
   const originalFetch = globalThis.fetch;
   globalThis.fetch = function (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) {
-    // 调用方已显式传 proxy（如 /settings/proxy/test 端点）：尊重，不拦截
+    // Caller passed explicit proxy (e.g. /settings/proxy/test): respect without intercepting
     const explicitProxy = (init as (RequestInit & { proxy?: string }) | undefined)?.proxy;
     if (explicitProxy !== undefined) {
       return originalFetch(input, init);
     }
 
-    // ── 统一禁用 Bun 300s socket 空闲定时器(所有引擎的 LLM fetch 自动继承)─────────
-    // Bun fetch 每个 socket 默认带 BUN_CONFIG_HTTP_IDLE_TIMEOUT=300s 空闲定时器,触发即
-    // TimeoutError。思考型模型闷头想 >300s 且零字节(等响应头、无 keepalive)会被它抢先
-    // 杀掉,我们应用层看门狗(600s headerTimeoutMs / 120s STREAM_IDLE / AbortSignal.timeout)
-    // 来不及救——经 scripts/fetch-idle-timeout-smoke.ts 本地决定性实验实锤(裸 fetch 在
-    // 300032ms 被杀、timeout:0 撑过 305s)。
+    // ── Disable Bun's 300s socket idle timer (inherited by all engines) ────────
+    // Bun's default 300s idle timer kills reasoning models thinking >300s before headers.
     //
-    // 为什么敢在拦截器一刀切而非逐引擎加:我们应用层对每条 fetch 都有自己的计时(signal /
-    // AbortSignal.timeout / fetchWithTimeout),Bun 的空闲定时器对我们永远多余,禁掉它只是
-    // 把计时权完全收归我们的看门狗(单一计时源)。这正是「新引擎零负担」的收口——第三/第四
-    // 引擎的 LLM fetch 只要走 globalThis.fetch(都过本拦截器),就自动免疫,无需各自记得加。
+    // Our app-level watchdogs (headerTimeoutMs / STREAM_IDLE / AbortSignal.timeout) own all timing.
     //
-    // 两条护栏(有意为之的调用方不动):
-    //   1. 调用方显式传了 init.timeout(有限数或 false)= 自己定了空闲策略,尊重不覆盖。
-    //   2. input 是 Request 对象(常见于 Bun.serve 入站请求被转发):其 signal 是 Bun.serve
-    //      内部的,叠加 timeout:0 可能相互影响,跳过不注入。
+    // Guards: respect explicit init.timeout, and skip Request object inputs.
     const explicitTimeout = (init as (RequestInit & { timeout?: number | boolean }) | undefined)?.timeout;
     const shouldDisableIdle = !(input instanceof Request) && explicitTimeout === undefined;
     let effectiveInit = shouldDisableIdle
       ? ({ ...(init as RequestInit), timeout: 0 } as RequestInit & { timeout: number })
       : init;
 
-    // ── 请求头收口:SSE 禁压缩 + 品牌/自定义 User-Agent ────────────────────────
-    // 两件事情共享同一护栏与收口哲学(同上方 timeout:0):凡走 globalThis.fetch 的出站请求
-    // 自动免疫,新引擎零负担。护栏:Request 对象输入跳过(理由同上);各子项均"调用方显式
-    // 传值则尊重不覆盖"(??= 语义)。
-    //   1. SSE 禁压缩(accept-encoding: identity)——内测反馈(Kimi 流式"停住→哗啦一大段"):
-    //      上游/中间层若对 SSE 启用块压缩,解压端须攒满压缩块才能吐明文,逐事件 flush 失效。
-    //      SSE 语义上就不该压缩,对声明 Accept: text/event-stream 的请求显式要求 identity。
-    //   2. User-Agent(台账 §7.3)——不带显式 UA 的请求发的是 Bun 默认 "Bun/<version>",上游
-    //      把客户端认成脚本而非应用。注入生效 UA(自定义优先,否则品牌默认 RikkaHub-Desktop/
-    //      <version>)。对齐安卓:请求已自带 UA 不覆盖(某些上游对特定 UA 敏感),空设置回落默认。
+    // ── Outbound headers: disable SSE compression + branded/custom User-Agent ──
+    // Applies to all globalThis.fetch calls (skipping Request inputs; respects caller headers).
+    //   1. SSE: set accept-encoding: identity so proxies/upstreams don't buffer compressed chunks.
+    //   2. User-Agent (§7.3): inject effective UA when caller didn't set one.
     const isRequestObject = input instanceof Request;
     if (!isRequestObject) {
       const headers = new Headers(effectiveInit?.headers as HeadersInit | undefined);
@@ -372,8 +346,8 @@ export function installProxyFetchInterceptor(getProxyConfig: () => ProxyConfig):
     const cfg = getProxyConfig();
     const mode = cfg?.mode ?? "auto";
     let proxy: string | undefined;
-    // env 模式（Docker）：不注入，让 Bun 用启动时快照的 docker env。
-    // direct：强制直连。其余（auto/manual）：按当前 resolveEffectiveProxy + bypass 决定。
+    // env mode (Docker): don't inject, let Bun use snapshotted Docker env.
+    // direct: force direct. auto/manual: decide via resolveEffectiveProxy + bypass.
     if (mode !== "env" && mode !== "direct") {
       const { url } = resolveEffectiveProxy(cfg);
       if (url && !shouldBypassProxy(target, cfg?.bypassRules ?? "")) {
@@ -397,24 +371,20 @@ export function redactProxyForLog(url: string): string {
   }
 }
 
-// P1-6: 识别 fetch 错误是否疑似代理问题（ECONNREFUSED/ECONNRESET/407/CONNECT 失败等）。
-// 有代理时返回友好提示（替代泛化"请求失败：..."），无代理返回 null（走原"请求失败"逻辑）。
-// 这是横向覆盖所有 provider 流式调用的最小注入点 —— send 端点 catch 调它即可。
+// P1-6: detect whether a fetch error looks like a proxy failure (ECONNREFUSED/ECONNRESET/407/CONNECT).
+// Returns a friendly hint when a proxy is active, or null otherwise.
 export function classifyProxyError(err: unknown, cfg: ProxyConfig): string | null {
   const msg = err instanceof Error ? err.message : String(err);
   if (!/ECONNREFUSED|ECONNRESET|EPIPE|_tunnel|proxy connect|407|Unable to connect|fetch failed/i.test(msg)) {
     return null;
   }
   const { url, source } = resolveEffectiveProxy(cfg);
-  if (!url && source === "none") return null; // 无代理，是普通网络/API 问题，不冒充代理错误
-  const display = url ? redactProxyForLog(url) : "系统代理";
-  return `代理连接失败 (${display}) —— 请检查代理地址 / 端口 / 密码是否正确，或在 设置 → 网络 → 代理 中切换为「强制直连」。\n[原始错误] ${msg}`;
+  if (!url && source === "none") return null; // No proxy active; regular network/API error
+  const display = url ? redactProxyForLog(url) : "System proxy";
+  return `Proxy connection failed (${display}) — check your proxy host/port/credentials, or switch to Direct in Settings -> Network -> Proxy.\n[Original error] ${msg}`;
 }
 
-// 测试端点（供应商 / 搜索 / 图片 / 流式）共用的错误信息构造：命中代理错误给友好提示，
-// 否则用原始消息。供应商/搜索测试的请求路径与对话相同（都走 installProxyFetchInterceptor），
-// 但各自的 catch 只报"请求未能发送"，代理错误被埋没在一堆可能原因里 —— 套这层让代理问题
-// 在所有页面都给出一致的精准提示。
+// Shared error formatter for test endpoints (provider/search/image/stream): returns proxy hint if matched.
 export function friendlyRequestError(err: unknown, cfg: ProxyConfig): string {
   return classifyProxyError(err, cfg) ?? (err instanceof Error ? err.message : String(err));
 }
@@ -438,15 +408,14 @@ export function proxyStatusPayload(cfg: ProxyConfig) {
     activeUrl: displayUrl ?? null,
     source, // "manual" | "system" | "env" | "none"
     detectedSystemProxy: lastDetectedSystemProxy ?? null,
-    // 当前 mode 与容器标记，前端据此决定 UI 分支（如 containerMode 锁定 mode=env 只读）
+    // Current mode and container flag for UI branching (containerMode locks mode=env read-only)
     mode: cfg?.mode ?? "auto",
     containerMode: RUNNING_IN_CONTAINER,
-    // 实际运行端口（顺延后可能与 preferredPort 不同），前端口 Card 显示
+    // Actual listening port (may differ from preferredPort after fallback), shown in UI
     runningPort: actualServingPort ?? null,
-    // 平台默认端口(容器 8080/桌面冷门默认):设置页端口说明与输入框占位符都用它,
-    // 前端不出现写死的端口号——换默认端口只改 port-binding.ts 一处。
+    // Platform default port (container 8080 / desktop default) for UI placeholders.
     defaultPort: defaultPreferredPort(RUNNING_IN_CONTAINER),
-    // 品牌默认 UA,前端 UA 输入框占位符/重置目标(设置留空即此值)。
+    // Branded default UA for UI placeholder/reset target.
     defaultUserAgent: getDefaultUserAgent(),
   };
 }
@@ -463,8 +432,8 @@ export function normalizeProxyConfig(value: unknown): ProxyConfig {
   if (rawMode === "auto" || rawMode === "manual" || rawMode === "direct" || rawMode === "env") {
     mode = rawMode;
   } else {
-    // 旧 settings 无 mode 字段(或值非法)→ 按平台推断, 保证旧行为兼容:
-    //   有 url → manual; 无 url + 容器 → env(docker 默认); 无 url + 桌面 → auto(跟随系统)
+    // Legacy settings without valid mode -> infer by platform:
+    //   url set -> manual; no url + container -> env; no url + desktop -> auto
     if (url) mode = "manual";
     else if (RUNNING_IN_CONTAINER) mode = "env";
     else mode = "auto";
@@ -482,16 +451,13 @@ export function normalizePreferredPort(value: unknown): number | null {
   return null;
 }
 
-// ── 统一出站 fetch(全面审查 6-2)────────────────────────────────
-// 外围域(search/scrape/ln 脚本/生图/TTS/ASR/provider 测试/更新检查)此前全部裸 fetch,
-// 上游半开连接/黑洞路由时工具调用与"测试连接"永不返回,挂起的 promise 永久泄漏。
-// 统一走本包装:默认 30s 总时长超时;调用方已有 signal(生成中止等)时两者并联,
-// 任一触发即中止。流式聊天主链路(自带生成中止 signal,可合法长跑)与大文件下载
-// (进度流,总时长上限无意义)不适用本包装。
+// ── Unified outbound fetch (Audit 6-2) ───────────────────────────────────
+// Default 30s total timeout (combined with caller signal if provided) to prevent hung
+// promises on half-open/blackhole connections. Not for long-running chat streams or large downloads.
 export const DEFAULT_OUTBOUND_TIMEOUT_MS = 30_000;
 
 export interface FetchWithTimeoutInit extends RequestInit {
-  /** 总时长上限;默认 DEFAULT_OUTBOUND_TIMEOUT_MS。注意覆盖响应体读取全程,慢任务给足余量。 */
+  /** Total timeout cap; defaults to DEFAULT_OUTBOUND_TIMEOUT_MS. Covers body reads too. */
   timeoutMs?: number;
 }
 
@@ -499,23 +465,19 @@ export function fetchWithTimeout(url: string | URL, init: FetchWithTimeoutInit =
   const { timeoutMs = DEFAULT_OUTBOUND_TIMEOUT_MS, signal, ...rest } = init;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-  // 无需传 Bun timeout 键:net.ts 的 fetch 拦截器已对所有走 globalThis.fetch 的调用统一注入
-  // timeout:0(禁用 Bun 300s socket 空闲定时器),本包装的 combined 看门狗是唯一计时源。
+  // No Bun timeout key needed: the fetch interceptor already injects timeout:0 globally.
   return fetch(url, { ...rest, signal: combined });
 }
 
-/** 用空闲超时包裹一次异步读取(通常是 reader.read()):超 timeoutMs 未 settle 即 reject,
- *  让上游黑洞连接及时报错释放,而非永久悬挂。原 promise 在超时后仍挂着(JS 无法取消),
- *  但错误已向上传播,调用栈随之解开;若需真正断开底层连接,调用方在 catch 里 abort。
- *  原为 inference-engine/tool-loop 的 R3-1 能力,专题7 下沉到此供全库复用
- *  (LLM 流式读取、供应商测试流、更新包下载流)。 */
+/** Wrap an async read (typically reader.read()) with an idle timeout; rejects after timeoutMs
+ *  so blackhole upstream connections fail fast. Caller should abort in catch to close the socket. */
 export function readWithIdleTimeout<T>(read: () => Promise<T>, timeoutMs: number, errorMessage?: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | null = null;
   return Promise.race([
     read(),
     new Promise<T>((_, reject) => {
       timer = setTimeout(
-        () => reject(new Error(errorMessage ?? `流空闲超时:${Math.round(timeoutMs / 1000)}s 未收到上游数据`)),
+        () => reject(new Error(errorMessage ?? `Stream idle timeout: no data received from upstream for ${Math.round(timeoutMs / 1000)}s`)),
         timeoutMs,
       );
     }),

@@ -1,8 +1,8 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/ls.ts(v0.83.0)。schema/description/execute
-// 逐字保留(排序、目录尾 /、条目上限与截断提示文案);TUI 渲染弃用,TypeBox → OpenAI JSON Schema。
-// 挂载策略(2026-08-01):仅在 bash 不可用时作为兜底挂载(pi 默认也不挂,bash 在手时
-// ls 职责由 bash 承担,避免稀释工具面)。
+// Source: packages/coding-agent/src/core/tools/ls.ts (v0.83.0). schema/description/execute kept verbatim
+// (sorting, trailing / for dirs, entry cap and truncation notice); TUI rendering dropped, TypeBox -> OpenAI JSON Schema.
+// Mount policy (2026-08-01): mounted only as fallback when bash is unavailable (pi also omits it by default
+// when bash is available to avoid diluting the tool surface).
 
 import { readdir as fsReaddir, stat as fsStat } from "node:fs/promises";
 import nodePath from "node:path";
@@ -24,7 +24,7 @@ export interface LsToolDetails {
 
 /**
  * Pluggable operations for the ls tool.
- * PC:边界校验层从这里注入。
+ * PC: boundary validation layer is injected here.
  */
 export interface LsOperations {
   /** Check if path exists */
@@ -46,8 +46,8 @@ export interface LsToolOptions {
   operations?: LsOperations;
 }
 
-// 与 pi 原版逐字一致:无必填参数时不写 required 键(TypeBox 同样省略;
-// P3 契约对照测试按语义全等钉住,required:[] 与缺省虽等价,但移植逐字纪律优先)。
+// Matches pi verbatim: omit required key when no parameters are required (TypeBox also omits it;
+// P3 contract test asserts semantic equality, preferring verbatim parity).
 const LS_SCHEMA = {
   type: "object",
   properties: {

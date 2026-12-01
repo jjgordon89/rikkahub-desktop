@@ -1,5 +1,5 @@
-// api/handlers/conversations.ts — 会话路由（stream、batch-delete、列表/分页/搜索、单会话子路由）
-// 纪律：纯搬迁自 server.ts routeApi()；生成编排（generateAnswer 等）仍在 server.ts，经导入使用。
+// api/handlers/conversations.ts — Conversation routes (stream, batch-delete, list/pagination/search, per-conversation subroutes)
+// Rule: moved verbatim from server.ts routeApi(); generation orchestration (generateAnswer, etc.) remains imported.
 
 import type { Conversation, ConversationSnapshotEventDto, ConversationSnapshotMetaEventDto, EngineStatusEventDto, JsonValue, MessageNode, MessagePart } from "../../foundation/types";
 import type { ConversationListDto, ConversationNodesPageDto, MessageSearchResultDto, PagedResult } from "../../foundation/types";
@@ -44,8 +44,8 @@ import { resolveToolApproval } from "../../inference-engine/approval-gate";
 import { finishToolParts, stripLoadingPlaceholder } from "../../inference-engine/parts";
 
 export async function handleConversationRoutes(request: Request, url: URL, path: string): Promise<Response | null> {
-  // 列表失效事件已并入 /api/events 通道(invalidate 事件);会话详情流保持独立端点
-  // (conversations/<id>/stream)——它随切换重建,不占常驻预算的额外名额。
+  // List invalidation events are merged into /api/events (invalidate event); conversation detail stream stays a dedicated endpoint
+  // (conversations/<id>/stream) — rebuilt on switch, taking no extra persistent budget.
   if (path === "conversations/batch-delete" && request.method === "POST") {
     const body = await readJson<{ ids?: string[] }>(request);
     const ids = new Set((body.ids ?? []).map(String).filter(Boolean));
@@ -54,23 +54,23 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
     return json({ status: "deleted", deleted: ids.size });
   }
 
-  // DB-first 批1:列表读直查活库元数据(SQL 只做 WHERE+基准排序,过滤/排序/分页留在 JS
-  // 逐字复刻旧内存实现——SQLite lower()/LIKE 只处理 ASCII,与 JS toLowerCase 语义有差异)。
-  // 流式期间 updateAt 最多滞后 200ms(脏标记节流),列表场景不可感知。db 不可用时降级空列表
-  // (活库彻底损坏场景,会话功能整体不可用,与 search 端点既有降级一致)。
+  // DB-first Batch 1: list reads query live DB metadata directly;
+  // during streaming, updateAt lags by at most 200ms (dirty throttle), imperceptible in lists.
+  // Falls back to empty list if DB is unavailable (consistent with search endpoint).
+  //
   if (path === "conversations" && request.method === "GET") {
     const db = getConversationsDb();
     const metas = db ? listConversationMetas(db, state.settings.assistantId) : [];
-    // 侧边栏绿灯在生成或压缩中都点亮(内测拍板:压缩也是会话忙碌,全局视野要可见;
-    // 绿点样式/文案不区分两态,就是原来的绿灯)。detail/快照面的 isGenerating 不掺
-    // 压缩——那是"停止生成"按钮的语义,压缩取消走压缩框自己的通道。
+    // Sidebar green dot lights up during generation or compaction (compaction is also busy);
+    // detail/snapshot isGenerating excludes compaction (that drives the Stop Generation button).
+    //
     return json(metas.map((item) => toListDto(item, generating.has(item.id) || compressing.has(item.id))));
   }
-  // J 族(专题2):排序+分页全在 SQL 侧(复合索引扫描,O(页大小)),不再把该助手全部
-  // 元数据读入 JS——数千会话时列表刷新与 invalidate 风暴的单次成本与总量解耦。
-  // 旧 query 过滤参数是死代码(前端标题/内容搜索走 conversations/search 的 FTS 端点,
-  // 全仓无调用方),随本次清理移除。offset/limit 在 API 边界收敛为非负整数(SQL 绑定
-  // 不接受 NaN/负数;旧实现靠 slice 的宽容语义兜着)。
+  // Family J (Topic 2): sorting + pagination run in SQL (composite index scan, O(page size)) instead of loading all
+  // metadata into JS — decouples refresh cost from total conversation count.
+  // Legacy query filter param was dead code (frontend uses conversations/search FTS) and removed.
+  // offset/limit are clamped to non-negative integers at the API boundary.
+  //
   if (path === "conversations/paged" && request.method === "GET") {
     const rawOffset = Number(url.searchParams.get("offset") ?? "0");
     const rawLimit = Number(url.searchParams.get("limit") ?? "20");
@@ -88,18 +88,18 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
     return json(paged);
   }
   if (path === "conversations/search" && request.method === "GET") {
-    // P1-2：FTS5 trigram 索引查询（旧实现为全会话×全消息内存线性扫描，见 conversations/fts.ts）。
-    // 流式期间内存领先活库最多 200ms（脏节点节流 flush），搜索"正在生成中的最后一句"可能
-    // 晚 200ms 命中——可接受（搜索场景极少针对正在生成的内容）。
+    // P1-2: FTS5 trigram index query (replaces linear in-memory scan; see conversations/fts.ts).
+    // In-memory state leads DB by up to 200ms during streaming (dirty throttle), which is acceptable for search.
+    //
     const queryText = (url.searchParams.get("query") ?? "").trim();
     const db = getConversationsDb();
     if (!queryText || !db) return json([]);
-    // DB-first 批1:title/updateAt join 改用活库元数据(原为 state.conversations 内存 map)
+    // DB-first Batch 1: title/updateAt join uses live DB metadata instead of in-memory map
     const byId = new Map(listConversationMetas(db, state.settings.assistantId).map((meta) => [meta.id, meta]));
     const results = searchMessageFts(db, queryText)
       .flatMap((hit): MessageSearchResultDto[] => {
         const conversation = byId.get(hit.conversationId);
-        // 当前助手过滤（响应契约不变）；已删会话的残留命中防御性跳过
+        // Filter by current assistant (contract unchanged); defensively skip stale hits from deleted conversations
         if (!conversation || conversation.assistantId !== state.settings.assistantId) return [];
         return [{ nodeId: hit.nodeId, messageId: hit.messageId, conversationId: hit.conversationId, title: conversation.title, updateAt: conversation.updateAt, snippet: hit.snippet }];
       })
@@ -111,22 +111,22 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
   if (conversationStream) {
     const conversation = getConversation(conversationStream[1]);
     if (!conversation) return error("Conversation not found", 404);
-    // I-1(专题2)快照协商:客户端带上缓存快照的令牌,与当前令牌一致 → 首帧只发轻量
-    // snapshot_meta(客户端继续用缓存),大会话"切走再切回"不再整体重传。令牌不一致或
-    // 未携带 → 照常全量快照。令牌语义见 api/snapshot-negotiation.ts。
+    // I-1 (Topic 2) snapshot negotiation: if client's cached token matches current token, send lightweight
+    // snapshot_meta (client reuses cache) instead of re-sending large conversations; otherwise send full snapshot.
+    //
     const clientToken = new URL(request.url).searchParams.get("token");
     const currentToken = conversationNegotiationToken(conversation);
     const initialFrame: [string, JsonValue | object] =
       clientToken && clientToken === currentToken
         ? ["snapshot_meta", { type: "snapshot_meta", seq: Date.now(), conversationId: conversation.id, updateAt: conversation.updateAt, isGenerating: generating.has(conversation.id), negotiationToken: currentToken, serverTime: Date.now() } satisfies ConversationSnapshotMetaEventDto]
         : ["snapshot", { type: "snapshot", seq: Date.now(), conversation: toSnapshotConversationDto(conversation, generating.has(conversation.id)), serverTime: Date.now(), negotiationToken: currentToken } satisfies ConversationSnapshotEventDto];
-    // engine-status 帧是瞬态语义(重连即重置),压缩跨页/重连存活靠这份连接期快照:
-    // 压缩进行中(compressing 注册表,服务端权威)则补发状态条帧(含 startedAt,
-    // "已处理 xx秒"计时跨重连连续),切页回来即恢复显示。
+    // engine-status frames are transient (reset on reconnect); replay active compaction status on connect
+    // (including startedAt so the elapsed timer stays continuous across page switches/reconnects).
+    //
     const compressStartedAt = compressing.get(conversation.id);
-    // 域4-1:审批等待同哲学——等待中(awaitingApproval 注册表)补发琥珀态帧,侧栏/
-    // 标签双态点与"已等待 xx秒"跨切页/重连续存。压缩与审批互斥(压缩时无工具执行),
-    // 但快照逻辑各自独立判定,不互斥假设。
+    // Domain 4-1: same for awaitingApproval — replay amber status frame on connect so sidebar/tab
+    // indicator and wait timer survive reconnects. Checked independently of compaction.
+    //
     const pendingApproval = awaitingApproval.get(conversation.id);
     const statusFrames: [string, JsonValue | object][] = [];
     if (compressStartedAt) {
@@ -162,9 +162,9 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       deleteConversationsById(new Set([conversationId]));
       return new Response(null, { status: 204 });
     }
-    // messages POST 的 body 在 ensureConversation 之前读:工作区绑定是创建期属性,
-    // 必须随建档请求生效(会话首条消息才建档,事后无绑定时机)。body 只读这一次,
-    // 下方 messages 分支复用。绑定前校验工作区存在,防悬空引用。
+    // Read messages POST body before ensureConversation: workspace binding is a creation-time attribute
+    // applied on first message. Validate workspace exists before binding to avoid dangling refs.
+    //
     let messagesBody: { parts?: JsonValue[]; workspaceId?: string } | null = null;
     if (sub === "messages" && request.method === "POST") {
       messagesBody = await readJson<{ parts?: JsonValue[]; workspaceId?: string }>(request);
@@ -176,17 +176,17 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       ? ensureConversation(conversationId, messagesBody?.workspaceId ? { workspaceId: String(messagesBody.workspaceId) } : undefined)
       : getConversation(conversationId);
     if (!conversation) return error("Conversation not found", 404);
-    // DB-first:整个子路由块持有引用——translate/OCR 等长 await 期间实例不得被 sweep
-    // 清出(否则另一请求 checkout 会装出第二实例,并发修改互相丢失)。try/finally 配对。
+    // DB-first: hold working-set ref across subroute block so long awaits (translate/OCR) cannot be swept
+    // (preventing duplicate instances and lost concurrent edits). Paired with try/finally.
     checkoutConversation(conversation.id);
-    try { // 块内 300+ 行保持原缩进(纯搬迁最小 diff),与结尾 } finally 配对
+    try { // Keep original indentation (minimal diff), paired with } finally
 
-    // I-2:REST 详情保持全量(导出/分享/轮询兜底依赖完整数据),但同样附带 stamp 清单,
-    // 客户端 detail 因此永远有清单可参与后续窗口化快照的前缀合并。
+    // I-2: REST detail stays full (needed by export/share/polling) with stamp manifest for windowed merging.
+    //
     if (!sub && request.method === "GET") return json(toSnapshotConversationDto(conversation, generating.has(conversation.id), Infinity));
-    // I-2(专题2):窗口化快照的向上翻页分片。before/beforeId 双参防结构漂移:
-    // beforeId 必须仍是 before 位置的节点(快照后发生删除/截断则 409,客户端重开流
-    // 拿新快照与清单,自愈)。返回绝对下标 [max(0, before-limit), before) 的连续节点。
+    // I-2 (Topic 2): upward pagination slice for windowed snapshots. before/beforeId guard against drift
+    // (409 if node moved/deleted, prompting client resync). Returns [max(0, before-limit), before).
+    //
     if (sub === "nodes" && request.method === "GET") {
       const before = Number(url.searchParams.get("before") ?? "");
       const beforeId = url.searchParams.get("beforeId") ?? "";
@@ -206,35 +206,35 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       return json(page);
     }
     if (sub === "messages" && request.method === "POST") {
-      // 压缩互斥(审计修复):compressConversation 完成时用"压缩开始时的消息快照"整体
-      // 覆盖 conversation.messages——压缩窗口(LLM 摘要可达数十秒)内写入的新消息会被
-      // 静默吞掉。send/regenerate/edit 三写入口一律 409,复用 compress_in_progress
-      // 业务码(前端按码查 i18n,message 兜底)。auxiliary 落库防线是第二道保险。
+      // Compaction exclusion: compressConversation overwrites conversation.messages with its starting snapshot,
+      // which would swallow writes made during compaction. Reject send/regenerate/edit with 409
+      // compress_in_progress (auxiliary persist guard is the second layer).
+      //
       if (compressing.has(conversation.id)) {
-        return error("已有压缩正在进行，请稍候", 409, "compress_in_progress");
+        return error("Compaction is already in progress, please wait", 409, "compress_in_progress");
       }
       const body = messagesBody ?? {};
       const assistant = findAssistant(conversation.assistantId);
       const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
       const processedParts = applyInputRegexTransformParts((body.parts ?? []) as MessagePart[], assistant);
-      // StartOrSteer(对齐 Codex start_or_steer_turn):占用与否由服务端裁决,前端永远只管
-      // 提交。此前前端按 SSE 滞后的 isGenerating 选端点,快速连发时误判空闲走到这里,
-      // 把自己刚点火的生成掐掉(2026-09-20 用户测试 1)。
+      // StartOrSteer (aligned with Codex start_or_steer_turn): server decides busy vs idle; frontend just submits.
+      // Previously frontend picked endpoints from lagged SSE isGenerating, accidentally aborting its own active stream.
+      //
       if (generating.has(conversation.id)) {
-        // 生成中:入 FIFO(事实源:改/撤/序都作用于它)+ 推一份进 steering 通道——引擎在
-        // 下一个模型请求边界注入(对齐 Codex pending_input),编排层在同一时刻做数据层
-        // 分裂并把该项移出队列;引擎无边界可注入时它留在队列,收尾派发兜底,零丢失。
-        // 消息本体不落历史(注入/派发时才落),不中止在跑流。
+        // Busy: enqueue into FIFO (source of truth for edit/cancel/order) + push to steering channel
+        // for injection at the next model boundary; if no boundary occurs, it stays queued for post-turn dispatch.
+        //
+        // Message is not persisted until injected/dispatched; active stream is not aborted.
         const item = enqueueMessage(conversation.id, processedParts);
         pushSteeringMessage(conversation.id, item.id, processedParts);
         broadcastConversation(conversation);
         return json({ status: "queued", queued: true, id: item.id }, { status: 202 });
       }
-      // 空闲:落库用户消息并点火。上一条 ASSISTANT 若残留 pending 工具(聊天引擎审批
-      // 暂停后用户直接发新消息)标记为"用户取消",历史回放时模型看到 denied 结果而非空
-      // output——对齐安卓 commit 05c12488 finishInterruptedPendingTools。
+      // Idle: persist user message and start generation. Mark any leftover pending tools on previous ASSISTANT
+      // as cancelled so model replay sees denied instead of empty output (matches Android commit 05c12488).
+      //
       finishInterruptedPendingToolsInConversation(conversation);
-      // 直发新消息 = 用户继续对话的明确意图:解除遗留的打断冻结,新流收尾后队列恢复自动续跑。
+      // Sending a new message signals intent to continue: release any interrupt hold so queue resumes after turn.
       releaseMessageQueueHold(conversation.id);
       const userMessage = message("USER", markOcrPendingParts(processedParts, picked.model));
       bumpAnalyticsMsgCount();
@@ -246,23 +246,23 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       persistConversation(conversation);
       broadcastConversation(conversation);
       void (async () => {
-        // R2-2:续体自持引用——路由级 checkout 在 202 返回时即 release,慢 OCR(可 >60s)
-        // 期间实例可能被 sweep 清出:续体写的是孤儿对象,generateAnswer 的 checkout 从活库
-        // 装出第二实例,流式写进孤儿、persist 的却是陈旧实例(屏上看得到回答,重启后消失)。
-        // 自持覆盖续体全程(checkout 在 IIFE 首个 await 前同步执行,与路由级引用无缝衔接),
-        // working-set 不变式"持有实例期间 checkout 必返回同一实例"恢复成立。
+        // R2-2: continuation holds its own ref — route checkout releases on 202, and slow OCR (>60s)
+        // could otherwise let sweep evict the instance, causing split-brain writes.
+        //
+        //
+        //
         checkoutConversation(conversation.id);
         try {
           userMessage.parts = await attachOcrToImageParts(userMessage.parts, picked.model);
-          // 批6复审 G1:长 await 期间会话可能已被删除/被导入替换——persistConversation 是
-          // 无条件 upsert,直接落库会把已删会话连整棵消息树复活,generateAnswer 还会给僵尸
-          // 会话续写。身份比对(非仅存在性)同时防"导入同 id 会话"后陈旧实例反向覆盖。
+          // Batch 6 G1: conversation may have been deleted/replaced during long await — identity check
+          // prevents unconditional upsert from resurrecting deleted conversations or overwriting imported ones.
+          //
           if (getConversation(conversation.id) !== conversation) return;
           conversation.updateAt = Date.now();
           persistConversation(conversation);
           broadcastNodeUpdate(conversation, userNode);
-          // generateAnswer 入口同步自持引用,续体无需 await 到生成结束。入口不变式「先中止
-          // 旧流再接管」兜住 OCR 窗口内的并发点火(两条空闲直发的续体先后触发时后到者胜)。
+          // generateAnswer acquires its own ref synchronously; its abort-previous invariant handles concurrent OCR triggers.
+          //
           void generateAnswer(conversation);
         } finally {
           releaseConversation(conversation.id);
@@ -302,8 +302,8 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       return json({ status: "updated" });
     }
     if (sub === "injections" && request.method === "POST") {
-      // 专题9:会话级注入/世界书绑定(仅当助手开启 allowConversationPromptInjection 时
-      // 前端才会调用;后端不强校验开关——存下无害,生成侧只在开关开时消费)。
+      // Topic 9: per-conversation injection/lorebook binding (frontend only calls when assistant allows it;
+      // backend stores without strict gate and only consumes when enabled).
       const body = await readJson<{ modeInjectionIds?: unknown; lorebookIds?: unknown }>(request);
       const toIds = (value: unknown) => (Array.isArray(value) ? value.map((v) => String(v)) : undefined);
       const modeIds = toIds(body.modeInjectionIds);
@@ -319,19 +319,19 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       // Abort the in-flight upstream fetch. Some providers take a moment to actually close the
       // socket after `controller.abort()` returns, so we proactively flush any throttled state
       // and broadcast immediately — the UI shouldn't have to wait for the next streaming chunk.
-      // 意图 interrupted:generateAnswer 的中止分支按它冻结队列。
+      // Intent interrupted: generateAnswer abort branch holds the queue.
       abortGeneration(conversation.id, "interrupted");
       generating.delete(conversation.id);
-      // 终局三态之 Interrupted(用户问题①,对齐 Codex):停止意图支配队列——正在排队的
-      // 消息不接棒点火(否则「打断一条又开始下一条」违背停止的本意),冻结保留等用户
-      // 显式 resume。generateAnswer 的中止分支会再 hold 一次(纵深防御),此处先置是为
-      // 了覆盖「流已不在跑、队列还挂着」的边缘态(stop 幂等连点)。
+      // Interrupted terminal state (aligned with Codex): stop intent holds queued messages until
+      // explicit resume. Also set here to cover idempotent stop when stream already ended.
+      //
+      //
       holdMessageQueue(conversation.id);
       broadcastConversation(conversation);
-      // 与新消息入口对齐：用户主动停止时，也把残留的 pending tool 标记成"用户取消"，
-      // 否则下次重生成/继续时会基于一条 output 为空的 pending tool 节点继续。
-      // 对齐安卓 commit 05c12488 把 finishInterruptedPendingTools 同时用在新消息
-      // 和 stopGenerating 两条路径上。
+      // Aligned with send path: mark leftover pending tools as cancelled on user stop
+      // so next regenerate/continue does not replay empty-output pending tools (Android 05c12488).
+      //
+      //
       finishInterruptedPendingToolsInConversation(conversation);
       const lastNode = conversation.messages[conversation.messages.length - 1];
       if (lastNode) {
@@ -340,8 +340,8 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
           // Strip the loading placeholder — otherwise the user sees the typing "..." linger
           // because the placeholder part rendering doesn't depend on isGenerating.
           stripLoadingPlaceholder(msg);
-          // #59 补完:停止即终局——已执行的工具卡在此定格终点戳(applier 的终局
-          // tool_result 不会再来),飞行中未出结果的卡保持无戳由前端按孤儿卡隐藏。
+          // #59: stop is terminal — stamp finished tool cards here; in-flight cards stay unstamped for UI hiding.
+          //
           finishToolParts(msg);
           if (!msg.finishedAt) msg.finishedAt = new Date().toISOString();
         }
@@ -352,9 +352,9 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       broadcastConversation(conversation);
       return json({ status: "stopped" });
     }
-    // ── 消息发送队列(生成中补发不打断,FIFO 排队)─────────────────────────
-    // 跨引擎统一:队列只压「待触发的生成」,入队走 messages 端点的 StartOrSteer 裁决,派发由
-    // 编排层在 generateAnswer 收尾时驱动,聊天/pi 共用同一队列与同一派发点。
+    // ── Message send queue (FIFO queueing while generating) ──────────────
+    // Unified across engines: enqueued via StartOrSteer, dispatched by orchestrator on turn completion.
+    //
     if (sub === "queue/pause" && request.method === "POST") {
       pauseMessageQueue(conversation.id);
       broadcastConversation(conversation);
@@ -363,7 +363,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
     if (sub === "queue/resume" && request.method === "POST") {
       resumeMessageQueue(conversation.id);
       broadcastConversation(conversation);
-      // 恢复即尝试点火:若当前空闲,立即派发队首。
+      // Resume tries to dispatch head immediately if idle.
       if (!generating.has(conversation.id)) dispatchMessageQueue(conversation.id);
       return json({ status: "resumed" });
     }
@@ -379,18 +379,18 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       const itemId = decodeURIComponent(queueItem[1]);
       const ok = editQueuedMessage(conversation.id, itemId, (body.parts ?? []) as MessagePart[]);
       if (!ok) return error("Queue item not found", 404);
-      // 编辑使 steering 通道里的同 id 项失效(通道持的是旧内容快照)——移出通道,
-      // 编辑后的消息回到「收尾派发」路径(失去即时性,换内容正确性;对齐事实源纪律)。
+      // Editing invalidates the same-id entry in steering (stale snapshot) — remove from steering
+      // so the edited message dispatches at turn end with accurate content.
       removeSteeringMessage(conversation.id, itemId);
       broadcastConversation(conversation);
       return json({ status: "updated" });
     }
     if (sub === "voice/send" && request.method === "POST") {
-      // 语音模式:发送一条语音转写消息,并把本轮 assistant 文本回传(供 TTS 播报)。
-      // 复用消息发送队列(台账「与语音模式共用 MessageQueue」):空闲=同 send 直发,占用=入队
-      // 由收尾派发。回复通道与队列绑定——派发该排队项时登记来源,收尾交付文本;直接发则生成后读取。
+      // Voice mode: send transcribed message and return assistant text for TTS playback.
+      // Shares MessageQueue: idle sends directly; busy enqueues and delivers text via reply channel.
+      //
       if (compressing.has(conversation.id)) {
-        return error("已有压缩正在进行，请稍候", 409, "compress_in_progress");
+        return error("Compaction is already in progress, please wait", 409, "compress_in_progress");
       }
       const body = await readJson<{ parts?: JsonValue[] }>(request);
       const text = textFromParts((body.parts ?? []) as MessagePart[]).trim();
@@ -402,8 +402,8 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       const idle = !generating.has(conversation.id);
       let reply: string | null;
       if (idle) {
-        // 空闲直发(与 send 同构):用户消息落库 → 点火 → 等待生成收尾后读本条 assistant 文本。
-        // 同 send/queue-enqueue 空闲分支:直发=继续对话,解除遗留打断冻结。
+        // Idle direct send: persist user message -> generate -> read assistant text after completion.
+        // Releases any interrupt hold, same as send.
         releaseMessageQueueHold(conversation.id);
         const userMessage = message("USER", markOcrPendingParts(processedParts, picked.model));
         bumpAnalyticsMsgCount();
@@ -424,7 +424,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
             broadcastNodeUpdate(conversation, userNode);
             await generateAnswer(conversation);
             if (getConversation(conversation.id) !== conversation) return null;
-            // 读刚才生成的 assistant 消息(最后一条);abort/失败/空回复由文本为空兜成 null。
+            // Read newly generated assistant message (last); abort/failure/empty falls back to null.
             const lastNode = conversation.messages[conversation.messages.length - 1];
             const assistantMsg = lastNode?.messages?.[lastNode.selectIndex];
             const replyText = assistantMsg?.role === "ASSISTANT" ? textFromParts(assistantMsg.parts).trim() : "";
@@ -434,10 +434,10 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
           }
         })();
       } else {
-        // 生成中:入队(waitingReply 标记),等收尾派发 → 生成 → 回复通道交付文本。
-        // 刻意不推 steering 通道:语音模式要「这句话的专属回复」做 TTS 播报,轮边界
-        // 注入会把话并进在途任务、回复通道收 null(无可播报的独立回复)。语音的排队
-        // 语义 = 排队等下一轮,键盘的排队语义 = 及时注入——分道是产品语义不是遗漏。
+        // Busy: enqueue with waitingReply and await reply channel after turn dispatch.
+        // Deliberately omits steering: voice mode needs a dedicated reply for TTS rather than merging into an active turn.
+        //
+        //
         const item = enqueueMessage(conversation.id, processedParts, { waitingReply: true });
         broadcastConversation(conversation);
         reply = await waitForQueuedReply(conversation.id, item.id);
@@ -446,16 +446,16 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
     }
     if (sub === "regenerate-title" && request.method === "POST") {
       try {
-        // 手动「重新生成标题」是用户显式点的一次动作:配了快速模型就用它,没配则回退
-        // 会话模型(而非像自动生成那样静默跳过——用户点了按钮就期待有个 AI 标题)。
+        // Manual 'Regenerate title' uses fast model if configured, else falls back to conversation model.
+        //
         const title = await generateTitleForConversation(
           conversation,
           resolveFastModelId() ?? conversationModelIdFor(conversation),
         );
-        // R7-4:客户端已取消/超时断开则结果作废,不改写标题(取消语义硬保证)。
+        // R7-4: discard result if client cancelled/disconnected before completion.
         if (request.signal.aborted) return error("Client cancelled", 499);
-        // 批6复审 G1:标题生成期间会话可能已被删除——下方 persistConversation 是无条件
-        // upsert,会复活它。已删/被替换即作废。
+        // Batch 6 G1: discard if conversation was deleted/replaced during title generation.
+        //
         if (getConversation(conversation.id) !== conversation) return error("Conversation not found", 404);
         conversation.title = title;
       } catch (err) {
@@ -466,14 +466,14 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       return json({ status: "updated", title: conversation.title });
     }
     if (sub === "regenerate" && request.method === "POST") {
-      // 压缩互斥:理由见 send 入口(压缩落库覆盖期间写入)。
+      // Compaction exclusion: see send endpoint.
       if (compressing.has(conversation.id)) {
-        return error("已有压缩正在进行，请稍候", 409, "compress_in_progress");
+        return error("Compaction is already in progress, please wait", 409, "compress_in_progress");
       }
       const body = await readJson<{ messageId?: string }>(request);
-      // 2-1:对齐 send 入口——先中止进行中的旧流。否则 generateAnswer 的 generating.set
-      // 直接顶掉旧 controller,旧流成为无主流:与新流同写一个节点,或对已摘除节点持续
-      // touchStream 广播幽灵帧。UI 虽屏蔽流式中的按钮,但 API 层必须自带守卫。
+      // 2-1: abort any active stream first so old stream cannot become orphaned and write ghost frames.
+      //
+      //
       abortGeneration(conversation.id, "replaced");
       generating.delete(conversation.id);
       finishInterruptedPendingToolsInConversation(conversation);
@@ -486,11 +486,11 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
           const targetNode = conversation.messages[nodeIndex];
           const targetMsg = targetNode.messages.find((m) => m.id === body.messageId);
           if (targetMsg?.role === "ASSISTANT") {
-            // 对齐安卓 regenerateAtMessage:重新生成 ASSISTANT = 在原 node 追加新分支,
-            // 旧回复保留(前端 < 2 / 2 > 切换器生效)。截断到该 node(含)丢弃其后所有 node,
-            // 保证组装 API 历史时上下文 = [0..nodeIndex-1]——新空分支会被
-            // appendAssistantApiMessages.flushAssistant 跳过,旧分支不在 selectIndex 不被取到,
-            // 等价于安卓的 messageRange = 0..<nodeIndex;同时避免"新回复 + 旧后续脱节"。
+            // Aligned with Android regenerateAtMessage: regenerating ASSISTANT appends a new branch on the same node
+            // (preserving old reply for <2/2> switcher) and truncates subsequent nodes.
+            //
+            //
+            //
             conversation.messages = conversation.messages.slice(0, nodeIndex + 1);
             const assistant = findAssistant(conversation.assistantId);
             const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
@@ -499,7 +499,7 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
             targetNode.selectIndex = targetNode.messages.length - 1;
             regenerateAtNodeId = targetNode.id;
           } else {
-            // USER 重新生成:截断到该 USER node(含),丢弃后续 assistant(行为不变)。
+            // USER regenerate: truncate to this USER node (inclusive), discarding subsequent assistant.
             truncateConversationForRegenerate(conversation, body.messageId);
           }
         } else {
@@ -524,8 +524,8 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       node.selectIndex = nextIndex;
       conversation.updateAt = Date.now();
       persistConversation(conversation);
-      // I-2:老节点内容变化必须走按 id 寻址的 node_update——窗口化快照的清单比对
-      // 只能发现"变了",节点本体靠这帧送达已加载它的客户端。
+      // I-2: edits to older nodes must push id-addressed node_update for windowed clients.
+      //
       broadcastNodeUpdate(conversation, node);
       broadcastConversation(conversation);
       return json({ status: "updated" });
@@ -547,22 +547,22 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       if (!changed) return error("Message not found", 404);
       conversation.updateAt = Date.now();
       persistConversation(conversation);
-      // I-2:删的是节点内某个分支(节点留存)时,同样按 id 推 node_update(理由同分支切换)。
-      // 整节点消失是结构变化,由快照清单比对捕获,无需单帧。
+      // I-2: deleting a branch within a surviving node also pushes id-addressed node_update.
+      //
       if (survivingChangedNode) broadcastNodeUpdate(conversation, survivingChangedNode);
       broadcastConversation(conversation);
       return json({ status: "deleted" });
     }
     const messageEdit = sub.match(/^messages\/([^/]+)\/edit$/);
     if (messageEdit && request.method === "POST") {
-      // 压缩互斥:理由见 send 入口(压缩落库覆盖期间写入)。
+      // Compaction exclusion: see send endpoint.
       if (compressing.has(conversation.id)) {
-        return error("已有压缩正在进行，请稍候", 409, "compress_in_progress");
+        return error("Compaction is already in progress, please wait", 409, "compress_in_progress");
       }
       const body = await readJson<{ parts?: JsonValue[] }>(request);
-      // 2-1:对齐 send 入口——先中止进行中的旧流。否则 generateAnswer 的 generating.set
-      // 直接顶掉旧 controller,旧流成为无主流:与新流同写一个节点,或对已摘除节点持续
-      // touchStream 广播幽灵帧。UI 虽屏蔽流式中的按钮,但 API 层必须自带守卫。
+      // 2-1: abort any active stream first so old stream cannot become orphaned and write ghost frames.
+      //
+      //
       abortGeneration(conversation.id, "replaced");
       generating.delete(conversation.id);
       finishInterruptedPendingToolsInConversation(conversation);
@@ -573,14 +573,14 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       const msg = node.messages.find((item) => item.id === messageId)!;
       const assistant = findAssistant(conversation.assistantId);
       const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
-      // 边界断言：body.parts 来自前端，契约即 UIMessagePart[]
+      // Boundary assertion: body.parts from frontend matches UIMessagePart[]
       const editedParts = msg.role === "USER"
         ? applyInputRegexTransformParts((body.parts ?? msg.parts) as MessagePart[], assistant)
         : (body.parts ?? msg.parts) as MessagePart[];
-      // 对齐安卓 ChatService.editMessage:编辑不覆盖原文,而是在同一节点追加新分支并
-      // 选中——旧版本保留,气泡下出现 <1/2> 切换器。USER 编辑沿用 PC 一步式语义
-      // (等价安卓的 编辑+重新发送 两步):截断后续并重新生成;ASSISTANT 编辑对齐安卓,
-      // 只加分支,不截断后续、不重新生成。
+      // Aligned with Android ChatService.editMessage: append a new branch instead of overwriting.
+      // USER edit truncates subsequent nodes and regenerates; ASSISTANT edit only adds a branch.
+      //
+      //
       const edited = message(msg.role, markOcrPendingParts(editedParts, picked.model), msg.modelId);
       node.messages.push(edited);
       node.selectIndex = node.messages.length - 1;
@@ -590,16 +590,16 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       }
       conversation.updateAt = Date.now();
       persistConversation(conversation);
-      // I-2:被编辑节点按 id 推 node_update(理由同分支切换);其后的截断由快照清单捕获。
+      // I-2: push id-addressed node_update for edited node; subsequent truncation is caught by manifest.
       broadcastNodeUpdate(conversation, node);
       broadcastConversation(conversation);
       if (msg.role === "USER") {
         void (async () => {
-          // R2-2:同 messages POST 续体——自持引用覆盖 OCR 全程,防实例被 sweep 后分叉。
+          // R2-2: hold own ref across OCR continuation (same as messages POST).
           checkoutConversation(conversation.id);
           try {
             edited.parts = await attachOcrToImageParts(edited.parts, picked.model);
-            // 批6复审 G1:同 messages POST 续体——会话已删/被替换时丢弃结果,防复活。
+            // Batch 6 G1: discard if conversation was deleted/replaced during OCR.
             if (getConversation(conversation.id) !== conversation) return;
             conversation.updateAt = Date.now();
             persistConversation(conversation);
@@ -627,11 +627,11 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       persistConversation(conversation);
       broadcastConversation(conversation);
       void (async () => {
-        // R2-2:续体自持引用(流式翻译可长于 60s sweep 闲置期),理由同 messages POST 续体。
+        // R2-2: hold own ref across streaming translation (may exceed 60s sweep idle window).
         checkoutConversation(conversation.id);
         try {
-          // 翻译模型未配置(AUTO 哨兵)或已删除 → 回退会话模型。同标题/建议的口径:
-          // 绝不把哨兵交给 findModel(它兜底猜 gpt-4o-mini,服务商不提供就必 400)。
+          // Unconfigured/deleted translation model -> fall back to conversation model (never pass sentinel to findModel).
+          //
           const translationModelId = modelExists(state.settings.translateModeId)
             ? state.settings.translateModeId
             : conversationModelIdFor(conversation);
@@ -654,9 +654,9 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
               ? { translation_options: { source_lang: "auto", target_lang: englishLanguageName(targetLanguage) } }
               : undefined,
             stream: !useQwenMt,
-            // 2-3:onDelta 只改内存 + 33ms 节流的单节点广播。原先每个 token 都
-            // persistConversation(全表删插)+saveState(全量序列化)+broadcastConversation
-            // (全量快照帧),长会话流式翻译=每秒几十次全表重写,事件循环被持续占用。
+            // 2-3: onDelta updates memory + 33ms throttled node broadcast (instead of full DB rewrite per token).
+            //
+            //
             onDelta: (delta) => {
               streamedTranslation += delta;
               msg.translation = streamedTranslation || "正在翻译...";
@@ -668,16 +668,16 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
             },
           });
         } catch (err) {
-          msg.translation = `翻译失败：${err instanceof Error ? err.message : String(err)}`;
+          msg.translation = `Translation failed: ${err instanceof Error ? err.message : String(err)}`;
         } finally {
-          // 2-3:落库收口到 finally 一次。同时修复原缺陷:非流式路径(Qwen-MT)与失败
-          // 路径的 translation 从未 persistConversation,重启即丢。
-          // 批6复审 G1:会话在翻译期间被删除/被导入替换时跳过落库,防无条件 upsert 复活。
+          // 2-3: persist once in finally (also fixes non-streaming Qwen-MT and failure paths not persisting).
+          //
+          // Batch 6 G1: skip persist if conversation was deleted/replaced during translation.
           if (getConversation(conversation.id) === conversation) {
             conversation.updateAt = Date.now();
             persistConversation(conversation);
-            // I-2:终帧按 id 推 node_update——33ms 节流可能吞掉最后一段流式增量,且
-            // 窗口化客户端上翻译的老节点只能靠这帧拿到最终文本。
+            // I-2: push final id-addressed node_update so throttled tail and windowed clients get final text.
+            //
             broadcastNodeUpdate(conversation, node);
             broadcastConversation(conversation);
           }
@@ -688,38 +688,38 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
     }
     if (sub === "compress" && request.method === "POST") {
       const body = await readJson<{ additionalPrompt?: string; targetTokens?: number; keepRecentMessages?: number }>(request);
-      // 并发防线:前端 busy 互斥是组件态(切页即失忆),服务端必须自带守卫——两个压缩
-      // 并发改写同一会话是数据竞争。
+      // Concurrency guard: server must reject overlapping compactions on the same conversation.
+      //
       if (compressing.has(conversation.id)) {
-        return error("已有压缩正在进行，请稍候", 409, "compress_in_progress");
+        return error("Compaction is already in progress, please wait", 409, "compress_in_progress");
       }
-      // 2-1:对齐 send 入口——先中止进行中的旧流。否则 generateAnswer 的 generating.set
-      // 直接顶掉旧 controller,旧流成为无主流:与新流同写一个节点,或对已摘除节点持续
-      // touchStream 广播幽灵帧。UI 虽屏蔽流式中的按钮,但 API 层必须自带守卫。
-      // 意图 replaced:压缩是用户的下一步操作,不是「让这轮停下别再动」,队列不冻结。
+      // 2-1: abort any active stream first so old stream cannot become orphaned and write ghost frames.
+      //
+      //
+      // Intent replaced: compaction is a next user action, not a stop, so queue is not held.
       abortGeneration(conversation.id, "replaced");
       generating.delete(conversation.id);
       finishInterruptedPendingToolsInConversation(conversation);
-      // 压缩状态服务端权威(内测反馈:切页回来"过程条消失",误以为压缩被取消):
-      // 开始/结束广播 engine-status(对话模式 UI 压缩从此与工作区引擎压缩同一状态条),
-      // compressing 集合供 SSE 连接期补发快照(engine-status 帧瞬态,重连即重置)。
+      // Server-authoritative compaction status: broadcast engine-status and track in compressing registry
+      // so SSE reconnects restore the progress bar.
+      //
       const compressStartedAt = Date.now();
       compressing.set(conversation.id, compressStartedAt);
       broadcastEngineStatus(conversation.id, { busy: true, phase: "compacting", startedAt: compressStartedAt });
-      broadcastList(); // 侧边栏绿灯即时点亮(列表 isGenerating 含压缩中)
+      broadcastList(); // Light up sidebar green dot immediately (list isGenerating includes compacting)
       try {
-        // P5:手动压缩优先走引擎原生 compaction——压引擎记忆(它才决定发给上游的
-        // 上下文),UI 历史不动。targetTokens/keepRecentMessages 是 UI 历史压缩的参数,
-        // 对引擎压缩无意义,只透传 additionalPrompt 作自定义指示。
-        // 压缩路由收编:经注册表分发(与生成路由同源),每个引擎自带压缩机制;
-        // 命中引擎无 compact 能力(chat)或工作区不可用(pi 不命中、落 chat 兜底)
-        // 返回 null → 回落 UI 历史压缩,与生成路由降级一致。engine 报真实命中引擎。
+        // P5: manual compaction prefers engine-native compaction (compacts engine context, leaving UI history intact).
+        // Dispatches via engine registry; returns null on chat or unavailable workspace -> falls back to UI compaction.
+        //
+        //
+        //
+        //
         const engineResult = await compactEngineConversation(conversation, String(body.additionalPrompt ?? ""), request.signal);
         if (engineResult) {
           return json({ status: "compressed", engine: engineResult.engine, summaries: [engineResult.summary] });
         }
-        // R7-4:透传 request.signal——客户端取消(压缩框取消键)后,compressConversation
-        // 在分块间与落库前检查,保证取消后不改写会话。
+        // R7-4: pass request.signal so client cancel aborts before persisting.
+        //
         const summaries = await compressConversation(
           conversation,
           String(body.additionalPrompt ?? ""),
@@ -729,21 +729,21 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
         );
         return json({ status: "compressed", summaries });
       } catch (err) {
-        // 用户中止(请求 signal 断)是正常路径不是故障:静默吞掉,不写错误中心、不刷全局
-        // toast——前端的取消 feedback 在发起侧(取消键/Esc 的 toast.info)。其余错误照常上浮。
+        // User abort is normal, not an error: swallow silently without error center or error toast.
+        //
         if (err instanceof DOMException && err.name === "AbortError") {
           return json({ status: "aborted" });
         }
-        // CodedError 透传业务码,前端按码查 i18n 文案(message 兜底,通道见 foundation/errors)。
+        // Forward CodedError code for frontend i18n lookup (message as fallback; see foundation/errors).
         const errorCode = err instanceof CodedError ? err.errorCode : undefined;
         return error(err instanceof Error ? err.message : String(err), 400, errorCode);
       } finally {
         compressing.delete(conversation.id);
-        // 与工作区路径 orchestrator 的 finally busy:false 重复广播,幂等无害。
+        // Duplicate busy:false with workspace orchestrator finally is idempotent and harmless.
         broadcastEngineStatus(conversation.id, { busy: false });
-        broadcastList(); // 绿灯熄灭
-        // 压缩窗口关闭 → 排队消息接续派发(派发在压缩期间被 dispatchMessageQueue 的
-        // compressing 门拦住,这里是解锁后的唯一续跑点;门控条件不满足时幂等空转)。
+        broadcastList(); // Turn off green dot
+        // Compaction finished -> resume dispatching queued messages (was gated by compressing).
+        //
         dispatchMessageQueue(conversation.id);
       }
     }
@@ -752,18 +752,18 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       const messageId = String(body.messageId ?? "");
       const nodeIndex = conversation.messages.findIndex((node) => node.messages.some((msg) => msg.id === messageId));
       if (nodeIndex < 0) return error("Message not found", 404);
-      // 节点必须换新 id:pc_message_node.id 是全局主键,沿用源节点 id 会让 upsert 的
-      // ON CONFLICT 把源会话的节点行改挂到分支名下(源会话从 DB 重载后变空)。对齐 Android
-      // forkConversationAtMessage 的 Uuid.random() 行为;消息 id 与 Android 一致保留。
+      // Nodes must get new ids (pc_message_node.id is global PK; reusing source ids steals rows via ON CONFLICT).
+      // Matches Android forkConversationAtMessage Uuid.random(); message ids are preserved.
+      //
       const forkedNodes = (JSON.parse(JSON.stringify(conversation.messages.slice(0, nodeIndex + 1))) as MessageNode[])
         .map((node) => ({ ...node, id: id() }));
       const forkId = id();
       const fork: Conversation = {
         ...JSON.parse(JSON.stringify(conversation)),
         id: forkId,
-        // 标题「(N) 序号 + 防叠加」(对齐 APP 458c16df/95fed05e):同助手下取首个空闲
-        // 序号,源标题带 (N) 尾缀时递增而非再套。空闲判定以活库元数据为准——驻留内存的
-        // 脏标题最多滞后一次节流窗口(200ms),fork 是离散用户动作,撞名概率可忽略。
+        // Title '(N)' numbering without stacking (matches APP 458c16df/95fed05e): pick first free index
+        // under the same assistant using live DB metadata.
+        //
         title: forkConversationTitle(
           conversation.title,
           new Set((getConversationsDb() ? listConversationMetas(getConversationsDb()!, conversation.assistantId) : []).map((meta) => meta.title)),
@@ -772,10 +772,10 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
         isPinned: false,
         createAt: Date.now(),
         updateAt: Date.now(),
-        // P7:压缩记录随上方深拷贝整体复制;切点消息不在 fork 前缀内的记录,编码器按
-        // "切点在场"自校验自动跳过,fork 无需感知压缩语义(P5 的 jsonl 副本复制随层退役)。
+        // P7: compaction records are deep-copied above; encoder skips records whose cut point is outside fork prefix.
+        //
       };
-      registerConversation(fork); // fork 树复制自内存源会话,内存即权威
+      registerConversation(fork); // Fork tree copied from in-memory source; memory is authoritative
       persistConversation(fork);
       broadcastList();
       return json({ conversationId: fork.id });
@@ -823,18 +823,18 @@ export async function handleConversationRoutes(request: Request, url: URL, path:
       conversation.updateAt = Date.now();
       persistConversation(conversation);
       broadcastConversation(conversation);
-      // P3(方案 §4.4):审批内化后优先送达在途等待者(approval-gate 汇合),生成保持
-      // 在跑,execute 原地放行/拒绝——不走"暂停→重触发续跑"。
-      // 审批旁路判定收编(原 B-2 登记点):无等待者时"是否重触发"改问注册表的
-      // resumeSemantics,不再以"工作区可用"旁路推断引擎——与生成路由同源,第三引擎
-      // 接入时本端点自动跟随其声明的语义。run-and-suspend 引擎(pi)即使无等待者
-      // (生成已死的孤儿审批:重启/停止后才点卡)也只记录状态:该类引擎无续跑模型,
-      // 重触发会向引擎记忆重复注入末条用户消息;引擎侧悬空 toolCall 由 pi 在下轮
-      // 请求时自愈(pi/packages/ai transform-messages 注入合成空结果)。
+      // P3 (spec §4.4): deliver approval to in-flight waiter first (approval-gate) so generation stays alive.
+      // Without a waiter, consult engine registry's resumeSemantics: run-and-suspend engines (pi) only record
+      // state (re-triggering would duplicate the last user message; dangling toolCalls self-heal next turn).
+      //
+      //
+      //
+      //
+      //
       const consumed = resolveToolApproval(conversation.id, String(body.toolCallId ?? ""), {
         approved: body.approved === true,
         ...(body.reason ? { reason: String(body.reason) } : {}),
-        // ask_user:把答复载荷一并送达在途等待者(pi 引擎 execute 据此把答案回灌模型)。
+        // ask_user: forward answer payload to in-flight waiter so pi engine feeds it back to the model.
         ...(body.answer != null ? { answer: String(body.answer) } : {}),
       });
       if (consumed || resolveEngineForConversation(conversation).resumeSemantics === "run-and-suspend") {

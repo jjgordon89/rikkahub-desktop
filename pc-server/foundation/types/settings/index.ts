@@ -9,7 +9,7 @@ import type { StorageConfig } from "./storage-config";
 import type { ToolConfig } from "./tool-config";
 import type { VoiceConfig } from "./voice-config";
 
-/** 聚合 Settings 接口。state.json 的序列化格式由它保证，新增/拆分 slice 时不可删除或重命名字段。 */
+/** Aggregated Settings interface. Guarantees the state.json serialization format; do not delete or rename fields when adding or splitting slices. */
 export interface Settings
   extends AppConfig,
     ModelConfig,

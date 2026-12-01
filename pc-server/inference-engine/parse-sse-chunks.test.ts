@@ -1,22 +1,22 @@
-// parseSseChunks 单测(批次六 R3-7):SSE 规范允许一个事件的 data 跨多行,join 后才是
-// 完整载荷。回归点:跨行 JSON 此前被无条件按行再拆,每行解析失败被调用方容错吞掉,
-// 内容整段静默丢失;单行载荷与"同一 block 塞多个单行 JSON 事件"的不规范上游行为不变。
+// parseSseChunks unit tests (Batch 6 R3-7): SSE spec allows a single event's data to span multiple lines; joining yields
+// the full payload. Regression: multi-line JSON was previously split line-by-line unconditionally, causing callers to swallow parse failures
+// and silently drop content; single-line payloads and non-standard upstreams packing multiple single-line JSON events in one block remain unchanged.
 import { describe, expect, test } from "bun:test";
 
 import { parseSseChunks } from "./providers";
 
 describe("parseSseChunks", () => {
-  test("单行 data:逐块解析,行为不变", () => {
+  test("single-line data: parsed per block unchanged", () => {
     const text = 'data: {"a":1}\n\ndata: {"b":2}\n\n';
     expect(parseSseChunks(text)).toEqual(['{"a":1}', '{"b":2}']);
   });
 
-  test("[DONE] 原样透传", () => {
+  test("passes [DONE] through unchanged", () => {
     const text = 'data: {"a":1}\n\ndata: [DONE]\n\n';
     expect(parseSseChunks(text)).toEqual(['{"a":1}', "[DONE]"]);
   });
 
-  test("跨行 data(美化 JSON):join 后整体返回,可被 JSON.parse", () => {
+  test("multi-line data (pretty JSON): joined and returned whole for JSON.parse", () => {
     const pretty = '{\n  "choices": [\n    {"delta": {"content": "hi"}}\n  ]\n}';
     const text = pretty.split("\n").map((line) => `data: ${line}`).join("\n") + "\n\n";
     const chunks = parseSseChunks(text);
@@ -24,23 +24,23 @@ describe("parseSseChunks", () => {
     expect(JSON.parse(chunks[0]!)).toEqual({ choices: [{ delta: { content: "hi" } }] });
   });
 
-  test("同一 block 多个单行 JSON 事件(不规范上游):退回逐行拆分", () => {
+  test("multiple single-line JSON events in one block (non-standard upstream): falls back to line splitting", () => {
     const text = 'data: {"a":1}\ndata: {"b":2}\n\n';
     expect(parseSseChunks(text)).toEqual(['{"a":1}', '{"b":2}']);
   });
 
-  test("CRLF 事件分隔(\\r\\n\\r\\n,HTTP 规范允许):照常逐事件解析", () => {
-    // 内测反馈(Kimi 流式卡顿排查)回归:旧 /\n\n+/ 对 CRLF 流整段切不开,
-    // 全部内容攒到流结束才兜底解析(表现为"停住→哗啦一大段")。
+  test("CRLF event delimiter (\\r\\n\\r\\n, allowed by HTTP spec): parsed per event", () => {
+    // Beta feedback regression (Kimi streaming stall): old /\n\n+/ failed to split CRLF streams,
+    // buffering everything until stream end before fallback parsing (appearing as stall -> big dump).
     const text = 'data: {"a":1}\r\n\r\ndata: {"b":2}\r\n\r\ndata: [DONE]\r\n\r\n';
     expect(parseSseChunks(text)).toEqual(['{"a":1}', '{"b":2}', "[DONE]"]);
   });
 });
 
-describe("readOpenAiStream 读循环分帧(CRLF 回归)", () => {
-  test("CRLF 上游逐事件即时产出,不攒到流尾", async () => {
-    // 门闩机制:第一个事件必须在流未结束时就被解析并回调,才会放行第二个 chunk。
-    // 若回归为"攒 buffer 到流尾",gate 永不放行 → 用例超时失败,信号明确。
+describe("readOpenAiStream read loop framing (CRLF regression)", () => {
+  test("CRLF upstream yields each event immediately without buffering to EOF", async () => {
+    // Gate mechanism: first event must be parsed and delivered before stream ends to release the second chunk.
+    // If regressed to buffering until EOF, gate never opens -> test times out with a clear signal.
     const { readOpenAiStream } = await import("./providers");
     const arrived: string[] = [];
     let releaseSecond!: () => void;
@@ -48,9 +48,9 @@ describe("readOpenAiStream 读循环分帧(CRLF 回归)", () => {
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
-        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"第一段"}}]}\r\n\r\n'));
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"first chunk"}}]}\r\n\r\n'));
         await gate;
-        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"第二段"}}]}\r\n\r\ndata: [DONE]\r\n\r\n'));
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"second chunk"}}]}\r\n\r\ndata: [DONE]\r\n\r\n'));
         controller.close();
       },
     });
@@ -60,10 +60,10 @@ describe("readOpenAiStream 读循环分帧(CRLF 回归)", () => {
         releaseSecond();
       }
     });
-    expect(arrived).toEqual(["第一段", "第二段"]);
+    expect(arrived).toEqual(["first chunk", "second chunk"]);
   }, 10_000);
 
-  test("CRLF 分隔与空 data 行过滤", () => {
+  test("CRLF delimiter and empty data line filtering", () => {
     const text = 'data: {"a":1}\r\ndata:\r\n\r\n\r\n';
     expect(parseSseChunks(text)).toEqual(['{"a":1}']);
   });

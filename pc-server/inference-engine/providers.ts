@@ -1,6 +1,6 @@
-// inference-engine/providers.ts — LLM Provider 流式实现与解析辅助
-// 纪律：负责 Provider HTTP 调用、流式解析、工具循环；不直接写 state.json / SQLite / SSE。
-// 临时反向依赖 server.ts：本文件仍从 server.ts import 尚未拆出的辅助函数。
+// inference-engine/providers.ts — LLM provider streaming implementation and parsing helpers
+// Discipline: handles provider HTTP calls, stream parsing, and tool loops; never writes state.json / SQLite / SSE directly.
+// Temporary reverse dependency on server.ts: still imports helper functions not yet extracted from server.ts.
 
 import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import type { Assistant, JsonValue, Message, Provider, ApiMessage, ClaudeStreamRoundResult, GoogleStreamRoundResult, ToolPart } from "../foundation/types";
@@ -25,49 +25,49 @@ import { touchStream } from "../api/sse";
 import { MAX_TOOL_STEPS, mergeTokenUsage, runStreamingToolLoop, toolCallContext, STREAM_IDLE_TIMEOUT_MS, type ProviderRoundAdapter, type NormalizedToolCall } from "./tool-loop";
 export { mergeTokenUsage } from "./tool-loop";
 
-// P1-5:工具循环骨架迁至 tool-loop.ts,这里重导出维持既有导入方。
+// P1-5: Tool loop skeleton moved to tool-loop.ts; re-exported here for existing importers.
 export { MAX_TOOL_STEPS, toolCallContext };
 
-/** 流内上游错误(Claude error 事件 / Gemini promptFeedback.blockReason)。
- *  全面审查 3-1:SSE 帧解析的容错 catch 必须放行"真实上游错误"、只吞 malformed
- *  fragment——用类型判别替代字符串前缀匹配(前缀匹配曾把 Anthropic 的
- *  overloaded/rate_limit 错误当碎片吞掉,残缺回答被当正常完成落库)。 */
+/** In-stream upstream error (Claude error event / Gemini promptFeedback.blockReason).
+ *  Audit 3-1: SSE frame parsing catch blocks must rethrow real upstream errors and only swallow
+ *  malformed fragments — use instanceof instead of string prefix matching (prefix matching once
+ *  swallowed Anthropic overloaded/rate_limit errors as fragments, saving truncated replies as complete). */
 export class UpstreamStreamError extends Error {}
 
-/** 上游非 2xx 统一报文(B:404 形态诊断)。404 几乎总是「URL 打错了地方」——Base URL
- *  缺/多路径段(最常见漏 /v1)、chatCompletionsPath 拼写、中转平台改版,或模型 ID 不存在
- *  (Anthropic 的 model not_found 也走 404)。这类错误的响应正文往往是一页 HTML 或空串,
- *  毫无线索,故报文带上最终请求 URL 让用户一眼定位;其他状态码语义清晰(401/403 鉴权、
- *  429 限流、400 参数),厂商正文自带解释,保持原样拼接。 */
+/** Unified message for non-2xx upstream responses (with 404 URL diagnostics). A 404 is almost
+ *  always a wrong URL — missing/extra Base URL path segments (commonly missing /v1), typo in
+ *  chatCompletionsPath, proxy API changes, or unknown model ID (Anthropic model not_found also
+ *  returns 404). Response bodies are often HTML or empty, so include the final request URL.
+ *  Other status codes (401/403 auth, 429 rate limit, 400 params) have clear vendor bodies. */
 export function upstreamHttpError(providerItem: Provider, url: string, status: number, bodyText: string): Error {
   const body = bodyText.slice(0, 500);
   if (status !== 404) return new Error(`${providerItem.name} ${status}: ${body}`);
   return new Error(
-    `${providerItem.name} 404: 接口路径不存在。实际请求 URL: ${url}\n` +
-      `请检查 Base URL 形态(是否缺少或多了 /v1 等路径段)与模型 ID 是否存在。${body ? `\n${body}` : ""}`,
+    `${providerItem.name} 404: Endpoint not found. Request URL: ${url}\n` +
+      `Check your Base URL (whether a path segment like /v1 is missing or duplicated) and verify the model ID exists.${body ? `\n${body}` : ""}`,
   );
 }
 
-// models.dev 开源模型目录缓存 —— 用于查询模型的最大上下文窗口,显示在对话统计行
-// (分子 = 当前上下文 = promptTokens,分母 = 模型 contextLimit)。
-// 数据源 https://models.dev/api.json,缓存到 pc-data,1 天 TTL,fetch 失败降级为空(不报错)。
-// 策略参考 opencode 的 models-dev.ts:磁盘缓存 + 原子写(tmp→rename)+ 失败用旧缓存。
+// models.dev open-source model catalog cache — used to look up max context window for the chat stats bar
+// (numerator = current context = promptTokens, denominator = model contextLimit).
+// Source: https://models.dev/api.json, cached in pc-data with 1-day TTL; fetch failures degrade to empty.
+// Strategy follows opencode models-dev.ts: disk cache + atomic write (tmp -> rename) + stale fallback on error.
 const MODELS_DEV_URL = "https://models.dev/api.json";
-const MODELS_DEV_TTL_MS = 24 * 60 * 60 * 1000; // 1 天
-// 6-2:辅助流(标题/翻译/建议/压缩)总时长硬上限。任务输出可长(压缩长会话分钟级),
-// 给 10 分钟余量——目的只是防上游黑洞导致 promise 永挂,不是节奏控制。
+const MODELS_DEV_TTL_MS = 24 * 60 * 60 * 1000; // 1 day
+// 6-2: Hard total timeout for auxiliary streams (title/translation/suggestions/compaction).
+// Outputs can be long (minutes for long-session compaction), so 10 min prevents hung promises.
 const AUX_STREAM_TIMEOUT_MS = 600_000;
 export let modelsDevCache: Record<string, any> | null = null;
 let modelsDevLoading: Promise<void> | null = null;
 
-// 启动时 fire-and-forget 触发(见文件末尾),之后内存命中。失败只打日志,绝不抛。
-// force=true 时跳过磁盘 TTL 检查、总是拉最新(用于"获取模型列表"等用户主动想试新模型的场景)。
+// Triggered fire-and-forget at startup (see end of file), then served from memory. Logs on failure, never throws.
+// When force=true, skips disk TTL and always fetches fresh data (e.g. user-initiated "Fetch models").
 export async function loadModelsDev(force = false): Promise<void> {
-  // 正在加载 → 复用(避免并发 fetch);非强制且内存已有 → 复用。
+  // Reuse in-flight load (avoid concurrent fetch) or existing in-memory cache when not forced.
   if (modelsDevLoading) return modelsDevLoading;
   if (!force && modelsDevCache !== null) return Promise.resolve();
   modelsDevLoading = (async () => {
-    // 1. 磁盘缓存未过期且非强制 → 直接用(force 时跳过,总是拉最新)
+    // 1. Use fresh disk cache when not forced
     if (!force) {
       try {
         const stat = statSync(MODELS_DEV_CACHE_PATH);
@@ -76,16 +76,16 @@ export async function loadModelsDev(force = false): Promise<void> {
           return;
         }
       } catch {
-        // 无缓存文件或损坏 → 继续 fetch
+        // Missing or corrupt cache file -> proceed to fetch
       }
     }
-    // 2. fetch(超时 10s)
+    // 2. fetch (10s timeout)
     try {
       const res = await fetch(MODELS_DEV_URL, { signal: AbortSignal.timeout(10_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const text = await res.text();
       const parsed = JSON.parse(text) as Record<string, any>;
-      // 3. 原子写:tmp → rename,避免半截文件
+      // 3. Atomic write: tmp -> rename to avoid partial files
       const tmp = `${MODELS_DEV_CACHE_PATH}.${process.pid}.tmp`;
       try {
         writeFileSync(tmp, text);
@@ -111,13 +111,13 @@ export async function loadModelsDev(force = false): Promise<void> {
   return modelsDevLoading;
 }
 
-// 模型极限查表已迁至 model-providers/model-limits.ts(按端点身份取值 + 输出上限自洽性
-// 校验)。此前这里按"provider type + 名字搜全目录"命中第一个,决定统计行分母时无害,
-// 成为出站 max_tokens 来源后就是硬 400 的来源(2026-09-09 智谱 GLM-5.3 报障)。
-// 本文件保留 fillContextLimit —— 它是 usage 回填,依赖 findModel/modelsDevCache。
+// Model limit lookup moved to model-providers/model-limits.ts (endpoint-scoped lookup + output cap
+// consistency check). Previously, first-match search by provider type + name was harmless for the
+// stats denominator, but caused hard 400s when used for outbound max_tokens (2026-09-09 Zhipu GLM-5.3).
+// fillContextLimit stays here as a usage backfill helper relying on findModel/modelsDevCache.
 
-// 给 message.usage 填充 contextLimit(基于 msg.modelId 查 models.dev)。cache 未加载或
-// 匹配不到时填 null(降级:前端只显示分子)。已填则跳过,避免重复 findModel。
+// Populate message.usage.contextLimit from models.dev via msg.modelId. Sets null if cache is unloaded
+// or unmatched (frontend degrades to showing numerator only). Skips if already populated.
 export function fillContextLimit(msg: Message) {
   if (!msg.usage || typeof msg.usage !== "object") return;
   const usage = msg.usage as Record<string, unknown>;
@@ -136,13 +136,13 @@ export function fillContextLimit(msg: Message) {
 
 export function appendUsageFromRaw(msg: Message | undefined, raw: any) {
   if (!msg) return;
-  // Chat Completions 的 usage 在 raw.usage;Responses API 的在 raw.response.usage
-  // (response.completed 事件嵌套一层 response)。
+  // Chat Completions usage is in raw.usage; Responses API usage is in raw.response.usage
+  // (nested under response in response.completed events).
   const usage = raw?.usage ?? raw?.response?.usage;
   if (!usage || typeof usage !== "object") return;
-  // 缓存命中字段各家方言不同(对齐安卓 #1576):OpenAI/DeepSeek 嵌套
+  // Cache hit field varies by vendor (aligned with Android #1576): OpenAI/DeepSeek nested
   // prompt_tokens_details.cached_tokens → Responses API input_tokens_details →
-  // Moonshot 顶层 cached_tokens → DeepSeek 旧版 prompt_cache_hit_tokens。
+  // Moonshot top-level cached_tokens -> legacy DeepSeek prompt_cache_hit_tokens.
   msg.usage = mergeTokenUsage(msg.usage, {
     promptTokens: Number(usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokens ?? 0),
     completionTokens: Number(usage.completion_tokens ?? usage.output_tokens ?? usage.completionTokens ?? 0),
@@ -207,16 +207,14 @@ export function claudeTextFromContent(content: any[]) {
     .trim();
 }
 
-// Claude usage 合并:对齐安卓 ClaudeProvider.parseTokenUsage + Usage.merge。
+// Claude usage merge: aligned with Android ClaudeProvider.parseTokenUsage + Usage.merge.
 //
-// 两个坑:
-// 1) Claude 的 usage.input_tokens 只算 cache-miss 部分,真正发给模型的输入 token 还要加
-//    cache_read_input_tokens + cache_creation_input_tokens。多轮对话里历史几乎全命中缓存,
-//    input_tokens 会小到个位数(例:input=17 / cache_read=754 → 真实 prompt 771)。只取
-//    input_tokens 会让前端"当前上下文"不随轮次增长——下一轮的 cache 命中更多,input_tokens
-//    反而可能更小。
-// 2) message_delta 事件只带 output_tokens(无 input_tokens / cache_*),直接覆盖会让上一条
-//    message_start 写入的 promptTokens 归零。参照安卓 merge:新值 > 0 才采用,否则保留前值。
+// Two pitfalls:
+// 1) Claude usage.input_tokens only counts cache-miss tokens; true input tokens must also include
+//    cache_read_input_tokens + cache_creation_input_tokens. In multi-turn chats where history mostly
+//    hits cache, input_tokens can be single digits (e.g. input=17 / cache_read=754 -> real prompt 771).
+// 2) message_delta only carries output_tokens (no input_tokens / cache_*); overwriting directly would
+//    zero out promptTokens from message_start. Per Android merge: adopt new value only if > 0, else keep previous.
 export function mergeClaudeUsage(
   u: any,
   prev: Message["usage"] | undefined,
@@ -266,11 +264,10 @@ export async function readClaudeStreamingRound(
     if (!dataJson || typeof dataJson !== "object") return;
     if (eventName === "message_start") {
       const u = dataJson.message?.usage;
-      // anthropic 语义:message_start.usage.output_tokens 是起始计数(常为 1),最终值
-      // 只来自 message_delta。Kimi coding 等兼容端点 message_delta 不带 usage,若把
-      // 起始值当真:completionTokens 恒 1,ensureUsage 字段级估算兜底被非零值挡住,
-      // TPS 显示≈0(内测两连反馈的最终根因)。message_start 只吸收 input 侧字段;
-      // output 侧留给 message_delta——官方端点正常覆盖,兼容端点落估算兜底。
+      // Anthropic semantics: message_start.usage.output_tokens is an initial count (often 1); final
+      // value comes from message_delta. Compatible endpoints like Kimi coding omit usage in message_delta;
+      // trusting the initial value leaves completionTokens=1, blocking ensureUsage estimation and showing ~0 TPS.
+      // Absorb only input-side fields in message_start; leave output-side to message_delta.
       if (u) setUsage({ ...u, output_tokens: 0 });
       return;
     }
@@ -364,7 +361,7 @@ export async function readClaudeStreamingRound(
   };
   for (;;) {
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-    // R3-1:空闲看门狗(此前仅 OpenAI 有),防上游黑洞导致 reader.read() 永久悬挂。
+    // R3-1: Idle watchdog (previously OpenAI-only) to prevent reader.read() from hanging forever.
     const { done, value } = await readWithIdleTimeout(() => reader.read(), STREAM_IDLE_TIMEOUT_MS);
     if (done) break;
     const chunk = decoder.decode(value, { stream: true });
@@ -416,9 +413,9 @@ export async function readClaudeStreamingRound(
   return { blocks: orderedBlocks, textOut, thinkingOut, stopReason, usage, raw };
 }
 
-// 专题9:Claude 非流式单轮。助手关闭"流式输出"时使用:响应是完整 messages 对象,
-// content blocks 与流式聚合后的 blocks 同构(text/thinking/tool_use),直接一次性发事件。
-// 工具卡也在此创建(与流式 reader 一致),骨架的 toolCardsCreatedInStream 语义不变。
+// Topic 9: Claude non-streaming single round (used when streaming is disabled on the assistant).
+// Response is a complete messages object with content blocks isomorphic to streamed blocks
+// (text/thinking/tool_use); emits events in one pass and creates tool cards just like the stream reader.
 export async function readClaudeJsonRound(
   response: Response,
   hooks: StreamHooksWithSink,
@@ -429,7 +426,7 @@ export async function readClaudeJsonRound(
   try {
     raw = rawText ? JSON.parse(rawText) : {};
   } catch {
-    throw new Error(`Claude 非流式响应不是合法 JSON: ${rawText.slice(0, 200)}`);
+    throw new Error(`Claude non-streaming response is not valid JSON: ${rawText.slice(0, 200)}`);
   }
   const blocks: Array<Record<string, any>> = Array.isArray(raw.content) ? raw.content.filter(isRecord) : [];
   let textOut = "";
@@ -475,7 +472,7 @@ export async function streamClaudeChatWithTools(
   signal: AbortSignal | undefined,
   hooks: StreamHooksWithSink,
 ) {
-  // P1-5:循环骨架统一到 runStreamingToolLoop,本函数只保留 Claude 特定的 Round Adapter。
+  // P1-5: Loop skeleton unified in runStreamingToolLoop; this function only keeps the Claude Round Adapter.
   let messages = Array.isArray(body.messages) ? [...body.messages] : [];
   const initialBody: Record<string, unknown> = { ...body, messages, stream: true };
 
@@ -488,11 +485,11 @@ export async function streamClaudeChatWithTools(
       headers: nonStream ? headers : { ...headers, Accept: "text/event-stream" },
       body: JSON.stringify(requestBody),
       signal: sig,
-      // 注意:无需在此传 Bun timeout 键。net.ts 的 fetch 拦截器已对所有走 globalThis.fetch
-      // 的调用统一注入 timeout:0(禁用 Bun 300s socket 空闲定时器),计时权归 headerTimeoutMs。
+      // Note: No need to pass Bun timeout here. The net.ts fetch interceptor injects timeout:0 for all
+      // globalThis.fetch calls (disabling Bun's 300s socket idle timer); headerTimeoutMs governs timing.
     }),
-    // R3-1:头超时统一 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式——
-    // 非流式响应头要等全文生成完,长思考模型 5 分钟以上很常见,300s 会误杀)。
+    // R3-1: Unified 600s header timeout for both streaming and non-streaming (non-streaming headers
+    // wait for full generation, which often exceeds 5 min on long-thinking models).
     headerTimeoutMs: () => 600_000,
     makeNonStreamBody: (requestBody) => ({ ...requestBody, stream: false }),
     async readRound(response, sig, nonStream) {
@@ -536,8 +533,8 @@ export async function streamClaudeChatWithTools(
           }
           return { type: "text", text: block.text ?? "" };
         });
-      // 最终轮 steer 续采样(无工具结果)只回放 assistant 轮:Anthropic 拒收空 content 的
-      // user turn,补发文本由 appendSteeringUserTurns 自成一条 user turn。
+      // On final-round steer continuation (no tool results), replay only the assistant turn: Anthropic
+      // rejects empty-content user turns, and steering text is added as its own user turn by appendSteeringUserTurns.
       messages = [
         ...messages,
         { role: "assistant", content: assistantBlocksForReplay },
@@ -552,11 +549,11 @@ export async function streamClaudeChatWithTools(
     toolCardsCreatedInStream: true,
     finishReasoningOnFinal: true,
     exhaustedError: "Too many consecutive Claude tool calls without final assistant content",
-    // steering 注入(用户问题②):Claude 协议要求角色交替,上一条 encodeNextTurn 已以
-    // {role:"user", content:[tool_result...]} 收尾——补发文本并入该 user turn 的 content
-    // 末尾(块序:tool_result 块在前、text 块在后),而非另起 user turn(会被 400 拒)。
-    // 多条补发以空行并成一段文本。防御:末条不是 user turn(异常 body)时退化为追加
-    // 新 user turn,宁可协议风险也不丢消息(实际不可达——encodeNextTurn 恒以 user 收尾)。
+    // Steering injection: Claude requires strict role alternation, and encodeNextTurn already ended with
+    // {role:"user", content:[tool_result...]}. Append steering text to that user turn's content
+    // (tool_result blocks first, text block last) rather than starting a new user turn (which triggers 400).
+    // Multiple steering messages are joined by blank lines. Fallback: append a new user turn if the last
+    // message is unexpectedly not a user turn.
     appendSteeringUserTurns: (requestBody, texts) => {
       const messagesArr = [...(Array.isArray(requestBody.messages) ? requestBody.messages : [])];
       const last = messagesArr[messagesArr.length - 1] as { role?: string; content?: unknown } | undefined;
@@ -588,7 +585,7 @@ export async function fetchClaudeTextWithTools(
   let allContent = "";
 
   for (let round = 0; round < MAX_TOOL_STEPS; round += 1) {
-    // R3-4:非流式路径同样每轮首查停止。
+    // R3-4: Non-streaming path also checks for abort at the start of each round.
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
     const started = Date.now();
     const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(currentBody), signal });
@@ -633,7 +630,7 @@ export async function fetchClaudeTextWithTools(
       toolNeedsApproval(String(toolUse.name ?? ""), assistant, hooks?.conversation, JSON.stringify(isRecord(toolUse.input) ? toolUse.input : {})),
     );
     for (const toolUse of toolUses) {
-      // R3-4:停止后剩余工具不再执行。
+      // R3-4: Do not execute remaining tools after abort.
       if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
       const toolCall = {
         id: String(toolUse.id ?? id()),
@@ -714,8 +711,8 @@ export function googleUsageFromMeta(meta: any): Message["usage"] | undefined {
   };
 }
 
-// 单个 generateContent 形状的响应对象 → 轮次聚合结果 + 实时事件。流式(SSE 逐 chunk)与
-// 非流式(整包一次)共用同一份解析(专题9),避免两份 part-walk 漂移。
+// Parse a single generateContent-shaped response into round result + live events. Shared by
+// streaming (per SSE chunk) and non-streaming (full payload) to avoid part-walk drift.
 function applyGoogleRoundChunk(
   raw: any,
   result: GoogleStreamRoundResult,
@@ -726,8 +723,8 @@ function applyGoogleRoundChunk(
   const blockReason = raw.promptFeedback?.blockReason;
   if (blockReason) throw new UpstreamStreamError(`Gemini blocked: ${blockReason}`);
   const meta = raw.usageMetadata;
-  // P1-3:merge 而非覆写——Google 流式末尾 chunk 的 usageMetadata 可能缺
-  // cachedContentTokenCount,覆写会把前面 chunk 已报的命中数清零。
+  // P1-3: Merge instead of overwrite — Google's final stream chunk usageMetadata may omit
+  // cachedContentTokenCount, and overwriting would zero out hits reported in earlier chunks.
   if (meta) result.usage = mergeTokenUsage(result.usage ?? null, googleUsageFromMeta(meta) ?? null) ?? undefined;
   const candidate = raw.candidates?.[0];
   const parts = candidate?.content?.parts;
@@ -747,7 +744,7 @@ function applyGoogleRoundChunk(
       const mime = String((part.inlineData as any).mimeType ?? "image/png");
       const data = String((part.inlineData as any).data ?? "");
       if (part.thought === true) {
-        // 思考过程中的草稿图直接忽略，对齐安卓 parseMessagePart。
+        // Ignore draft images inside thinking parts, aligned with Android parseMessagePart.
         continue;
       }
       if (data && mime.startsWith("image/")) {
@@ -772,7 +769,7 @@ function applyGoogleRoundChunk(
           toolCallId: callId,
           toolName: name,
           input: JSON.stringify(args),
-          // Gemini 函数调用整体到达，建卡即参数齐备的终局审批态
+          // Gemini function calls arrive complete; create card directly with full arguments and final approval state
           approvalState: initialApprovalState(name, assistant, hooks.conversation, JSON.stringify(args)),
         });
         touchStream(hooks);
@@ -781,8 +778,8 @@ function applyGoogleRoundChunk(
   }
 }
 
-// 专题9:Gemini 非流式单轮(generateContent)。助手关闭"流式输出"时使用;
-// 响应就是一个完整的 generateContent 对象,直接走共用解析一次性发事件。
+// Topic 9: Gemini non-streaming single round (generateContent), used when streaming is disabled.
+// Response is a complete generateContent object; reuse shared parser to emit events in one pass.
 export async function readGoogleJsonRound(
   response: Response,
   hooks: StreamHooksWithSink,
@@ -801,7 +798,7 @@ export async function readGoogleJsonRound(
   try {
     raw = rawText ? JSON.parse(rawText) : {};
   } catch {
-    throw new Error(`Gemini 非流式响应不是合法 JSON: ${rawText.slice(0, 200)}`);
+    throw new Error(`Gemini non-streaming response is not valid JSON: ${rawText.slice(0, 200)}`);
   }
   applyGoogleRoundChunk(raw, result, hooks, assistant);
   return result;
@@ -830,7 +827,7 @@ export async function readGoogleStreamingRound(
 
   for (;;) {
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-    // R3-1:空闲看门狗(此前仅 OpenAI 有),防上游黑洞导致 reader.read() 永久悬挂。
+    // R3-1: Idle watchdog (previously OpenAI-only) to prevent reader.read() from hanging forever.
     const { done, value } = await readWithIdleTimeout(() => reader.read(), STREAM_IDLE_TIMEOUT_MS);
     if (done) break;
     const chunk = decoder.decode(value, { stream: true });
@@ -845,7 +842,7 @@ export async function readGoogleStreamingRound(
           handleChunk(JSON.parse(payload));
         } catch (err) {
           if (err instanceof UpstreamStreamError) throw err;
-          // 忽略 Gemini 偶发的非 JSON 行
+          // Ignore occasional non-JSON lines from Gemini
         }
       }
     }
@@ -864,9 +861,9 @@ export async function readGoogleStreamingRound(
   return result;
 }
 
-// 驱动 Gemini 的流式工具循环。镜像安卓 GenerationHandler 的 step 循环 + GoogleProvider.streamText：
-// 每轮拿到 functionCall 就执行工具，把 functionResponse 作为 user 消息追加，再发起下一轮，
-// 直到模型不再请求工具。无 hooks（辅助调用）时不会走到这里。
+// Drives Gemini streaming tool loop, mirroring Android GenerationHandler step loop + GoogleProvider.streamText:
+// executes tools on functionCall, appends functionResponse as a user message, and repeats until no
+// more tool calls are requested. Auxiliary calls without hooks do not enter here.
 export async function streamGoogleChatWithTools(
   baseUrl: string,
   headers: Record<string, string>,
@@ -877,11 +874,11 @@ export async function streamGoogleChatWithTools(
   signal: AbortSignal | undefined,
   hooks: StreamHooksWithSink,
 ) {
-  // P1-5:循环骨架统一到 runStreamingToolLoop,本函数只保留 Google 特定的 Round Adapter。
-  // issue10:鉴权已移入 headers 的 x-goog-api-key(调用方设置),URL 不再带 ?key=。
+  // P1-5: Loop skeleton unified in runStreamingToolLoop; this function only keeps the Google Round Adapter.
+  // issue10: Auth moved to x-goog-api-key header (set by caller); URL no longer carries ?key=.
   const streamUrl = `${baseUrl.replace(/\/+$/, "")}/models/${modelId}:streamGenerateContent?alt=sse`;
-  // 专题9:助手关闭"流式输出"时走 generateContent(非流式);Gemini 的流式/非流式区别在
-  // URL 而非请求体,makeNonStreamBody 为恒等,由 fetchRound 按 nonStream 切换端点。
+  // Topic 9: Use generateContent when streaming is disabled; Gemini differs by URL rather than body,
+  // so makeNonStreamBody is identity and fetchRound switches the endpoint based on nonStream.
   const jsonUrl = `${baseUrl.replace(/\/+$/, "")}/models/${modelId}:generateContent`;
   let contents = Array.isArray(body.contents) ? [...body.contents] : [];
   const initialBody: Record<string, unknown> = { ...body, contents };
@@ -895,10 +892,9 @@ export async function streamGoogleChatWithTools(
       headers: nonStream ? headers : { ...headers, Accept: "text/event-stream" },
       body: JSON.stringify(requestBody),
       signal: sig,
-      // Bun timeout 由 net.ts fetch 拦截器统一注入 timeout:0(见 Claude 适配器处注释)。
+      // Bun timeout:0 is injected by the net.ts fetch interceptor (see Claude adapter comment).
     }),
-    // R3-1:头超时统一 600s(流式/非流式同值,用户需求 2026-08-01:非流式对齐流式,
-    // 理由同 Claude/OpenAI 适配器处注释)。
+    // R3-1: Unified 600s header timeout for streaming and non-streaming (see Claude/OpenAI adapter comments).
     headerTimeoutMs: () => 600_000,
     makeNonStreamBody: (requestBody) => requestBody,
     async readRound(response, sig, nonStream) {
@@ -914,16 +910,15 @@ export async function streamGoogleChatWithTools(
     },
     encodeNextTurn(result, toolResults) {
       const round = result.replay as GoogleStreamRoundResult;
-      // result 文本经 toolResultTextForApi(工具结果的唯一投影,同 OpenAI/Claude 两系):
-      // ①空输出给确定性占位而非空串——Gemini 不像火山那样按必填拒,但"有调用无结果"
-      // 回灌给模型的表述必须与另两系逐字一致(否则模型行为随 provider 漂移);②无 text
-      // part 的输出(纯图片等)不再退化成空串,由 openAiToolOutput 兜底序列化。
+      // Project result text via toolResultTextForApi (unified with OpenAI/Claude):
+      // 1) Empty output gets a deterministic placeholder so model behavior stays consistent across providers;
+      // 2) Outputs without text parts (e.g. image-only) fall back to openAiToolOutput serialization.
       const responseParts = toolResults.map(({ call, output }) => ({
         functionResponse: { name: call.name, response: { result: toolResultTextForApi({ output }) } },
       }));
-      // Gemini 要求把模型这轮的 parts（含 functionCall）原样回放，再追加 user 的 functionResponse。
-      // 最终轮 steer 续采样(无工具结果)只回放 model 轮——空 parts 的 user turn 会被拒收,
-      // 补发文本由 appendSteeringUserTurns 自成一条 user turn。
+      // Gemini requires replaying the model turn parts (including functionCall) verbatim, then appending
+      // the user functionResponse. On final-round steer continuation (no tool results), replay only the
+      // model turn since empty user parts are rejected; appendSteeringUserTurns adds the user turn.
       contents = [
         ...contents,
         { role: "model", parts: round.modelParts.length ? round.modelParts : [{ text: round.textOut }] },
@@ -938,9 +933,9 @@ export async function streamGoogleChatWithTools(
     toolCardsCreatedInStream: true,
     finishReasoningOnFinal: true,
     exhaustedError: "Too many consecutive Gemini tool calls without final assistant content",
-    // steering 注入(用户问题②):Gemini 无严格交替约束,补发文本并入上一条 user
-    // turn(与 functionResponse 同 turn)的 parts 末尾——与 Claude 同位的语义选择:
-    // 补发是「用户对当前任务的中途插话」,不是独立新轮。多条补发以空行并成一段。
+    // Steering injection: Gemini has no strict alternation constraint, so append steering text to the
+    // previous user turn's parts (alongside functionResponse) to match Claude semantics: mid-task user
+    // interjection rather than a separate turn. Multiple steering messages are joined by blank lines.
     appendSteeringUserTurns: (requestBody, texts) => {
       const contentsArr = [...(Array.isArray(requestBody.contents) ? requestBody.contents : [])] as Array<{ role?: string; parts?: unknown[] }>;
       const last = contentsArr[contentsArr.length - 1];
@@ -956,8 +951,8 @@ export async function streamGoogleChatWithTools(
   return runStreamingToolLoop(adapter, initialBody, assistant, signal, hooks);
 }
 
-// functionResponse 的 result 文本：把工具输出 parts 拼成纯文本，对齐安卓
-// toFunctionResponsePart（只取 Text part 拼接）。
+// functionResponse result text: join tool output text parts into plain text, aligned with Android
+// toFunctionResponsePart.
 export async function fetchOpenAiText(
   url: string,
   headers: Record<string, string>,
@@ -971,7 +966,7 @@ export async function fetchOpenAiText(
   let currentBody = { ...body, messages, stream: false };
   let allContent = "";
   for (let round = 0; round < MAX_TOOL_STEPS; round += 1) {
-    // R3-4:非流式路径同样每轮首查停止。
+    // R3-4: Non-streaming path also checks for abort at the start of each round.
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
     const started = Date.now();
     const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(currentBody), signal });
@@ -1014,10 +1009,10 @@ export async function fetchOpenAiText(
     );
     const dispatchCtx = toolCallContext(hooks);
     for (const toolCall of toolCalls) {
-      // R3-4:停止后剩余工具不再执行。
+      // R3-4: Do not execute remaining tools after abort.
       if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-      // arguments 经 toolArgumentsJson 归一(""→"{}"):不规范上游会回空串,?? 接不住,空参
-      // 工具卡落库后在下一轮历史编码里就是严格端点 400 的弹药(见 toolArgumentsJson 头注)。
+      // Normalize arguments via toolArgumentsJson ("" -> "{}"): non-compliant upstreams may return "";
+      // nullish coalescing misses it, and empty arguments cause 400 on strict endpoints in the next round.
       const toolArguments = toolArgumentsJson(toolCall.function?.arguments);
       const toolPart: ToolPart = {
         type: "tool",
@@ -1048,8 +1043,8 @@ export async function fetchOpenAiText(
         toolResult = { output: [toolExecutionErrorPayload(err)] };
       }
       const outputParts = toolResult.output;
-      // 本地 toolPart 恒记录输出:sink 分支的卡在消息里(由应用器写),但下面的结果项投影
-      // 读的是这个本地对象——不写就会被当成"无输出"而落到中断占位文案。
+      // Always record output on local toolPart: the sink branch updates the message card, but the result
+      // projection below reads this local object — omitting it would fall back to the interrupted placeholder.
       toolPart.output = outputParts;
       if (hooks?.sink) {
         hooks.sink({ kind: "tool_result", toolCallId: String((toolPart as Record<string, JsonValue>).toolCallId), output: outputParts });
@@ -1126,7 +1121,7 @@ export function completionMessageText(raw: any): string {
 
 export function parseSseChunks(text: string) {
   return text
-    // 事件分隔认 CRLF(与各家 reader 的读循环分帧一致),理由见 readOpenAiStream 注释。
+    // Accept CRLF event separators (consistent with stream readers; see readOpenAiStream comment).
     .split(/\r?\n\r?\n/)
     .flatMap((block) => {
       const data = block
@@ -1138,11 +1133,9 @@ export function parseSseChunks(text: string) {
         .trim();
       if (!data) return [];
       if (data === "[DONE]") return [data];
-      // R3-7:SSE 规范允许一个事件的 data 跨多行——join 后才是完整载荷。此前无条件按行
-      // 再拆,跨行 JSON 每行都解析失败被调用方容错吞掉,内容整段静默丢失且无报错(对齐
-      // readClaudeStreamingRound 的 join 后整体 parse)。单行载荷(三家官方上游的现状)
-      // 行为不变;join 后不是合法 JSON 时退回逐行拆分——兼容"同一 block 里塞多个单行
-      // JSON 事件"的不规范上游(旧行为)。
+      // R3-7: SSE allows multi-line data fields — join them for the full payload (matching
+      // readClaudeStreamingRound). Single-line payloads behave identically; if joined text is not valid
+      // JSON, fall back to per-line parsing for non-compliant upstreams that pack multiple JSON events in one block.
       if (!data.includes("\n")) return [data];
       try {
         JSON.parse(data);
@@ -1183,8 +1176,8 @@ export function responseEventToDelta(raw: any) {
       return {
         tool_calls: [{
           index: Number(raw.output_index ?? 0),
-          // 取 call_id(工具调用配对 id，spec 必填)；item.id(fc_…，输出条目 id)只作劣质
-          // 中转缺 call_id 时的兜底。真值判定而非 ??：空串也要落到兜底(同 mergeToolCallDeltas)。
+          // Prefer call_id (required pairing id per spec); fall back to item.id (fc_...) only for broken
+          // proxies missing call_id. Use truthiness (not ??) so empty strings also fall back.
           id: String(item.call_id || item.id || ""),
           type: "function",
           function: {
@@ -1217,13 +1210,11 @@ export function responseEventToDelta(raw: any) {
       };
     }
   }
-  // 参数帧只认 call_id，绝不取 item_id——Responses 的 function_call 带两个语义不同的 id
-  // (官方 OpenAPI FunctionToolCall):item.id 是【输出条目】id(fc_…，可选)，item.call_id 是
-  // 【工具调用】配对 id(call_…，必填)；而 arguments.delta/done 两帧按 spec 只带 item_id
-  // (即 fc_…)、根本没有 call_id 字段。取 item_id 当调用 id 会把已建槽的 call_… 改写成 fc_…：
-  // ①流内已建的卡(call_…)从此收不到 tool_input_delta，参数永久空；②轮末循环层按 fc_… 另
-  // 建一张卡 —— 一次调用落库两张卡，空参幽灵卡进第二轮历史编码即 400(火山 MissingParameter
-  // input.arguments，2026-09-07 内测报障)。槽位对应本就靠 output_index，id 在此帧是冗余的。
+  // Argument frames must only read call_id, never item_id — Responses API function_call has two distinct
+  // ids: item.id (output item id, fc_...) and item.call_id (tool pairing id, call_...). arguments.delta/done
+  // frames only carry item_id; using it would overwrite call_... with fc_..., starving the existing card of
+  // tool_input_delta and creating a duplicate empty-arg card that triggers 400 on strict endpoints.
+  // Slot matching already uses output_index, so id is redundant here.
   if (type === "response.function_call_arguments.delta") {
     return {
       tool_calls: [{
@@ -1293,13 +1284,12 @@ export async function readOpenAiStream(
   let full = "";
   for (;;) {
     if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-    // R3-1/R3-5:空闲看门狗改用统一 helper(三家一致);原文案写死"10min"与实际 120s 自相矛盾。
+    // R3-1/R3-5: Use shared idle watchdog helper across all three providers.
     const { done, value } = await readWithIdleTimeout(() => reader.read(), STREAM_IDLE_TIMEOUT_MS);
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    // 内测反馈(Kimi 流式卡顿排查):事件分隔统一认 CRLF——HTTP/SSE 规范允许 \r\n,上游或
-    // 中间层用 \r\n\r\n 分隔时,旧 /\n\n+/ 整流切不开,全程攒 buffer 直到流结束才兜底
-    // 解析(表现为一个字不出→最后哗啦全出)。与 readClaudeStreamingRound/Google reader 对齐。
+    // Accept CRLF SSE event separators: HTTP/SSE allows \r\n\r\n, which the old /\n\n+/ regex failed
+    // to split, buffering the entire stream until EOF. Aligned with Claude/Google readers.
     const parts = buffer.split(/\r?\n\r?\n/);
     buffer = parts.pop() ?? "";
     for (const part of parts) {
@@ -1308,10 +1298,8 @@ export async function readOpenAiStream(
         try {
           const raw = JSON.parse(payload);
           const delta = raw.choices?.[0]?.delta ?? raw.choices?.[0]?.message ?? responseEventToDelta(raw) ?? {};
-          // 即使 delta 为空也要调 onDelta:OpenAI Chat Completions 流式的 final usage chunk
-          // (choices 为空数组 → delta 为空对象)和 Responses API 的 response.completed 事件
-          // (responseEventToDelta 返回 null → delta 为空)的 usage 只在这些"空 delta"包里出现,
-          // 跳过就永远捕获不到(非流式回放版 readOpenAiSseTextIntoMessage 有对应分支)。
+          // Call onDelta even when delta is empty: final usage chunks in OpenAI Chat Completions
+          // (empty choices) and Responses API response.completed events carry usage in empty-delta frames.
           const applied = onDelta(delta, raw);
           if (Object.keys(delta).length > 0) {
             full += (applied as any)?.content ?? deltaTextContent(delta);
@@ -1381,12 +1369,10 @@ export function applyOpenAiDelta(
   if (Array.isArray(delta.tool_calls)) {
     const mode = isSnapshot || delta.tool_calls.some((call: any) => call?._rikkahubSnapshot) ? "snapshot" : "delta";
     mergeToolCallDeltas(toolCalls, delta.tool_calls, mode);
-    // 流式(delta)模式下即时建卡+参数流(对齐 Claude reader 的 content_block_start /
-    // input_json_delta 行为):此前 OpenAI 系工具调用在整轮流读完才由循环层建卡,而
-    // write/edit 等工具的参数(整个文件内容)本身就是流式生成的,这段窗口可长达几十秒
-    // ——期间思考卡持续计时、无任何工具反馈。id+name 齐备即宣告建卡(审批态用无参数
-    // 下界,循环层 pre-scan 后经幂等更新上调终局);后续参数增量走 tool_input_delta。
-    // snapshot(非流式/回放)模式无实时窗口,仍由循环层建卡。
+    // In streaming (delta) mode, create tool cards immediately and stream arguments (aligned with Claude
+    // content_block_start / input_json_delta). Once id + name are present, announce the card (with
+    // lower-bound approval state, upgraded by loop pre-scan) and stream deltas via tool_input_delta.
+    // Snapshot (non-streaming/replay) mode still creates cards in the loop layer.
     if (mode === "delta" && hooks.sink && hooks.message) {
       for (const call of toolCalls) {
         if (!call || typeof call !== "object") continue;
@@ -1529,7 +1515,7 @@ export async function readClaudeStream(response: Response, onDelta: (text: strin
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    // 事件分隔认 CRLF,理由见 readOpenAiStream 同位置注释。
+    // Accept CRLF event separators (see readOpenAiStream comment).
     const parts = buffer.split(/\r?\n\r?\n/);
     buffer = parts.pop() ?? "";
     for (const part of parts) {
@@ -1635,27 +1621,21 @@ export function compactAssistantToolMessage(content: string, toolCalls: any[], r
   const payload: ApiMessage = {
     role: "assistant",
     content: content || "",
-    // 无工具调用的回放(最终轮 steer 续采样)不带 tool_calls 键:空数组会被严格端点按
-    // "array too short" 拒收。
+    // Omit tool_calls when replaying a turn with no tool calls (final-round steer): strict endpoints reject [].
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
   };
   if (reasoningContent.trim()) payload.reasoning_content = reasoningContent.trim();
   return payload;
 }
 
-// ===== 流式续传回放纪律：只消费归一化密集数组（RoundResult.toolCalls）=====
-// 流式 toolCalls 按上游 index/output_index 建槽，是潜在稀疏数组：Responses API 的
-// output_index 语义是"输出序列位置"，reasoning/内置工具占号后 function_call 不从 0
-// 起（必然产洞）；chat-completions 的 index 语义是"tool_calls 数组内序号"（规范上
-// 从 0 连续，仅不规范中转会跳号）。洞经 JSON.stringify 变成续传体里的 null 项，
-// 火山等严格端点直接 400（MissingParameter input.role，2026-09-05 内测报障）；且
-// 原始条目缺 id 时与工具结果项的兜底 id 配对断裂。readRound 归一化已过滤洞/无名
-// 并兜底 id，续传两分支一律经下面两个投影函数消费它，原始 replay 数组不得进续传体。
+// ===== Streaming continuation replay discipline: consume only normalized dense arrays (RoundResult.toolCalls) =====
+// Streamed toolCalls are indexed by upstream index/output_index and may be sparse (e.g. Responses API
+// reasoning/built-in tools occupy earlier output_index slots). Holes serialize as null and trigger 400
+// on strict endpoints, and missing ids break tool-result pairing. readRound normalizes out holes/unnamed
+// entries and fills fallback ids; continuation branches must only consume via the two helpers below.
 
-/** Responses API 续传的 function_call 回放项。arguments 再经 toolArgumentsJson:
- *  readRound 归一化已做过一次(幂等),这里重做一次是为了让"上线的 function_call 项
- *  恒非空参"成为本函数的局部性质——未来新 provider 若自建 NormalizedToolCall 而漏了
- *  归一化,也不会从这条路把空串送上去。 */
+/** Responses API function_call replay items. Re-applies toolArgumentsJson (idempotent) so
+ *  non-empty arguments are guaranteed locally even if a future provider omits normalization. */
 export function responseApiToolCallItems(toolCalls: NormalizedToolCall[]) {
   return toolCalls.map((call) => ({
     type: "function_call",
@@ -1665,7 +1645,7 @@ export function responseApiToolCallItems(toolCalls: NormalizedToolCall[]) {
   }));
 }
 
-/** chat-completions 续传的 tool_calls 回放（OpenAI 嵌套形态）。arguments 同上归一。 */
+/** Chat Completions tool_calls replay (nested OpenAI shape), with normalized arguments. */
 export function chatToolCallsFromNormalized(toolCalls: NormalizedToolCall[]) {
   return toolCalls.map((call) => ({
     id: call.id,
@@ -1703,9 +1683,8 @@ export function mergeToolCallDeltas(existing: any[], deltaCalls: any[], mode: "d
     const inferredName = !currentName && !incomingName ? extractToolNameFromArguments(nextArguments) : "";
     existing[index] = {
       ...current,
-      // 真值判定而非 ??：Responses 流的 arguments.delta/done 帧 id 取自 item_id/call_id，
-      // 帧上两者皆缺时为 ""——?? 会让空串覆盖 output_item.added 已写入的真 call_id，
-      // 续传的 function_call/function_call_output 配对 id 全变空（火山等严格端点 400）。
+      // Use truthiness (not ??): arguments.delta/done frames may have "" for id, and ?? would
+      // overwrite the real call_id set by output_item.added, breaking continuation pairing (400).
       id: delta.id || current.id,
       type: delta.type ?? current.type,
       function: {
@@ -1749,8 +1728,8 @@ export async function readOpenAiResponseIntoMessage(
       raw = { text: rawText };
     }
     if (Array.isArray(raw.output)) {
-      // Responses API 非流式(专题9,助手关闭"流式输出"):output 是文档序的项数组
-      // (reasoning/message/function_call/image_generation_call),逐项发出等价事件。
+      // Responses API non-streaming (Topic 9): output is a document-ordered array of items
+      // (reasoning/message/function_call/image_generation_call); emit equivalent events per item.
       for (const item of raw.output) {
         if (!isRecord(item)) continue;
         const itemType = String(item.type ?? "");
@@ -1774,7 +1753,7 @@ export async function readOpenAiResponseIntoMessage(
         } else if (itemType === "function_call") {
           mergeToolCallDeltas(toolCalls, [{
             index: toolCalls.length,
-            // 同流式路径:call_id 优先(工具调用配对 id),item.id 仅缺失时兜底。
+            // Same as streaming path: prefer call_id (pairing id), fall back to item.id only when missing.
             id: String(item.call_id || item.id || ""),
             type: "function",
             function: { name: String(item.name ?? ""), arguments: String(item.arguments ?? "{}") },
@@ -1809,7 +1788,7 @@ export async function fetchOpenAiTextStreaming(
   hooks: StreamHooksWithSink,
   signal?: AbortSignal,
 ) {
-  // P1-5:循环骨架统一到 runStreamingToolLoop,本函数只保留 OpenAI 特定的 Round Adapter。
+  // P1-5: Loop skeleton unified in runStreamingToolLoop; this function only keeps the OpenAI Round Adapter.
   const useResponseInput = Array.isArray(body.input) && !Array.isArray(body.messages);
   let messages = [...(useResponseInput ? body.input ?? [] : body.messages ?? [])];
   const initialBody: Record<string, unknown> = useResponseInput ? { ...body, input: messages } : { ...body, messages };
@@ -1825,31 +1804,27 @@ export async function fetchOpenAiTextStreaming(
       headers: requestBody.stream === false ? headers : { ...headers, Accept: "text/event-stream" },
       body: JSON.stringify(requestBody),
       signal: sig,
-      // Bun timeout 由 net.ts fetch 拦截器统一注入 timeout:0(见 Claude 适配器处注释)。
+      // Bun timeout:0 is injected by the net.ts fetch interceptor (see Claude adapter comment).
     }),
-    // R3-1:头超时统一 600s(原 OpenAI 自建包装,现下沉为骨架能力;用户需求 2026-08-01:
-    // 非流式从 300s 对齐流式 600s——非流式响应头要等全文生成完,长思考模型误杀风险更高)。
+    // R3-1: Unified 600s header timeout for both streaming and non-streaming.
     headerTimeoutMs: () => 600_000,
     async readRound(response, sig) {
       const r = await readOpenAiResponseIntoMessage(response, hooks, sig, assistant);
-      // 稀疏数组洞与无名条目过滤:Responses API 流按 output_index 建槽,function_call 与
-      // web_search_call 混发时索引不连续产生 undefined 洞(gpt-5.5 + web_search 崩溃 bug);
-      // web_search_call 由 OpenAI 服务端执行,无需本地工具往返,跳过即正确行为。无名条目是
-      // 非 function 输出项残留的幻影 delta。归一化时给缺失 id 生成兜底(原实现在建卡时生成;
-      // executeTool 收到的 id 从"可能 undefined"变为兜底值,工具执行不依赖 id,无行为影响)。
+      // Filter sparse holes and unnamed entries: Responses API slots by output_index, so mixing
+      // function_call with server-side web_search_call leaves undefined holes. Unnamed entries are
+      // phantom deltas from non-function items. Generate fallback ids during normalization.
       const normalized: NormalizedToolCall[] = [];
       for (const toolCall of r.toolCalls) {
         if (!toolCall || typeof toolCall !== "object") continue;
         if (!toolCall.function?.name) continue;
-        // 兜底须覆盖空串（?? 只接 null/undefined）：流帧的 id 恒经 String(… ?? "")
-        // 归一，缺失时是 "" 而非 undefined，旧写法会把空串原样放行，续传配对
-        // call_id 全空（严格端点 400）。
+        // Fallback must cover empty strings (?? only catches null/undefined): stream frame ids are
+        // normalized via String(... ?? ""), so missing ids are "" and would otherwise cause 400.
         const rawId = String(toolCall.id ?? "").trim();
         normalized.push({
           id: rawId || id(),
           name: String(toolCall.function?.name ?? ""),
-          // 同 id 的空串问题:arguments 缺失时流帧给的是 ""(不是 undefined),?? 接不住。
-          // 归一到 "{}" —— 空串既非合法 JSON、也过不了严格端点的必填校验。
+          // Same empty-string issue as id: missing arguments arrive as "", so normalize to "{}"
+          // (empty string is invalid JSON and fails strict endpoint validation).
           arguments: toolArgumentsJson(toolCall.function?.arguments),
         });
       }
@@ -1871,18 +1846,16 @@ export async function fetchOpenAiTextStreaming(
           : { role: "tool", tool_call_id: call.id, content: toolResultTextForApi(toolPart) };
       });
       if (useResponseInput) {
-        // 用归一化密集数组（与 toolMessages 的 call.id 同源，配对恒成立；勿用 r.toolCalls
-        // 原始稀疏数组——洞会序列化成 input 的 null 项，见 responseApiToolCallItems 头注）。
-        // 最终轮 steer 续采样(无工具调用)时,本轮 assistant 正文是模型刚给出的答复,必须
-        // 作为 assistant 消息项回放——否则下一轮模型看不到自己刚说过什么,会重答。
+        // Use normalized dense array (same call.id source as toolMessages; never use raw sparse r.toolCalls).
+        // On final-round steer continuation (no tool calls), replay the assistant text so the model sees
+        // its previous reply and does not repeat itself.
         const assistantItems = result.toolCalls.length === 0 && r.content ? [{ role: "assistant", content: r.content }] : [];
         messages = [...messages, ...assistantItems, ...responseApiToolCallItems(result.toolCalls), ...toolMessages];
         return { ...body, input: messages, stream: true };
       }
       messages = [
         ...messages,
-        // 同 responses 分支纪律:用归一化密集数组(见回放纪律节注),不规范中转跳号
-        // 建槽的洞不得进 tool_calls。
+        // Same discipline as responses branch: use normalized dense array so sparse holes never enter tool_calls.
         compactAssistantToolMessage(r.content, chatToolCallsFromNormalized(result.toolCalls), r.reasoning || reasoningFromParts(hooks.message?.parts ?? [])),
         ...toolMessages,
       ];
@@ -1903,10 +1876,8 @@ export async function fetchOpenAiTextStreaming(
     toolCardsCreatedInStream: false,
     finishReasoningOnFinal: false,
     exhaustedError: "Too many consecutive tool calls without final assistant content",
-    // steering 注入(用户问题②):user turn 追加进请求体消息序列。Responses 形态的
-    // input 条目用 {role:"user",content} 通用形状(官方 Responses 接受简写),chat
-    // completions 形态走 messages——两种形态都在工具结果之后,与 Codex pending_input
-    // 的排水位对齐。
+    // Steering injection: append user turn after tool results in both Responses (input) and
+    // Chat Completions (messages) request shapes, aligned with Codex pending_input drain point.
     appendSteeringUserTurns: (requestBody, texts) => {
       const userTurns = texts.map((text) => ({ role: "user", content: text }));
       if (useResponseInput) {
@@ -1916,13 +1887,13 @@ export async function fetchOpenAiTextStreaming(
       const messagesArr = [...(Array.isArray(requestBody.messages) ? requestBody.messages : []), ...userTurns];
       return { ...requestBody, messages: messagesArr };
     },
-    // 专题9:助手关闭"流式输出"时的整程非流式(与下方降级用同一改造)。
+    // Topic 9: Full non-streaming mode when streaming is disabled on the assistant.
     makeNonStreamBody: (requestBody) => ({ ...requestBody, stream: false, stream_options: undefined }),
     nonStreamFallback: {
-      // stream_options: undefined 会被 JSON.stringify 丢弃,与原实现一致
+      // stream_options: undefined is dropped by JSON.stringify, matching previous behavior
       makeBody: (requestBody) => ({ ...requestBody, stream: false, stream_options: undefined }),
-      connectHint: "\n流式连接失败，正在按非流式重试...",
-      interruptHint: "\n流式连接中断，正在按非流式重试...",
+      connectHint: "\nStreaming connection failed, retrying in non-streaming mode...",
+      interruptHint: "\nStreaming connection interrupted, retrying in non-streaming mode...",
     },
   };
   return runStreamingToolLoop(adapter, initialBody, assistant, signal, hooks);

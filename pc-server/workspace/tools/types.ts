@@ -1,6 +1,6 @@
-// workspace/tools/types.ts — 移植层的工具契约(pi 工具执行内核在 PC 侧的最小公共形状)
-// pi 的 AgentTool 携带 TUI 渲染与 TypeBox schema;PC 只取 execute 内核,schema 用
-// OpenAI JSON Schema 形状(与 tools/definitions.ts 生态一致),渲染交给 web-ui(M2)。
+// workspace/tools/types.ts — Ported tool contract (minimal shared shape of the pi tool execution core on PC).
+// pi's AgentTool carries TUI rendering and TypeBox schema; PC only takes the execute core,
+// uses OpenAI JSON Schema shape (matching tools/definitions.ts), and delegates rendering to web-ui (M2).
 
 export interface ToolTextContent {
   type: "text";
@@ -9,7 +9,7 @@ export interface ToolTextContent {
 
 export interface ToolImageContent {
   type: "image";
-  /** base64(不带 data: 前缀,与 pi ImageContent 一致) */
+  /** base64 (without data: prefix, matching pi ImageContent) */
   data: string;
   mimeType: string;
 }
@@ -21,14 +21,14 @@ export interface WorkspaceToolOutput<TDetails = unknown> {
   details?: TDetails;
 }
 
-/** bash 执行中吐部分输出用(pi onUpdate 语义:每次给全量快照,非增量)。 */
+/** Partial output callback during bash execution (pi onUpdate semantics: full snapshot each time, not delta). */
 export type WorkspaceToolUpdate = (partial: WorkspaceToolOutput<unknown>) => void;
 
 export interface WorkspaceToolDefinition<TArgs, TDetails = unknown> {
   name: string;
-  /** pi 原文工具描述(进模型的 tools 声明) */
+  /** Verbatim pi tool description (sent in model tools declaration) */
   description: string;
-  /** OpenAI function.parameters 形状的 JSON Schema */
+  /** JSON Schema in OpenAI function.parameters shape */
   parameters: Record<string, unknown>;
   execute(args: TArgs, signal?: AbortSignal, onUpdate?: WorkspaceToolUpdate): Promise<WorkspaceToolOutput<TDetails>>;
 }

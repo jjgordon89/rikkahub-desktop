@@ -1,25 +1,14 @@
 // inference-engine/interactions.ts — Gemini Interactions API(POST /interactions)
 //
-// 与 generateContent 平行的 Google 第二协议面,镜像安卓 InteractionsAPI.kt +
-// InteractionsStreamDecoder.kt(2cd62ad2)。官方 2026-06 GA;供应商级开关默认关
-// (Provider.useInteractionsApi),仅 google 型走这里。
-//
-// 与 generateContent 路的关键差异(官方 OpenAPI spec 2026-10-05 直抓取证):
-//   - 无 contents/safetySettings:消息是 input step 数组(无状态 store=false,
-//     每轮回传完整 step 列表);safety_settings 会被拒收,不发。
-//   - 采样/思考进 generation_config:{temperature,top_p,max_output_tokens,
-//     thinking_level(minimal/low/medium/high),thinking_summaries:"auto"}。
-//   - tools 是扁平数组:函数 {type:"function",name,description,parameters} 与
-//     内置 {type:"google_search"}/{type:"url_context"} 混放。
-//   - thought/function_call 带加密 signature——多轮回传必须原样携带(丢签名
-//     服务端拒续轮或思考质量劣化)。签名经 part metadata(interactions_signature,
-//     与安卓 GoogleInteractionsMetadata 同 key)跨对话轮存活。
-//
-// 流式事件:interaction.created → step.start/step.delta(s)/step.stop * →
-// interaction.completed(usage)/error。delta 类型按 step 聚合:text(累积)、
-// image(整张)、thought_summary(ReasoningDelta)、thought_signature(step 尾)、
-// arguments_delta(累积)、服务端工具 call/result(delta 与 step 同名)。
-// 未知事件/未知 delta 官方要求"log and skip"——容错跳过,不抛错。
+// Google Interactions API protocol surface (parallel to generateContent, mirroring Android InteractionsAPI.kt).
+// Enabled per-provider via Provider.useInteractionsApi (google type only).
+// Key differences from generateContent:
+//   - Stateless input step array (store=false); no contents or safety_settings.
+//   - Sampling/thinking under generation_config (thinking_level: minimal/low/medium/high).
+//   - Flat tools array mixing function declarations and built-in google_search/url_context.
+//   - thought/function_call carry encrypted signatures persisted in part metadata (interactions_signature).
+// Streaming events: interaction.created -> step.start/step.delta/step.stop -> interaction.completed/error;
+// unknown events/deltas are gracefully skipped.
 
 import type { Assistant, JsonValue, Message, Model, Provider, ApiMessage } from "../foundation/types";
 import { id, isRecord } from "../foundation/utils";
@@ -45,15 +34,15 @@ export interface InteractionsStreamRoundResult {
   textOut: string;
   thinkingOut: string;
   functionCalls: Array<{ id: string; name: string; args: Record<string, JsonValue>; signature?: string }>;
-  /** 回放载荷:本轮产出的 step 数组原样追加进下一轮 input(无状态回传)。 */
+  /** Replay payload: steps produced this round, appended verbatim to next round's stateless input. */
   replaySteps: Array<Record<string, JsonValue>>;
   usage: Message["usage"] | undefined;
   raw: string;
 }
 
-// ── 请求体构造 ─────────────────────────────────────────────────────────────
+// -- Request body construction --
 
-/** 单条 content 元素:text / image(base64 或 uri)。镜像安卓 buildContentElement。 */
+/** Single content element: text or image (base64 or uri). */
 function interactionsContentElement(item: Record<string, JsonValue> | undefined): Record<string, JsonValue> | null {
   if (!item) return null;
   if (item.type === "text") {
@@ -70,9 +59,7 @@ function interactionsContentElement(item: Record<string, JsonValue> | undefined)
   return null;
 }
 
-/** Interactions 的 thinking_level 值域是 minimal/low/medium/high(spec 枚举),
- *  无 xhigh/max——比 generateContent 窄。档位收拢同 pi getThinkingLevel 口径:
- *  xhigh/max→high;off:Gemini 3/4 系思考不可关取 minimal,2.5 系取 low(镜像安卓)。 */
+/** Map thinking level to Interactions enum (minimal/low/medium/high); xhigh/max -> high, off -> minimal (3/4) or low (2.5). */
 export function interactionsThinkingLevelFor(modelId: string, level: string): string {
   if (level === "off") return isThinkingLevelGeminiModel(modelId) ? "minimal" : "low";
   if (level === "minimal") return "minimal";
@@ -81,7 +68,7 @@ export function interactionsThinkingLevelFor(modelId: string, level: string): st
   return "high";
 }
 
-/** messagesForApi → Interactions input steps(首问编码;历史轮走 interactionsStepsFromParts)。 */
+/** Encode messagesForApi to Interactions input steps (history assistant turns use interactionsStepsFromParts). */
 export function interactionsInputFromApiMessages(messages: ApiMessage[]): Array<Record<string, JsonValue>> {
   const steps: Array<Record<string, JsonValue>> = [];
   for (const item of messages) {
@@ -94,8 +81,7 @@ export function interactionsInputFromApiMessages(messages: ApiMessage[]): Array<
       if (elements.length) steps.push({ type: "user_input", content: elements });
       continue;
     }
-    // assistant:文本进 model_output;tool_calls 进 function_call steps(无签名——
-    // 历史里没有 step 上下文,与安卓"签名缺失的思考直接丢弃"同语义)。
+    // Assistant: text -> model_output; tool_calls -> function_call steps (unsigned).
     if (elements.length) steps.push({ type: "model_output", content: elements });
     const toolCalls = Array.isArray(item.tool_calls) ? item.tool_calls : [];
     for (const call of toolCalls) {
@@ -108,7 +94,7 @@ export function interactionsInputFromApiMessages(messages: ApiMessage[]): Array<
           const parsed = JSON.parse(fn.arguments);
           if (isRecord(parsed)) args = parsed as Record<string, JsonValue>;
         } catch {
-          // 不规范参数串:发空对象,与 parseToolInput 同容错。
+          // Malformed args string: send empty object.
         }
       } else if (isRecord(fn.arguments)) {
         args = fn.arguments as Record<string, JsonValue>;
@@ -119,9 +105,7 @@ export function interactionsInputFromApiMessages(messages: ApiMessage[]): Array<
   return steps;
 }
 
-/** 落库 parts → input steps(历史轮重建:签名从 metadata 读回,镜像安卓 buildInput
- *  的 groupPartsByToolBoundary 分组)。这是 Interactions 无状态多轮的权威编码:
- *  同一对话切换 generateContent ⇄ Interactions 后历史里的两种签名 key 互不误读。 */
+/** Rebuild input steps from persisted parts, restoring interactions_signature from metadata. */
 export function interactionsStepsFromParts(messageParts: Array<Record<string, unknown>>): Array<Record<string, JsonValue>> {
   const steps: Array<Record<string, JsonValue>> = [];
   for (const group of groupAssistantPartsByToolBoundary(messageParts as never)) {
@@ -143,23 +127,21 @@ export function interactionsStepsFromParts(messageParts: Array<Record<string, un
           if (typeof sig === "string" && sig) reasoningSignature = sig;
           continue;
         }
-        // 历史图片:整张回传 uri。
+        // Historical image: replay uri.
         if (part.type === "image") {
           const url = String(part.url ?? "");
           if (url) elements.push({ type: "image", ...(url.startsWith("data:") ? dataUrlToInline(url) : { uri: url }) });
           continue;
         }
       }
-      // thought step:签名缺失(非 Interactions 来源的思考)不回传——服务端只认自己
-      // 签发过的思考(安卓同语义);model_output 元素非空才发。
+      // Skip unsigned thoughts (only replay server-signed Interactions thoughts); emit non-empty model_output.
       if (reasoning && reasoningSignature) {
         steps.push({ type: "thought", signature: reasoningSignature, summary: [{ type: "text", text: reasoning }] });
       }
       if (elements.length) steps.push({ type: "model_output", content: elements });
       continue;
     }
-    // tools group:并发调用先全部 function_call(签名从卡 metadata 读回),再对应
-    // function_result(与安卓"先全部 call、再全部 result"的顺序对齐)。
+    // Tools group: emit all function_call steps first (with signatures), then corresponding function_result steps.
     const calls: Array<Record<string, JsonValue>> = [];
     const results: Array<Record<string, JsonValue>> = [];
     for (const tool of group.tools) {
@@ -173,7 +155,7 @@ export function interactionsStepsFromParts(messageParts: Array<Record<string, un
           const parsed = JSON.parse(tool.input);
           if (isRecord(parsed)) args = parsed as Record<string, JsonValue>;
         } catch {
-          // 空/坏参数串:发空对象。
+          // Empty/malformed args: send empty object.
         }
       }
       const sig = isRecord(tool.metadata) ? tool.metadata.interactions_signature : undefined;
@@ -184,7 +166,7 @@ export function interactionsStepsFromParts(messageParts: Array<Record<string, un
         arguments: args,
         ...(typeof sig === "string" && sig ? { signature: sig } : {}),
       });
-      // result 必须非空:空输出给占位文本(空串 step 被拒)。
+      // Result must be non-empty; use placeholder for empty output.
       const resultText = toolResultTextForApi(tool as never) || " ";
       results.push({ type: "function_result", call_id: callId, name, result: [{ type: "text", text: resultText }] });
     }
@@ -199,10 +181,7 @@ function dataUrlToInline(url: string): Record<string, JsonValue> {
   return { mime_type: parsed.mime, data: parsed.data };
 }
 
-/** Interactions 完整请求体。镜像安卓 InteractionsAPI.buildRequestBody。
- *  与 generateContent 路(buildGoogleRequestBody)的关键差异:历史 assistant 轮经
- *  interactionsStepsFromParts 从落库 parts 重建(签名保真——messagesForApi 的
- *  chat-completions 形态不带签名);本轮之后的会话内回放走 replaySteps(encodeNextTurn)。 */
+/** Build full Interactions request body; historical assistant turns are rebuilt from persisted parts to preserve signatures. */
 export function buildInteractionsRequestBody(
   messagesForApi: ApiMessage[],
   historyAssistantParts: Array<Record<string, unknown>>[],
@@ -213,8 +192,7 @@ export function buildInteractionsRequestBody(
   const systemContent = messagesForApi.find((item) => item.role === "system")?.content;
   const hasImageOutput = supportsOutputModality(modelItem, "IMAGE");
 
-  // input:历史 assistant 轮按工具边界重建(thought/function_call 带签名回传),
-  // 其余轮(user/system 之外)沿用 messagesForApi 的通用编码。
+  // Rebuild historical assistant turns at tool boundaries; encode remaining turns via messagesForApi.
   const input: Array<Record<string, JsonValue>> = [];
   let historyIndex = 0;
   for (const item of messagesForApi) {
@@ -237,8 +215,7 @@ export function buildInteractionsRequestBody(
     if (normalized !== "auto") config.thinking_level = interactionsThinkingLevelFor(modelItem.modelId, normalized);
   }
 
-  // tools 扁平数组:内置优先(google_search/url_context),否则函数工具(与 generateContent
-  // 路的互斥语义一致);函数 schema 经 googleStripSchemaKeys 同一份 OpenAPI 子集净化。
+  // Flat tools array: built-in tools take precedence over function tools; sanitize schemas with googleStripSchemaKeys.
   const tools: Array<Record<string, JsonValue>> = [];
   if (hasBuiltInTool(modelItem, "search")) {
     tools.push({ type: "google_search" });
@@ -261,7 +238,7 @@ export function buildInteractionsRequestBody(
   };
 }
 
-/** 单条非 assistant 消息 → user_input step(或 null 跳过)。 */
+/** Convert a non-assistant message to a user_input step (or null to skip). */
 function contentElementsFromApiItem(item: ApiMessage): Record<string, JsonValue> | null {
   const content = Array.isArray(item.content) ? item.content : [];
   const elements = (content as Array<Record<string, JsonValue>>)
@@ -270,7 +247,7 @@ function contentElementsFromApiItem(item: ApiMessage): Record<string, JsonValue>
   return elements.length ? { type: "user_input", content: elements } : null;
 }
 
-// ── SSE 解码 ───────────────────────────────────────────────────────────────
+// -- SSE decoding --
 
 interface StepState {
   index: number;
@@ -279,13 +256,12 @@ interface StepState {
   argsBuffer: string;
   hasArgsDelta: boolean;
   initialArgs?: Record<string, JsonValue>;
-  /** function_call 专属(step.start 提供)。 */
+  /** function_call only (provided by step.start). */
   callId?: string;
   name?: string;
 }
 
-/** usage:completionTokens = total_output_tokens + total_thought_tokens(镜像安卓
- *  parseInteractionsUsage 的口径——思考 token 在统计行当生成 token 计)。 */
+/** Parse usage: completionTokens = total_output_tokens + total_thought_tokens. */
 export function interactionsUsageFromMeta(meta: any): Message["usage"] | undefined {
   if (!meta || typeof meta !== "object") return undefined;
   return {
@@ -297,11 +273,8 @@ export function interactionsUsageFromMeta(meta: any): Message["usage"] | undefin
 }
 
 /**
- * 逐 SSE 事件驱动解码器。聚合策略与 readGoogleStreamingRound 的共用解析一致:
- * text/thinking/image/functionCall 分别落 textOut/thinkingOut/modelParts/functionCalls,
- * 实时增量经 sink 下沉。服务端工具(google_search/url_context)的 call/result step
- * 只做计数展示的占位——PC 消息层无 server_tool part(安卓有),本轮以结果摘要文本
- * 附到正文(与 google 原生路 grounding 的降级口径一致:不让搜索工具卡空转)。
+ * Event-driven SSE decoder aggregating text, thinking, image, and functionCall steps
+ * and emitting live deltas via sink.
  */
 export function makeInteractionsDecoder(result: InteractionsStreamRoundResult, hooks: StreamHooksWithSink, assistant: Assistant) {
   const steps = new Map<number, StepState>();
@@ -324,15 +297,14 @@ export function makeInteractionsDecoder(result: InteractionsStreamRoundResult, h
   };
 
   const closeFunctionCall = (state: StepState) => {
-    // 参数:增量累积优先(官方语义"must be accumulated"),无增量时用 step.start 的
-    // 整体 arguments(非流式返回形态)。
+    // Prefer accumulated argument deltas; fall back to full arguments from step.start (non-streaming).
     let args: Record<string, JsonValue> = state.initialArgs ?? {};
     if (state.hasArgsDelta && state.argsBuffer) {
       try {
         const parsed = JSON.parse(state.argsBuffer);
         if (isRecord(parsed)) args = parsed as Record<string, JsonValue>;
       } catch {
-        // 残缺参数串:发空对象,让工具端报参数错而不是发坏 JSON。
+        // Malformed args string: fall back to empty object.
       }
     }
     const callId = state.callId ?? id();
@@ -340,7 +312,7 @@ export function makeInteractionsDecoder(result: InteractionsStreamRoundResult, h
     if (!name) return;
     const signature = state.signature;
     result.functionCalls.push({ id: callId, name, args, ...(signature ? { signature } : {}) });
-    // 回放 step(下一轮 input 原样回传;签名是续轮的硬要求)。
+    // Replay step for next round's stateless input (signature required).
     result.replaySteps.push({
       type: "function_call",
       id: callId,
@@ -382,7 +354,7 @@ export function makeInteractionsDecoder(result: InteractionsStreamRoundResult, h
         state.callId = String(step.id ?? "");
         state.name = String(step.name ?? "");
       }
-      // thought/model_output 的文本可能整段出现在 step.start(非流式形态)。
+      // thought/model_output text may arrive whole in step.start (non-streaming).
       if (Array.isArray(step.content)) {
         for (const element of step.content) {
           if (!isRecord(element)) continue;
@@ -440,9 +412,7 @@ export function makeInteractionsDecoder(result: InteractionsStreamRoundResult, h
         if (data) hooks.sink?.({ kind: "image_delta", url: `data:${mime};base64,${data}` });
         return;
       }
-      // 服务端工具 delta(google_search_call/url_context_call 及 result)与其他未知
-      // delta:官方要求 graceful skip——不抛错,静默忽略(签名/结果不回传的代价见
-      // 落库说明:服务端工具本轮以正文摘要呈现,不参与无状态回放)。
+      // Gracefully skip server-side tool deltas and unknown delta types.
       return;
     }
     if (eventType === "step.stop") {
@@ -455,10 +425,7 @@ export function makeInteractionsDecoder(result: InteractionsStreamRoundResult, h
         return;
       }
       if (state.type === "thought") {
-        // thought step 收官:回放 step 带 signature(Gemini 3 续轮思考的硬要求)——
-        // 签名缺失(非 Interactions 来源的思考,如切换协议前的历史)不回传,服务端只认
-        // 自己签发过的思考;签名同步进 UI reasoning part 的 metadata(跨对话轮历史
-        // 回放读它,thought 的文本摘要在 thinkingOut,回放 step 需带 summary)。
+        // Finalize thought step: attach signature to replay step and sync to UI reasoning part metadata.
         if (state.signature) {
           const summary = result.thinkingOut.trim();
           result.replaySteps.push({
@@ -472,13 +439,13 @@ export function makeInteractionsDecoder(result: InteractionsStreamRoundResult, h
       }
       return;
     }
-    // status_update / done / 未知事件:skip(官方 streaming 文档要求)。
+    // Gracefully skip status_update / done / unknown events.
   };
 
   return {
     handleEvent,
     finish() {
-      // 连接提前断开:关掉所有未 stop 的 step(function_call 保参数收口,thought 保签名)。
+      // On premature disconnect, flush all unclosed steps.
       for (const state of steps.values()) {
         if (state.type === "function_call") closeFunctionCall(state);
       }
@@ -488,7 +455,7 @@ export function makeInteractionsDecoder(result: InteractionsStreamRoundResult, h
   };
 }
 
-// ── 流式主循环(工具循环骨架的 Google-Interactions Adapter)────────────────
+// -- Streaming main loop (Google Interactions adapter for tool-loop) --
 
 export async function streamInteractionsChatWithTools(
   baseUrl: string,
@@ -500,10 +467,7 @@ export async function streamInteractionsChatWithTools(
   signal: AbortSignal | undefined,
   hooks: StreamHooksWithSink,
 ) {
-  // body 由 orchestrator 用 buildInteractionsRequestBody 构造(含 tools 数组);本函数
-  // 只管循环骨架接线。无状态回传:input 每轮追加 replaySteps + function_result steps。
-  // store:false 是 Interactions 无状态模式的硬性声明(服务端默认存储,这里显式关掉),
-  // 恒在骨架发出的请求体上。
+  // Wire Google Interactions into the unified tool loop with stateless replay (store: false).
   const url = `${baseUrl.replace(/\/+$/, "")}/interactions`;
   let input = Array.isArray(body.input) ? [...body.input] : [];
 
@@ -529,10 +493,9 @@ export async function streamInteractionsChatWithTools(
         try {
           parsed = rawText ? JSON.parse(rawText) : {};
         } catch {
-          throw new Error(`Gemini Interactions 非流式响应不是合法 JSON: ${rawText.slice(0, 200)}`);
+          throw new Error(`Gemini Interactions non-streaming response is not valid JSON: ${rawText.slice(0, 200)}`);
         }
-        // 非流式:单个 interaction 对象,steps 数组先逐条喂 step.start(建 state),再统一
-        // step.stop 收口——与流式同一条解码路径,流式/非流式不会各养一份解析(专题9纪律)。
+        // Non-streaming: feed each step through step.start + step.stop to reuse the streaming decoder.
         const interaction = parsed.interaction ?? parsed;
         const steps = Array.isArray(interaction?.steps) ? interaction.steps : [];
         steps.forEach((step: unknown, index: number) => {
@@ -566,7 +529,7 @@ export async function streamInteractionsChatWithTools(
               decoder.handleEvent(JSON.parse(payload));
             } catch (err) {
               if (err instanceof Error && err.message.startsWith("Gemini Interactions:")) throw err;
-              // 偶发非 JSON 行:skip。
+              // Skip occasional non-JSON lines.
             }
           }
         }
@@ -587,8 +550,7 @@ export async function streamInteractionsChatWithTools(
     },
     encodeNextTurn(result, toolResults) {
       const round = result.replay as InteractionsStreamRoundResult;
-      // 无状态回传:input 追加本轮 replay steps(model_output/thought/function_call)+
-      // 每个工具的 function_result(空输出占位,与安卓 buildInput 同防御)。
+      // Stateless replay: append this round's replay steps and function_result steps to input.
       const resultSteps = toolResults.map(({ call, output }) => ({
         type: "function_result",
         call_id: call.id,
@@ -614,7 +576,7 @@ export async function streamInteractionsChatWithTools(
   return runStreamingToolLoop(adapter, { ...body, input, store: false }, assistant, signal, hooks);
 }
 
-/** SSE 帧里抽 data: 载荷(与 parseSseChunks 同语义,Interactions 事件单行)。 */
+/** Extract data: payload from a single SSE frame. */
 function splitInteractionsSseData(text: string): string[] {
   return text
     .split(/\r?\n/)

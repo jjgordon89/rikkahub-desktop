@@ -1,7 +1,4 @@
-// tools/schema-inline 单测:$ref 内联展开的六条行为锁,用例镜像安卓 McpToolSchemaTest
-// (cf79246b,#1974)。动机:Google 原生路(functionDeclarations.parameters 是 OpenAPI
-// 子集)不认 $ref——悬空引用拒整条请求;展开在 openAiMcpTools 声明单源处做,聊天
-// 引擎三家协议与 pi 引擎同源继承。
+// Unit tests for tools/schema-inline ($ref inlining, mirroring Android McpToolSchemaTest).
 import { describe, expect, test } from "bun:test";
 
 import type { JsonValue } from "../foundation/types";
@@ -9,13 +6,13 @@ import { inlineMcpToolSchema } from "./schema-inline";
 
 const json = (text: string): JsonValue => JSON.parse(text);
 
-describe("inlineMcpToolSchema — $ref 内联展开", () => {
-  test("无 $ref 的 schema 原对象返回(零拷贝快路径)", () => {
+describe("inlineMcpToolSchema — $ref inlining", () => {
+  test("returns original object when no $ref is present (zero-copy fast path)", () => {
     const schema = json(`{"type":"object","properties":{"query":{"type":"string","description":"keyword"}},"required":["query"]}`);
     expect(inlineMcpToolSchema(schema)).toBe(schema);
   });
 
-  test("引用内联展开,同级关键字覆盖被引用定义;items/anyOf 等承载键递归下行", () => {
+  test("inlines $ref with sibling overrides and recurses into items/anyOf", () => {
     const result = inlineMcpToolSchema(json(`{
       "type": "object",
       "properties": {
@@ -36,12 +33,12 @@ describe("inlineMcpToolSchema — $ref 内联展开", () => {
     expect(result.properties.trigger).toEqual({ ...trigger, description: "override" });
     expect(result.properties.items).toEqual({ type: "array", items: trigger });
     expect(result.properties.choice).toEqual({ anyOf: [trigger, { type: "null" }] });
-    // $defs 展开后整体消失,产物不再含任何 $ref(悬空引用 400 的来源清零)。
+    // $defs removed after inlining; no dangling $ref remains.
     expect(JSON.stringify(result)).not.toContain("$ref");
     expect(result.$defs).toBeUndefined();
   });
 
-  test("字面量数据(enum/const/default/examples)里的 $ref 字段原样保留,不当 schema 展开", () => {
+  test("preserves literal $ref keys inside enum/const/default/examples", () => {
     const properties = {
       trigger: {
         enum: [{ $ref: "document.json" }],
@@ -54,7 +51,7 @@ describe("inlineMcpToolSchema — $ref 内联展开", () => {
     expect(result.properties.trigger).toEqual(properties.trigger);
   });
 
-  test("名为关键字形状的属性(default/enum 作属性名)仍按子 Schema 处理", () => {
+  test("still processes properties named 'default' or 'enum' as sub-schemas", () => {
     const result = inlineMcpToolSchema(json(`{
       "type": "object",
       "properties": {
@@ -67,7 +64,7 @@ describe("inlineMcpToolSchema — $ref 内联展开", () => {
     expect(result.properties.trigger.properties.enum).toEqual({ type: "string" });
   });
 
-  test("循环引用在回到自身处截断,只保留被引用定义的 type", () => {
+  test("breaks circular references by keeping only target type", () => {
     const result = inlineMcpToolSchema(json(`{
       "type": "object",
       "properties": {"trigger": {"$ref": "#/$defs/Node"}},
@@ -84,7 +81,7 @@ describe("inlineMcpToolSchema — $ref 内联展开", () => {
     });
   });
 
-  test("无法解析的引用(指针缺失/外部 URL)去掉 $ref,不发悬空引用", () => {
+  test("strips unresolvable $ref (missing pointer or external URL)", () => {
     const result = inlineMcpToolSchema(json(`{
       "type": "object",
       "properties": {

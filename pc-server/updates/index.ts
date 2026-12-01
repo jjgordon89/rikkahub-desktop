@@ -1,5 +1,5 @@
-// updates/index.ts — 应用更新检查与下载
-// 纪律：负责版本检查、下载源、缓存扫描，不依赖业务状态。
+// updates/index.ts — App update checks and downloads
+// Rule: handles version checks, download sources, and cache scanning; no business state dependencies.
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { fetchWithTimeout } from "../foundation/net";
@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { skipVersionPath, updatesCacheDir } from "../foundation/paths";
 import type { GithubRelease } from "../foundation/types";
 
-// 访问都快(GitHub Release 在国内常需代理)。Windows 走 R2(Rikkahub_<tag>_x64-setup.exe);
-// Linux R2 无预编译包,仍走 GitHub Release 直链。
+// fast globally (GitHub Releases often need a proxy in CN). Windows uses R2 (Rikkahub_<tag>_x64-setup.exe);
+// Linux has no prebuilt R2 package and still uses direct GitHub Release links.
 export const UPDATE_R2_BASE = "https://pub-d26eee7d911c4bab937ebe1729a4cefe.r2.dev";
 
 export function readSkippedVersion(): string {
@@ -18,10 +18,10 @@ export function writeSkippedVersion(version: string) {
   try { writeFileSync(skipVersionPath, version.trim()); } catch { /* best-effort */ }
 }
 
-// 版本号唯一修改入口：`bun run version:bump <x.y.z>`（scripts/bump-version.ts），
-// 一次同步本处 + tauri.conf.json + Cargo.toml 三处；请勿手改单处（CI 的
-// check-version-sync.ts 会红灯）。更新检查用本值对比 GitHub release tag，
-// 关于页也原样展示。
+// Single entry point to bump version: `bun run version:bump <x.y.z>` (scripts/bump-version.ts),
+// which syncs this file + tauri.conf.json + Cargo.toml together; do not edit one manually (CI's
+// check-version-sync.ts will fail). Update checks compare this against the GitHub release tag,
+// and the About page displays it as-is.
 export const APP_VERSION = "2.0.0-agent.1";
 
 export async function fetchGithubLatestRelease(repo: string): Promise<GithubRelease> {
@@ -60,12 +60,12 @@ export async function fetchLatestReleaseFromHtmlRedirect(repo: string): Promise<
 }
 
 // Look for a previously-downloaded installer for this exact version in the temp dir so the
-// UI can offer "直接安装" without re-downloading. Matched first by canonical filename, then
+// UI can offer "Install Now" without re-downloading. Matched first by canonical filename, then
 // by any *.exe whose name embeds the version tag (tolerates users moving/renaming files).
 // Returns null if isNewer is false (don't surface stale installers).
 //
-// 仅 Windows 调用(buildResponse 里按平台过滤):Linux 的更新是 tar.gz,需要解压后才能
-// apply,缓存的 tar.gz 没法直接用,所以 Linux 走"每次重新下载解压"的路径,见 update/download。
+// Windows only (filtered by platform in buildResponse): Linux updates are tar.gz archives that must be
+// extracted before applying, so Linux re-downloads and extracts each time (see update/download).
 export function probeCachedInstaller(fileName: string, tag: string, isNewer: boolean): string | null {
   if (!isNewer || !fileName) return null;
   try {

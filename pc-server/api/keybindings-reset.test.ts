@@ -1,5 +1,5 @@
-// api/keybindings-reset.test.ts — 「全部恢复默认」的范围锁:快捷键与 Enter 发送同页,
-// reset 必须一次把两者都恢复为默认,且不碰 displaySetting 里的其它字段。
+// api/keybindings-reset.test.ts — Scope lock for 'Reset all to defaults': keybindings and Enter-to-send share the same page,
+// reset must restore both to defaults in one go without touching other displaySetting fields.
 import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +24,7 @@ beforeAll(() => {
 });
 
 describe("settings/keybindings/reset", () => {
-  test("快捷键与 Enter 发送回到默认,其它显示字段保持", async () => {
+  test("resets keybindings and Enter-to-send to defaults while preserving other display fields", async () => {
     const url = new URL("http://127.0.0.1/api/settings/keybindings/reset");
     const res = await handleSettingsRoutes(new Request(url, { method: "POST" }), url, "settings/keybindings/reset");
     expect(res?.status).toBe(200);

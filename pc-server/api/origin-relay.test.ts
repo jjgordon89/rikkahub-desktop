@@ -1,5 +1,4 @@
-// api/origin-relay.test.ts — origin 接力 HTTP 面:记录读写 + 协调器全链路(真实套接字,
-// 端口一律 OS 分配派生)。落地判定直接喂构造的 Request(主监听不需要真的在场)。
+// api/origin-relay.test.ts — Origin relay HTTP tests: record R/W and end-to-end coordinator (real sockets).
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,8 +18,8 @@ function tempRecordPath(): string {
   return join(mkdtempSync(join(tmpdir(), "rkh-origin-relay-")), "ui-origin.json");
 }
 
-describe("记录文件读写", () => {
-  test("不存在 → null;写入 → 读回;原子写不残留 tmp", () => {
+describe("record file read/write", () => {
+  test("missing -> null; write -> read back; atomic write leaves no tmp", () => {
     const recordPath = tempRecordPath();
     expect(readUiOriginRecord(recordPath)).toBeNull();
     writeUiOriginRecord(recordPath, "http://localhost:17455");
@@ -29,7 +28,7 @@ describe("记录文件读写", () => {
     rmSync(join(recordPath, ".."), { recursive: true, force: true });
   });
 
-  test("损坏内容 → null(不抛)", () => {
+  test("corrupt content -> null without throwing", () => {
     const recordPath = tempRecordPath();
     writeFileSync(recordPath, "{broken", "utf8");
     expect(readUiOriginRecord(recordPath)).toBeNull();
@@ -37,8 +36,8 @@ describe("记录文件读写", () => {
   });
 });
 
-describe("协调器全链路(真实套接字)", () => {
-  test("接力页 → POST 校验 → 带凭证落地注入 → 一次性 → 记录 → 临时监听关闭", async () => {
+describe("coordinator end-to-end (real sockets)", () => {
+  test("relay page -> POST verify -> credentialed landing -> one-time -> record -> listener closes", async () => {
     const recordPath = tempRecordPath();
     const Q = freePort();
     const P = freePort();
@@ -55,9 +54,7 @@ describe("协调器全链路(真实套接字)", () => {
     expect(session).not.toBeNull();
     expect(session!.entryUrl).toBe(`${fromOrigin}/`);
 
-    // 接力页:document 请求(含无 Sec-Fetch-Dest 头的老客户端)200、含旗标/nonce;
-    // 显式非 document(如页面内 fetch)一律 404——临时监听绝不暴露成普通页面。
-    // 注:Bun 的 fetch 客户端本身不发 Sec-Fetch-Dest,无头请求走的是「视作 document」分支。
+    // Relay page: document requests return 200 with marker/nonce; explicit non-document returns 404.
     const page = await fetch(`http://localhost:${Q}/`, { headers: { "sec-fetch-dest": "document" } });
     expect(page.status).toBe(200);
     const html = await page.text();
@@ -68,7 +65,7 @@ describe("协调器全链路(真实套接字)", () => {
     const notDoc = await fetch(`http://localhost:${Q}/`, { headers: { "sec-fetch-dest": "empty" } });
     expect(notDoc.status).toBe(404);
 
-    // POST 三连拒:无 Origin / 错 Origin / 错 nonce
+    // POST rejects missing Origin, wrong Origin, and wrong nonce
     const validBody = JSON.stringify({ n: nonce, entries: { [ORIGIN_RELAY_KEYS[0]]: "tabs-state", evil: "smuggled" } });
     const post = (headers: Record<string, string>, body: string) =>
       fetch(`http://localhost:${Q}${RELAY_POST_PATH}`, {
@@ -80,21 +77,21 @@ describe("协调器全链路(真实套接字)", () => {
     expect((await post({ origin: "http://evil.example" }, validBody)).status).toBe(403);
     expect((await post({ origin: fromOrigin }, JSON.stringify({ n: "wrong", entries: {} }))).status).toBe(403);
 
-    // 合法 POST → 204;重放 → 410(只收一次)
+    // Valid POST -> 204; replay -> 410 (one-time)
     expect((await post({ origin: fromOrigin }, validBody)).status).toBe(204);
     expect((await post({ origin: fromOrigin }, validBody)).status).toBe(410);
 
-    // 落地判定:Host 非桌面 origin → 不算落地、不写记录
+    // Non-desktop Host does not count as landing
     const landingUrl = `http://localhost:${P}/?${RELAY_QUERY_KEY}=${nonce}`;
     const foreignHost = new Request(landingUrl, { headers: { "sec-fetch-dest": "document", host: `localhost:${Q}` } });
     expect(api.noteDocumentLanding(foreignHost, new URL(landingUrl))).toBeUndefined();
     expect(readUiOriginRecord(recordPath)).toBeNull();
-    // 非 document 也不算落地
+    // Non-document does not count as landing
     const fetchDest = new Request(landingUrl, { headers: { "sec-fetch-dest": "empty", host: `localhost:${P}` } });
     expect(api.noteDocumentLanding(fetchDest, new URL(landingUrl))).toBeUndefined();
     expect(readUiOriginRecord(recordPath)).toBeNull();
 
-    // 带凭证的桌面落地:注入、白名单过滤(evil 键丢弃)、记录写成当前 origin、一次性
+    // Credentialed desktop landing: injects allowlisted keys, writes record, one-time
     const landing = new Request(landingUrl, { headers: { "sec-fetch-dest": "document", host: `localhost:${P}` } });
     const injection = api.noteDocumentLanding(landing, new URL(landingUrl));
     expect(injection).toBeDefined();
@@ -104,7 +101,7 @@ describe("协调器全链路(真实套接字)", () => {
     expect(readUiOriginRecord(recordPath)).toBe(currentOrigin);
     expect(api.noteDocumentLanding(landing, new URL(landingUrl))).toBeUndefined();
 
-    // 落地后 1s 临时监听关闭
+    // Temporary listener closes 1s after landing
     await Bun.sleep(1400);
     const gone = await fetch(`http://localhost:${Q}/`, { headers: { "sec-fetch-dest": "document" } }).then(
       () => "alive",
@@ -114,7 +111,7 @@ describe("协调器全链路(真实套接字)", () => {
     rmSync(join(recordPath, ".."), { recursive: true, force: true });
   }, 20_000);
 
-  test("无凭证落地同样终局:写记录、待取数据作废(不能再被消费)", () => {
+  test("uncredentialed landing also finalizes: writes record and invalidates pending data", () => {
     const recordPath = tempRecordPath();
     const Q = freePort();
     const P = freePort();
@@ -124,13 +121,13 @@ describe("协调器全链路(真实套接字)", () => {
     const api = createOriginRelayApi({ recordPath, currentOrigin, recordedOrigin: fromOrigin, randomNonce: () => nonce });
     expect(api.startSession(fromOrigin)).not.toBeNull();
 
-    // 模拟「界面先直达新 origin」(壳兜底/POST 失败):无查询参数的桌面落地
+    // Simulate UI navigating directly to new origin without query params
     const plainUrl = `http://localhost:${P}/`;
     const plain = new Request(plainUrl, { headers: { "sec-fetch-dest": "document", host: `localhost:${P}` } });
     expect(api.noteDocumentLanding(plain, new URL(plainUrl))).toBeUndefined();
     expect(readUiOriginRecord(recordPath)).toBe(currentOrigin);
 
-    // 之后才带凭证到达 → 数据已作废,不注入(界面已在新 origin 活动,旧数据过期)
+    // Later credentialed request sees invalidated data and does not inject
     const late = new Request(`${plainUrl}?${RELAY_QUERY_KEY}=${nonce}`, {
       headers: { "sec-fetch-dest": "document", host: `localhost:${P}` },
     });
@@ -139,7 +136,7 @@ describe("协调器全链路(真实套接字)", () => {
     rmSync(join(recordPath, ".."), { recursive: true, force: true });
   });
 
-  test("无会话时桌面落地也写记录(日常启动的记录维护)", () => {
+  test("desktop landing without active session still writes record", () => {
     const recordPath = tempRecordPath();
     const P = freePort();
     const currentOrigin = `http://localhost:${P}`;
@@ -151,7 +148,7 @@ describe("协调器全链路(真实套接字)", () => {
     rmSync(join(recordPath, ".."), { recursive: true, force: true });
   });
 
-  test("旧端口被他人占用 → startSession 返回 null(放弃接力,不抛)", () => {
+  test("old port already occupied -> startSession returns null without throwing", () => {
     const recordPath = tempRecordPath();
     const Q = freePort();
     const squatter = Bun.listen({ hostname: "127.0.0.1", port: Q, socket: { data() {} } });

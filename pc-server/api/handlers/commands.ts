@@ -1,9 +1,9 @@
-// api/handlers/commands.ts — 斜杠指令可用性清单
+// api/handlers/commands.ts — Slash command availability manifest
 //
 // GET /api/commands?conversationId=xxx
-// 服务端是可用性的唯一权威(引擎路由判定材料在服务端;方案 §3.3):前端只消费
-// 清单做补全/染色/拦截,不得自行判定。会话不存在(新会话未落库/已删除)返回空
-// 清单——没有会话就没有指令作用对象,指令面整体关闭,与"禁用即不存在"同语义。
+// Server is the single source of truth for availability (engine routing data lives server-side; spec §3.3): frontend only consumes
+// the manifest for autocomplete/highlighting/blocking and must not decide on its own. Non-existent conversations (unsaved/deleted) return an empty
+// manifest — without a conversation there is no target, so the command surface is closed ("disabled means absent").
 
 import { getConversation } from "../../conversations";
 import { resolveEngineForConversation } from "../../conversations/orchestrator";

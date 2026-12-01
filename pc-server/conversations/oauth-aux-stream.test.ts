@@ -1,7 +1,7 @@
-// conversations/oauth-aux-stream.test.ts — 订阅供应商辅助调用的 streamingOnly 强制流式锁。
-// 纪律:声明 streamingOnly 的 flow(Codex 端点只收 SSE),fetchAuxiliaryText 即便调用方
-// 没传 stream 也必须改走流式收集(标题/建议/提示词优化都不传 stream);未声明的 flow
-// 保持调用方原意(非流式直发)。整形(头/body)与主生成路径同一时机,一并锁进。
+// conversations/oauth-aux-stream.test.ts — streamingOnly enforcement lock for subscription provider auxiliary calls.
+// Rule: for flows declaring streamingOnly (Codex endpoints only accept SSE), fetchAuxiliaryText must use streaming collection even if caller
+// omits stream (title/suggestions/prompt optimization omit stream); flows without streamingOnly
+// preserve caller intent (direct non-streaming). Header/body shaping happens at the same point as main generation and is locked here too.
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
@@ -47,7 +47,7 @@ function sseResponse(events: Array<{ event: string; data: unknown }>): Response 
 }
 
 beforeEach(() => {
-  // fetchAuxiliaryText 会 addLog(读 state.stats/logs):测试进程未跑 bootstrap,补最小字段。
+  // fetchAuxiliaryText calls addLog (reads state.stats/logs): test process does not run bootstrap, so seed minimal fields.
   setState({ ...state, stats: { totalRequests: 0, failedRequests: 0, byProvider: {}, byGroup: {} }, logs: [], settings: structuredClone(defaultSettings()) } as never);
   setState({
     ...state,
@@ -69,8 +69,8 @@ beforeEach(() => {
   });
 });
 
-describe("fetchAuxiliaryText:streamingOnly flow 强制流式收集", () => {
-  test("调用方未传 stream:Codex 请求仍 stream:true + 整形完整,文本经流收集返回", async () => {
+describe("fetchAuxiliaryText: streamingOnly flow forces streaming collection", () => {
+  test("caller omits stream: Codex request still sets stream:true with full shaping and collects text from stream", async () => {
     const originalFetch = globalThis.fetch;
     let captured: { url: string; headers: Record<string, string>; body: Record<string, unknown> } | null = null;
     globalThis.fetch = (async (url: string, init: { headers: Record<string, string>; body: string }) => {
@@ -93,7 +93,7 @@ describe("fetchAuxiliaryText:streamingOnly flow 强制流式收集", () => {
     }
   });
 
-  test("未声明 streamingOnly 的 flow(Kimi):调用方不传 stream 就非流式直发", async () => {
+  test("flow without streamingOnly (Kimi): sends non-streaming directly when caller omits stream", async () => {
     setState({
       ...state,
       settings: {

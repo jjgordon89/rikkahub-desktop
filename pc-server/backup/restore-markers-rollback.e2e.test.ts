@@ -1,8 +1,5 @@
-// 批次一 R4-1/R4-2 端到端回归:恢复备份必须重建迁移标记;恢复失败必须整体回滚。
-// 原缺陷:①pc-backup.json 不导出 appliedMigrations,恢复后 CONVERSATIONS_SQLITE 等标记
-// 丢失,下次启动方案 B 把 pre-sqlite.bak 化石会话灌回活库(删掉的会话复活/同 id 被旧树
-// 覆盖);②恢复中途失败(如会话灌库异常)留下半应用状态:备份的 settings 已生效、
-// 暂存 conversations 挂在 state 上被后续 saveState 持久化。
+// Batch 1 R4-1/R4-2 e2e regressions: backup restore must rebuild migration markers
+// and roll back atomically on failure.
 import { waitForServerReady } from "../test-utils/e2e-server";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
@@ -18,21 +15,21 @@ async function importJsonBackup(base: string, backup: unknown): Promise<Response
   return fetch(`${base}/api/data/import`, { method: "POST", body: form });
 }
 
-/** saveState 是 fire-and-forget,落盘有毫秒级延迟——轮询直到断言成立或超时。 */
+/** Poll until async saveState flush satisfies assertion or times out. */
 async function poll<T>(fn: () => T | null, timeoutMs = 5000): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const v = fn();
       if (v !== null) return v;
-    } catch { /* 文件尚未就绪 */ }
+    } catch { /* file not ready yet */ }
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error("poll 超时");
+  throw new Error("poll timeout");
 }
 
-describe("恢复备份重建迁移标记(R4-1)+ 恢复失败整体回滚(R4-2)", () => {
-  test("恢复 settings-only 备份后,state.json 的 appliedMigrations 含全部恢复保障标记", async () => {
+describe("backup restore migration markers (R4-1) & atomic rollback (R4-2)", () => {
+  test("restoring settings-only backup populates all required appliedMigrations markers", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rkh-markers-e2e-"));
     const proc = Bun.spawn(["bun", serverEntry, "--port", "18251", "--no-open"], {
       env: { ...process.env, RIKKAHUB_PC_DATA_DIR: dataDir, RIKKAHUB_ANALYTICS: "0" },
@@ -46,10 +43,10 @@ describe("恢复备份重建迁移标记(R4-1)+ 恢复失败整体回滚(R4-2)",
       const res = await importJsonBackup(base, { state: { settings: { assistantId: "markers-check" } } });
       expect(res.status).toBe(200);
 
-      // 原缺陷断言点:恢复重建 state 后标记全丢,只有 memory-file-split 被单独补回。
+      // Regression assertion: all restore markers must be present.
       const markers = await poll(() => {
         const parsed = JSON.parse(readFileSync(join(dataDir, "state.json"), "utf8")) as { settings?: { assistantId?: string }; appliedMigrations?: string[] };
-        if (parsed.settings?.assistantId !== "markers-check") return null; // 导入结果尚未落盘
+        if (parsed.settings?.assistantId !== "markers-check") return null; // not flushed yet
         return Array.isArray(parsed.appliedMigrations) ? parsed.appliedMigrations : null;
       });
       expect(markers).toContain("conversations-sqlite-1.2.6");
@@ -61,7 +58,7 @@ describe("恢复备份重建迁移标记(R4-1)+ 恢复失败整体回滚(R4-2)",
     }
   }, 40_000);
 
-  test("恢复中途失败(会话灌库异常)→ 整体回滚,设置与会话回到导入前", async () => {
+  test("mid-restore failure rolls back settings and conversations atomically", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rkh-rollback-e2e-"));
     const proc = Bun.spawn(["bun", serverEntry, "--port", "18252", "--no-open"], {
       env: { ...process.env, RIKKAHUB_PC_DATA_DIR: dataDir, RIKKAHUB_ANALYTICS: "0" },
@@ -72,44 +69,44 @@ describe("恢复备份重建迁移标记(R4-1)+ 恢复失败整体回滚(R4-2)",
       const port = await waitForServerReady(proc);
       const base = `http://127.0.0.1:${port}`;
 
-      // 1) 先恢复一份好备份,建立"导入前"基线
+      // 1) Restore a valid backup to establish baseline
       const okRes = await importJsonBackup(base, {
         state: {
           settings: { assistantId: "before-rollback" },
-          conversations: [{ id: "conv-keep", assistantId: "a", title: "保留我", messages: [], createAt: 1, updateAt: 1 }],
+          conversations: [{ id: "conv-keep", assistantId: "a", title: "Keep Me", messages: [], createAt: 1, updateAt: 1 }],
         },
       });
       expect(okRes.status).toBe(200);
 
-      // 2) 再恢复毒备份:settings 变化 + 会话 id 是对象 → finalize 灌库时 SQLite 绑定报错
+      // 2) Restore a poisoned backup (object id triggers SQLite bind error)
       const poisonRes = await importJsonBackup(base, {
         state: {
           settings: { assistantId: "poison" },
-          conversations: [{ id: { evil: true }, title: "毒会话", messages: [] }],
+          conversations: [{ id: { evil: true }, title: "Poison Chat", messages: [] }],
         },
       });
       expect(poisonRes.status).toBeGreaterThanOrEqual(400);
 
-      // 3) 原缺陷断言点:失败后设置必须还是导入前的(旧实现留下半应用的 poison 设置)
+      // 3) Settings must remain at pre-import baseline
       const settings = (await (await fetch(`${base}/api/settings`)).json()) as { assistantId?: string };
       expect(settings.assistantId).toBe("before-rollback");
 
-      // 4) 回滚结果落盘:state.json 里不允许残留 poison 设置或暂存 conversations
+      // 4) Flushed state.json must not retain poison settings or staged conversations
       await poll(() => {
         const parsed = JSON.parse(readFileSync(join(dataDir, "state.json"), "utf8")) as { settings?: { assistantId?: string }; conversations?: unknown };
         if (parsed.settings?.assistantId !== "before-rollback") return null;
-        if (parsed.conversations !== undefined) return null; // 暂存字段必须已清
+        if (parsed.conversations !== undefined) return null; // staged field must be cleared
         return true;
       });
 
-      // 5) 会话活库未被毒备份触碰:停服后直接查库(reset 单事务,失败即整体回滚)
+      // 5) Live DB untouched by poisoned backup
       proc.kill();
       await proc.exited;
       const db = new Database(join(dataDir, "rikka_hub.db"), { readonly: true });
       try {
         const keep = db.query("SELECT COUNT(*) AS n FROM pc_conversation WHERE id = 'conv-keep'").get() as { n: number };
         expect(keep.n).toBe(1);
-        const poisoned = db.query("SELECT COUNT(*) AS n FROM pc_conversation WHERE title = '毒会话'").get() as { n: number };
+        const poisoned = db.query("SELECT COUNT(*) AS n FROM pc_conversation WHERE title = 'Poison Chat'").get() as { n: number };
         expect(poisoned.n).toBe(0);
       } finally {
         db.close();

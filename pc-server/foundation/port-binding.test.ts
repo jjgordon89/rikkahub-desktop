@@ -1,5 +1,4 @@
-// foundation/port-binding.test.ts — issue #62 回环整组占有的行为锁:纯函数、假监听器编排、
-// 真实套接字共存语义,以及「界面拨号主机 ⊆ 我们占住的地址」与壳(lib.rs)的契约。
+// foundation/port-binding.test.ts — Issue #62 loopback group-binding tests and shell (lib.rs) contract.
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -24,24 +23,24 @@ import {
 
 const GROUP = ["127.0.0.1", "::1"] as const;
 
-describe("默认端口常量", () => {
-  test("容器=镜像契约 8080,桌面=冷门默认;默认端口落在选号安全区间", () => {
+describe("default port constants", () => {
+  test("container=8080, desktop default is in safe port range", () => {
     expect(CONTAINER_PORT).toBe(8080);
     expect(defaultPreferredPort(true)).toBe(CONTAINER_PORT);
     expect(defaultPreferredPort(false)).toBe(DESKTOP_DEFAULT_PORT);
-    // 选号标准的机器可检部分;IANA 段位/常见默认端口核验是人工记录,见常量注释
-    expect(DESKTOP_DEFAULT_PORT).toBeGreaterThan(10080); // Chromium kRestrictedPorts 最大值
-    expect(DESKTOP_DEFAULT_PORT).toBeLessThan(32768); // Linux 临时端口段下界
+    // Machine-checkable range bounds (see constant comments for IANA checks)
+    expect(DESKTOP_DEFAULT_PORT).toBeGreaterThan(10080); // max Chromium kRestrictedPorts
+    expect(DESKTOP_DEFAULT_PORT).toBeLessThan(32768); // Linux ephemeral port lower bound
   });
 });
 
 describe("isLoopbackHostname", () => {
-  test("三种回环写法(含方括号与大小写)", () => {
+  test("three loopback forms (brackets and case)", () => {
     for (const host of ["localhost", "LocalHost", "127.0.0.1", "::1", "[::1]", " localhost "]) {
       expect(isLoopbackHostname(host)).toBe(true);
     }
   });
-  test("通配、局域网与形似回环的名字都不是", () => {
+  test("wildcard, LAN, and loopback-like names are excluded", () => {
     for (const host of ["0.0.0.0", "::", "192.168.1.5", "127.0.0.2", "localhost.example.com", "tauri.localhost", ""]) {
       expect(isLoopbackHostname(host)).toBe(false);
     }
@@ -49,13 +48,13 @@ describe("isLoopbackHostname", () => {
 });
 
 describe("resolveListenHostnames", () => {
-  test("回环意图:有 IPv6 回环 → 整组;没有 → 仅 IPv4", () => {
+  test("loopback intent: IPv6 available -> full group; otherwise IPv4 only", () => {
     for (const host of ["127.0.0.1", "localhost", "::1"]) {
       expect(resolveListenHostnames(host, () => true)).toEqual([...GROUP]);
       expect(resolveListenHostnames(host, () => false)).toEqual(["127.0.0.1"]);
     }
   });
-  test("非回环原样单地址,且不做 IPv6 探测", () => {
+  test("non-loopback uses single address without IPv6 probe", () => {
     let probed = 0;
     const probe = () => {
       probed += 1;
@@ -69,14 +68,14 @@ describe("resolveListenHostnames", () => {
 });
 
 describe("planBindAttempts", () => {
-  test("桌面:顺延 walk 个整组 → OS 分配整组重试 3 次 → 仅主地址收尾", () => {
+  test("desktop: walk groups -> 3 OS-assigned group retries -> primary-only fallback", () => {
     const attempts = planBindAttempts({ preferredPort: 8080, walk: 20, osAssignedFallback: true, hostnames: GROUP });
     expect(attempts.slice(0, 20).map((a) => a.port)).toEqual(Array.from({ length: 20 }, (_, i) => 8080 + i));
     expect(attempts.slice(0, 23).every((a) => a.hostnames === GROUP)).toBe(true);
     expect(attempts.slice(20).map((a) => a.port)).toEqual([0, 0, 0, 0]);
     expect(attempts.at(-1)!.hostnames).toEqual(["127.0.0.1"]);
   });
-  test("单地址组(无 IPv6 回环/非回环):OS 分配只试一次", () => {
+  test("single-address group: OS-assigned port tries once", () => {
     const attempts = planBindAttempts({ preferredPort: 8080, walk: 2, osAssignedFallback: true, hostnames: ["127.0.0.1"] });
     expect(attempts).toEqual([
       { port: 8080, hostnames: ["127.0.0.1"] },
@@ -84,18 +83,18 @@ describe("planBindAttempts", () => {
       { port: 0, hostnames: ["127.0.0.1"] },
     ]);
   });
-  test("容器:单端口、不兜底", () => {
+  test("container: single port, no fallback", () => {
     expect(planBindAttempts({ preferredPort: 8080, walk: 1, osAssignedFallback: false, hostnames: ["0.0.0.0"] }))
       .toEqual([{ port: 8080, hostnames: ["0.0.0.0"] }]);
   });
-  test("顺延钳在 65535", () => {
+  test("port walk clamps at 65535", () => {
     const attempts = planBindAttempts({ preferredPort: 65533, walk: 20, osAssignedFallback: false, hostnames: GROUP });
     expect(attempts.map((a) => a.port)).toEqual([65533, 65534, 65535]);
   });
 });
 
 describe("isPortUnusableError", () => {
-  test("Bun 真实的端口冲突错误形态(code 稳定、文案不含错误码)", () => {
+  test("real Bun port conflict error shape", () => {
     const holder = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
     let caught: unknown;
     try {
@@ -108,19 +107,19 @@ describe("isPortUnusableError", () => {
     expect(caught).toBeDefined();
     expect(isPortUnusableError(caught)).toBe(true);
   });
-  test("EACCES / Windows 10013 / 文案型", () => {
+  test("EACCES / Windows 10013 / message patterns", () => {
     expect(isPortUnusableError(Object.assign(new Error("listen failed"), { code: "EACCES" }))).toBe(true);
     expect(isPortUnusableError(new Error("An attempt was made to access a socket in a way forbidden by its access permissions (10013)"))).toBe(true);
     expect(isPortUnusableError(new Error("address already in use"))).toBe(true);
   });
-  test("配置类错误不顺延", () => {
+  test("config errors do not walk", () => {
     expect(isPortUnusableError(new Error("Invalid TLS certificate"))).toBe(false);
     expect(isPortUnusableError(Object.assign(new Error("bad option"), { code: "ERR_INVALID_ARG_TYPE" }))).toBe(false);
   });
 });
 
 // ---------------------------------------------------------------------------
-// bindFirstUsable 编排:假监听器(不碰真实套接字),精确断言回滚、取号传递与失败分类
+// bindFirstUsable orchestration with fake listeners
 // ---------------------------------------------------------------------------
 
 const inUse = () => Object.assign(new Error("Failed to start server. Is port X in use?"), { code: "EADDRINUSE" });
@@ -155,7 +154,7 @@ function fakeNetwork(opts: { busy?: Array<[string, number]>; fatalAt?: [string, 
 }
 
 describe("bindFirstUsable", () => {
-  test("首选端口整组绑上", () => {
+  test("binds preferred port for full group", () => {
     const net = fakeNetwork({});
     const result = bindFirstUsable(planBindAttempts({ preferredPort: 8080, walk: 20, osAssignedFallback: true, hostnames: GROUP }), net.listen);
     expect(result.ok).toBe(true);
@@ -165,7 +164,7 @@ describe("bindFirstUsable", () => {
     expect(net.created.every((l) => !l.stopped)).toBe(true);
   });
 
-  test("#62:::1 被占 → 回滚已绑的 127.0.0.1,整组顺延", () => {
+  test("#62: ::1 busy -> rollback 127.0.0.1 and walk full group", () => {
     const net = fakeNetwork({ busy: [["::1", 8080]] });
     const unusable: Array<[BindFailure, BindAttempt | undefined]> = [];
     const result = bindFirstUsable(
@@ -181,14 +180,14 @@ describe("bindFirstUsable", () => {
     expect(unusable[0]![1]?.port).toBe(8081);
   });
 
-  test("127.0.0.1 被占 → 组内后续地址不再尝试,直接顺延(旧行为回归锁)", () => {
+  test("127.0.0.1 busy -> skip remaining group addresses and walk", () => {
     const net = fakeNetwork({ busy: [["127.0.0.1", 8080]] });
     const result = bindFirstUsable(planBindAttempts({ preferredPort: 8080, walk: 20, osAssignedFallback: true, hostnames: GROUP }), net.listen);
     expect(result.ok && result.port).toBe(8081);
     expect(net.calls.filter(([, p]) => p === 8080)).toEqual([["127.0.0.1", 8080]]);
   });
 
-  test("OS 分配端口:主地址取到的号传给组内其余地址;配对失败重试后成功", () => {
+  test("OS-assigned port: passes primary port to group peers and retries on pair failure", () => {
     const net = fakeNetwork({ busy: [["127.0.0.1", 9000], ["::1", 50001]], osPorts: [50001, 50002] });
     const result = bindFirstUsable(planBindAttempts({ preferredPort: 9000, walk: 1, osAssignedFallback: true, hostnames: GROUP }), net.listen);
     expect(result.ok).toBe(true);
@@ -199,7 +198,7 @@ describe("bindFirstUsable", () => {
     expect(net.created.find((l) => l.port === 50001)!.stopped).toBe(true);
   });
 
-  test("OS 分配整组次次配对失败 → 仅主地址收尾,应用必起", () => {
+  test("OS-assigned group always fails pairing -> falls back to primary only", () => {
     const net = fakeNetwork({ busy: [["127.0.0.1", 9000], ["::1", 1], ["::1", 2], ["::1", 3]], osPorts: [1, 2, 3, 4] });
     const result = bindFirstUsable(planBindAttempts({ preferredPort: 9000, walk: 1, osAssignedFallback: true, hostnames: GROUP }), net.listen);
     expect(result.ok).toBe(true);
@@ -209,7 +208,7 @@ describe("bindFirstUsable", () => {
     expect(result.listeners).toHaveLength(1);
   });
 
-  test("非端口类错误 → fatal,回滚且不再顺延", () => {
+  test("non-port error -> fatal, rolls back without walking", () => {
     const net = fakeNetwork({ fatalAt: ["::1", 8080] });
     const result = bindFirstUsable(planBindAttempts({ preferredPort: 8080, walk: 20, osAssignedFallback: true, hostnames: GROUP }), net.listen);
     expect(result.ok).toBe(false);
@@ -220,7 +219,7 @@ describe("bindFirstUsable", () => {
     expect(net.created[0]!.stopped).toBe(true);
   });
 
-  test("容器单端口被占 → exhausted,onUnusable 的 next 为空", () => {
+  test("container single port busy -> exhausted with empty next", () => {
     const net = fakeNetwork({ busy: [["0.0.0.0", 8080]] });
     const nexts: Array<BindAttempt | undefined> = [];
     const result = bindFirstUsable(
@@ -232,14 +231,13 @@ describe("bindFirstUsable", () => {
     expect(nexts).toEqual([undefined]);
   });
 
-  test("空候选序列是编程错误", () => {
+  test("empty candidate list throws", () => {
     expect(() => bindFirstUsable([], fakeNetwork({}).listen)).toThrow();
   });
 });
 
 // ---------------------------------------------------------------------------
-// 真实套接字:断言不变量「两扇门都由我们应答」而非具体端口号——Windows 上通配地址可与具体地址
-// 共存,Linux 上会 EADDRINUSE 顺延,两种结局都正确。端口一律从 OS 分配端口派生,避免撞车。
+// Real sockets: assert both loopback addresses respond (handles Windows coexistence and Linux EADDRINUSE walk).
 // ---------------------------------------------------------------------------
 
 const ipv6 = probeIpv6Loopback();
@@ -275,7 +273,7 @@ async function answer(url: string): Promise<string> {
 
 function bindGroupFrom(port: number) {
   const result = bindFirstUsable(planBindAttempts({ preferredPort: port, walk: 5, osAssignedFallback: true, hostnames: GROUP }), serveUs);
-  if (!result.ok) throw new Error(`绑定失败:${String(result.failure.error)}`);
+  if (!result.ok) throw new Error(`Bind failed: ${String(result.failure.error)}`);
   return result;
 }
 
@@ -284,17 +282,17 @@ async function expectBothDoorsOurs(port: number) {
   expect(await answer(`http://[::1]:${port}/`)).toBe("US");
 }
 
-describe.skipIf(!ipv6)("真实套接字(本机有 IPv6 回环)", () => {
-  test("#62 方向 A:第三方先占 ::1:p → 我们顺延离开 p,且 127.0.0.1:p 已被回滚释放", async () => {
+describe.skipIf(!ipv6)("real sockets (IPv6 loopback available)", () => {
+  test("#62 direction A: third party holds ::1:p -> walk off p and release 127.0.0.1:p", async () => {
     const p = freePort();
     occupy("::1", p);
     const bound = bindGroupFrom(p);
     expect(bound.port).not.toBe(p);
     await expectBothDoorsOurs(bound.port);
-    occupy("127.0.0.1", p); // 回滚没释放的话这里会抛 EADDRINUSE
+    occupy("127.0.0.1", p); // throws EADDRINUSE if rollback did not release
   });
 
-  test("第三方先占 127.0.0.1:p → 顺延(旧行为回归锁)", async () => {
+  test("third party holds 127.0.0.1:p -> walks to next port", async () => {
     const p = freePort();
     occupy("127.0.0.1", p);
     const bound = bindGroupFrom(p);
@@ -302,14 +300,14 @@ describe.skipIf(!ipv6)("真实套接字(本机有 IPv6 回环)", () => {
     await expectBothDoorsOurs(bound.port);
   });
 
-  test("第三方先占通配 :: → 无论共存还是顺延,落脚端口的两扇门都归我们", async () => {
+  test("third party holds wildcard :: -> both doors on landed port belong to us", async () => {
     const p = freePort();
     occupy("::", p);
     const bound = bindGroupFrom(p);
     await expectBothDoorsOurs(bound.port);
   });
 
-  test("#62 方向 B:我们先占满 → 第三方的 ::1 / localhost / 127.0.0.1 具体绑定一律失败", async () => {
+  test("#62 direction B: we bind first -> third-party ::1 / localhost / 127.0.0.1 binds fail", async () => {
     const bound = bindGroupFrom(freePort());
     for (const hostname of ["::1", "localhost", "127.0.0.1"]) {
       expect(() => occupy(hostname, bound.port)).toThrow();
@@ -319,40 +317,40 @@ describe.skipIf(!ipv6)("真实套接字(本机有 IPv6 回环)", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 契约:界面拨号主机解析到的每个地址都在回环绑定组内;壳的界面地址由服务端标记单源下发
+// Contract: UI_HOST resolves within loopback group; shell UI URL comes solely from server markers
 // ---------------------------------------------------------------------------
 
-describe("界面拨号契约", () => {
-  test("UI_HOST 解析到的地址 ⊆ 回环意图下占住的地址(拨名字安全的前提)", () => {
+describe("UI dial contract", () => {
+  test("UI_HOST resolved addresses are subset of loopback bound addresses", () => {
     const dialed = UI_HOST === "localhost" ? ["127.0.0.1", "::1"] : [UI_HOST];
     expect(resolveListenHostnames("127.0.0.1", () => true)).toEqual(expect.arrayContaining(dialed));
     expect(uiOrigin(8080)).toBe(`http://${UI_HOST}:8080`);
   });
 
-  test("壳:界面地址由服务端标记单源下发(--ui-shell + UI_* 解析),兜底主机与服务端 UI_HOST 一致", () => {
+  test("shell: UI URL comes from server markers (--ui-shell + UI_*), fallback matches UI_HOST", () => {
     const shell = readFileSync(join(import.meta.dir, "..", "..", "web-ui", "src-tauri", "src", "lib.rs"), "utf8");
-    // 壳告知服务端「有界面消费者」,origin 接力只在此时启用
+    // Shell informs server of UI consumer so origin relay is enabled
     expect(shell).toContain('.args(["--no-open", "--ui-shell"])');
     expect(shell).toContain('strip_prefix("RIKKAHUB_UI_ORIGIN:")');
     expect(shell).toContain('strip_prefix("RIKKAHUB_UI_ENTRY:")');
-    // UI_* 缺失的兜底地址(理论不可能——origin-relay.e2e 锁服务端必打、UI_* 先于端口行)
+    // Fallback host if UI_* markers are missing
     expect(shell).toContain(`format!("http://${UI_HOST}:{port}")`);
     expect(shell).toContain(`format!("http://${UI_HOST}:{port}/")`);
-    // 壳不得再有自己的 UI_HOST 常量——界面地址的唯一来源是服务端标记
+    // Shell must not hardcode its own UI_HOST constant
     expect(shell).not.toMatch(/const UI_HOST/);
   });
 
-  test("壳守卫格式串:代入值在模拟 window/location 上执行,五种情形全部正确", () => {
+  test("shell guard format string: all five navigation scenarios behave correctly", () => {
     const shell = readFileSync(join(import.meta.dir, "..", "..", "web-ui", "src-tauri", "src", "lib.rs"), "utf8");
     const formatStr = /let js = format!\(\s*"([^"]+)"/.exec(shell)?.[1];
     expect(formatStr).toBeDefined();
-    // 格式串不得写死主机——地址全部来自代入值(服务端单源)
+    // Format string must not hardcode host
     expect(formatStr!).not.toContain("localhost");
 
-    const ENTRY = "http://localhost:9000/"; // 模拟接力首跳(旧 origin 上的接力页)
+    const ENTRY = "http://localhost:9000/"; // simulated relay first hop
     const FINAL = "http://localhost:17455";
     const run = (env: { app?: boolean; relay?: boolean; nav?: boolean; splash?: boolean; origin: string }) => {
-      // Rust format 串 → 可执行 JS:{{ }} 还原成字面量花括号,{e:?}/{f:?} 换成 JSON 字符串
+      // Convert Rust format string to executable JS
       const source = formatStr!
         .replace(/\{\{/g, "{")
         .replace(/\}\}/g, "}")
@@ -369,17 +367,17 @@ describe("界面拨号契约", () => {
       return { replaces, window: fakeWindow };
     };
 
-    // ① SPA 已在最终 origin:不打扰,也不立 NAV 旗
+    // 1) SPA already on final origin: do nothing
     expect(run({ app: true, origin: FINAL }).replaces).toEqual([]);
-    // ② 启动屏:去首跳(接力时 = 旧 origin 接力页),并立 NAV 旗防后续 eval 打断
+    // 2) Splash screen: navigate to entry and set NAV flag
     const splashRun = run({ splash: true, origin: "http://tauri.localhost" });
     expect(splashRun.replaces).toEqual([ENTRY]);
     expect(splashRun.window.__RIKKAHUB_NAV__).toBe(1);
-    // ③ 接力页进行中:不打断(它自己会带凭证跳回最终 origin)
+    // 3) Relay page in progress: do not interrupt
     expect(run({ relay: true, origin: "http://localhost:9000" }).replaces).toEqual([]);
-    // ④ 同一文档已发起导航:不打断
+    // 4) Navigation already started in this document: do not interrupt
     expect(run({ nav: true, splash: true, origin: "http://tauri.localhost" }).replaces).toEqual([]);
-    // ⑤ 错误页(无旗标)与旧 origin 活页面(APP 在但 origin 不对):一律直达最终 origin
+    // 5) Error page or stale origin live page: navigate straight to final origin
     expect(run({ origin: "http://localhost:17456" }).replaces).toEqual([FINAL]);
     expect(run({ app: true, origin: "http://localhost:8080" }).replaces).toEqual([FINAL]);
   });

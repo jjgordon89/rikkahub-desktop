@@ -1,19 +1,6 @@
-// files/extraction.ts — 专题4:文档全文提取的子进程编排(父侧)+ worker 模式(子侧)
-//
-// 为什么是"用完即弃的子进程"而不是主进程内直接解析:
-//   1. wasm 堆只涨不缩——mupdf 解析过一个大 PDF 后,主进程会永久占着峰值内存;
-//      子进程退出即归还操作系统,主进程内存曲线与文档大小彻底解耦。
-//   2. 崩溃隔离——损坏/恶意 PDF 把 wasm 打崩时只死子进程,服务器与用户会话无感。
-//   3. 卡死可杀——解析卡住可以直接 kill,主进程里跑的同步 wasm 代码杀不掉。
-//   4. 逐页进度——子进程 stdout 逐行上报 EXTRACT_PROGRESS,前端进度圆圈轮询消费。
-//
-// 单 exe 自孵化:cmd = [process.execPath, ...process.argv.slice(1)] 原样复刻本进程的
-// 启动命令(dev 下是 `bun server.ts …`,编译单 exe 下 argv[1] 是 bunfs 虚拟入口路径、
-// exe 会照常跑自己嵌入的入口,该路径只当普通参数落进 args Set,不影响旗标判定),用
-// 环境变量 RIKKAHUB_EXTRACT_WORKER=1 让入口在绑端口/抢数据目录锁【之前】拐进 worker 分支。
-// Bun 的 process.argv 不含 --watch 等运行时旗标,不会复刻出常驻的 watch 子进程。
-//
-// 纪律:本模块只管"怎么跑提取",解析器本体在 files/index.ts;不修改业务状态。
+// files/extraction.ts — Topic 4: subprocess orchestration (parent) + worker mode (child) for document extraction.
+// Uses ephemeral subprocesses for wasm memory release, crash isolation, killable hangs, and per-page progress.
+// Self-spawns with RIKKAHUB_EXTRACT_WORKER=1 so server.ts branches before locking dataDir or binding ports.
 
 import { existsSync } from "node:fs";
 import process from "node:process";
@@ -29,14 +16,12 @@ export type ExtractionState = "pending" | "done" | "empty" | "failed" | "none";
 
 export interface ExtractionStatus {
   status: ExtractionState;
-  /** PDF 逐页进度(其他格式解析快,没有中间进度,直接从 pending 跳到终态)。 */
+  /** Per-page PDF progress (other formats jump directly from pending to terminal state). */
   done: number | null;
   total: number | null;
 }
 
-// 逐 chunk 读子进程流。不用 `for await...of stream`:pi 0.84.2 升级把 @types/node 的
-// undici-types 拉进编译图,其全局 ReadableStream(stream/web)遮蔽了 lib.dom.iterable 的
-// 可迭代声明,Symbol.asyncIterator 在类型层丢失;显式 getReader() 与该全局声明之争无关。
+// Read subprocess stream via getReader() to avoid ReadableStream async-iterator type conflicts.
 async function* streamChunks(stream: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
   const reader = stream.getReader();
   try {
@@ -50,23 +35,19 @@ async function* streamChunks(stream: ReadableStream<Uint8Array>): AsyncGenerator
   }
 }
 
-// ── 父侧:任务登记簿 + 并发泵 ────────────────────────────────────────────────
+// ── Parent: task registry & concurrency pump ───────────────────────────────
 //
-// registry 语义(接替原 in-flight 去重 + R4-4 空结果负缓存,均为进程内、不落盘):
-//   pending → 子进程在跑/在队列里;done → 旁车已写;empty → 提取过但没有文本
-//   (扫描版 PDF 等,本次运行不再重试);failed → 子进程崩溃/超时/被杀(同样本次
-//   运行不再重试——自动重试会在"必崩文件"上形成无限重生循环;重启或重新上传即重试)。
+// In-memory registry states: pending (queued/running), done (sidecar written), empty (no text),
+// failed (crashed/timed out; not auto-retried within the same process).
 const registry = new Map<number, { status: "pending" | "done" | "empty" | "failed"; done?: number; total?: number }>();
 const queue: StoredFile[] = [];
 let activeCount = 0;
-// 并发上限 2:提取是 CPU 密集活,再多只会互相抢核;多余任务排队保持 pending。
+// Max concurrency 2 (CPU-bound); excess tasks stay queued as pending.
 const MAX_CONCURRENT_EXTRACTIONS = 2;
-// 停滞超时:无进度输出 5 分钟判死。用"停滞"而非绝对时长——万页大书只要每页都在
-// 前进就不该被杀,真卡死(单页死循环)才需要收割。
+// Stall timeout: kill after 5 minutes without progress (allows huge PDFs that keep advancing).
 const STALL_TIMEOUT_MS = 5 * 60_000;
 
-/** 后台提取入口(3-4 的 ensureExtractedTextAsync 迁移至此,语义不变:调用即返回,
- *  结果写旁车缓存,本次请求方降级 fallbackDocumentText,下次发送生效)。 */
+/** Fire-and-forget background extraction entry; writes sidecar cache for subsequent requests. */
 export function ensureExtractedTextAsync(entry: StoredFile): void {
   if (!isExtractableDocument(entry)) return;
   if (registry.has(entry.id)) return;
@@ -79,8 +60,7 @@ export function ensureExtractedTextAsync(entry: StoredFile): void {
   pump();
 }
 
-/** 提取状态查询(files/:id/extraction 端点用)。重启后旁车缺失且无任务时自动重新
- *  拉起——轮询本身就是自愈触发器,上次没抽完就退出的文件不会永远停在"解析中"。 */
+/** Query extraction status (for files/:id/extraction); auto-restarts if sidecar is missing after restart. */
 export function getExtractionStatus(entry: StoredFile): ExtractionStatus {
   if (!isExtractableDocument(entry)) return { status: "none", done: null, total: null };
   const current = registry.get(entry.id);
@@ -127,12 +107,12 @@ async function runExtractionChild(entry: StoredFile): Promise<void> {
       if (stallTimer) clearTimeout(stallTimer);
       stallTimer = setTimeout(() => {
         killedForStall = true;
-        try { child.kill(); } catch { /* 已退出 */ }
+        try { child.kill(); } catch { /* already exited */ }
       }, STALL_TIMEOUT_MS);
     };
     armStallTimer();
 
-    // stderr 旁路收集(封顶 4KB),失败时给日志一个现场。
+    // Collect up to 4KB of stderr for failure diagnostics.
     let stderrText = "";
     const stderrDone = (async () => {
       const decoder = new TextDecoder();
@@ -164,7 +144,7 @@ async function runExtractionChild(entry: StoredFile): Promise<void> {
     }
     const exitCode = await child.exited;
     if (stallTimer) clearTimeout(stallTimer);
-    await stderrDone.catch(() => { /* stderr 读取失败不影响结果判定 */ });
+    await stderrDone.catch(() => { /* ignore stderr read errors */ });
 
     if (exitCode === 0 && result === "ok" && existsSync(extractedTextPath(entry.id))) {
       registry.set(entry.id, { status: "done" });
@@ -183,11 +163,9 @@ async function runExtractionChild(entry: StoredFile): Promise<void> {
   }
 }
 
-// ── 子侧:worker 模式 ────────────────────────────────────────────────────────
+// ── Child: worker mode ─────────────────────────────────────────────────────
 
-/** server.ts 入口最早处调用(必须先于数据目录锁与端口绑定):被父进程以
- *  RIKKAHUB_EXTRACT_WORKER=1 孵化时,执行单次提取后由调用方 process.exit。
- *  返回 true 表示本进程是提取 worker。 */
+/** Called at server.ts entry before lock/port bind. Returns true if running as extraction worker. */
 export async function maybeRunExtractionWorker(): Promise<boolean> {
   if (process.env.RIKKAHUB_EXTRACT_WORKER !== "1") return false;
   const fileId = Number(process.env.RIKKAHUB_EXTRACT_FILE_ID);
@@ -204,7 +182,7 @@ export async function maybeRunExtractionWorker(): Promise<boolean> {
     }
     let lastPrintMs = 0;
     const text = await extractStoredFileText(entry, (done, total) => {
-      // 逐页回调节流到 200ms:万页 PDF 也不至于用 stdout 刷爆父进程的行解析。
+      // Throttle per-page progress callbacks to 200ms.
       const now = Date.now();
       if (done !== total && now - lastPrintMs < 200) return;
       lastPrintMs = now;

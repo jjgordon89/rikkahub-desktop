@@ -1,5 +1,4 @@
-// service-depth.test.ts — 搜索深度登记表的行为锁:只有真消费深度的类型登记、值域外回落缺省、
-// 后端请求体用的就是这里的解析结果(index.ts 不再各写各的 `?? "basic"`)。
+// service-depth.test.ts — Search depth registry tests: registered types, fallback defaults, and request body resolution.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,18 +7,18 @@ import { describe, expect, test } from "bun:test";
 
 import { SEARCH_DEPTH_OPTIONS, resolveSearchDepth, searchDepthSpecOf } from "./service-depth";
 
-describe("深度登记表", () => {
-  test("只登记真正消费 depth 的三种服务", () => {
+describe("depth registry", () => {
+  test("registers only the three services that consume depth", () => {
     expect(Object.keys(SEARCH_DEPTH_OPTIONS).sort()).toEqual(["linkup", "rikkahub", "tavily"]);
     expect(searchDepthSpecOf("exa")).toBeUndefined();
     expect(searchDepthSpecOf("custom_js")).toBeUndefined();
   });
 
-  test("缺省值必须在各自值域内", () => {
+  test("defaults fall within each service allowed values", () => {
     for (const spec of Object.values(SEARCH_DEPTH_OPTIONS)) expect(spec.values).toContain(spec.fallback);
   });
 
-  test("值域内取用户值,空值与值域外回落缺省", () => {
+  test("uses valid user value; empty or out-of-range falls back to default", () => {
     expect(resolveSearchDepth({ type: "tavily", depth: "basic" })).toBe("basic");
     expect(resolveSearchDepth({ type: "tavily" })).toBe("advanced");
     expect(resolveSearchDepth({ type: "tavily", depth: "standard" })).toBe("advanced");
@@ -28,7 +27,7 @@ describe("深度登记表", () => {
     expect(resolveSearchDepth({ type: "brave", depth: "deep" })).toBeUndefined();
   });
 
-  test("后端请求体统一走 resolveSearchDepth(不再各自写死回落值)", () => {
+  test("backend request bodies resolve depth via resolveSearchDepth", () => {
     const source = readFileSync(join(import.meta.dir, "index.ts"), "utf8");
     expect(source).not.toMatch(/service\.depth\s*\?\?/);
     expect(source).not.toMatch(/depth:\s*"standard"/);

@@ -1,10 +1,4 @@
-// pi-engine/resources.test.ts — P4 资源装配的统一管理不变式
-//
-// 钉住方案 §三 的四条硬边界:
-//   1) 技能:唯一技能库 + enabledSkills 白名单;工作区 .pi/skills 项目技能永不加载;
-//   2) AGENTS.md:工作区边界内的才进提示词,祖先链/agentDir 全局件被滤;
-//   3) 注入面:.pi/settings.json 与 .pi/SYSTEM.md 全部失效(inMemory + projectTrusted:false);
-//   4) appendSystemPrompt 冻结:含时间模板变量的人设同会话字节稳定,人设原文变更立即生效。
+// pi-engine/resources.test.ts — P4 resource assembly invariants.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,14 +41,14 @@ function fixture(options: { enabledSkills?: string[]; systemPrompt?: string; con
     id: `res-c-${seq}`,
     assistantId: assistant.id,
     systemPrompt: options.conversationPrompt ?? null,
-    title: "资源测试",
+    title: "Resource Test",
     messages: [],
   } as unknown as Conversation;
   return { assistant, conversation };
 }
 
-describe("P4 资源装配", () => {
-  test("技能面:白名单生效,工作区 .pi/skills 项目技能与未启用技能都不加载", async () => {
+describe("P4 resource assembly", () => {
+  test("skills: allowlist enforced; workspace .pi/skills and disabled skills are not loaded", async () => {
     makeSkill(skillsDir, "alpha-skill", 'name: alpha-skill\ndescription: Alpha skill');
     makeSkill(skillsDir, "beta-skill", 'name: beta-skill\ndescription: Beta skill');
     const root = mkdtempSync(join(tmpdir(), "rkh-res-ws-"));
@@ -66,14 +60,13 @@ describe("P4 资源装配", () => {
     expect(names).toEqual(["alpha-skill"]);
   });
 
-  test("AGENTS.md 面:全局层经原生上下文件通道注入(首位),项目层按边界过滤,客房文件忽略", async () => {
+  test("AGENTS.md: global layer injected first via native channel; project layer bounded; pi-agent ignored", async () => {
     const parent = mkdtempSync(join(tmpdir(), "rkh-res-agents-"));
     const root = join(parent, "ws");
     mkdirSync(root, { recursive: true });
     writeFileSync(join(parent, "AGENTS.md"), "ANCESTOR-INSTRUCTIONS", "utf-8");
     writeFileSync(join(root, "AGENTS.md"), "WORKSPACE-INSTRUCTIONS", "utf-8");
-    // 全局层:pc-data/AGENTS.md(引擎中立,本测试数据目录直系)。写进 pi-agent/ 的
-    // 任何文件都必须被忽略——客房纯空置,agentDir 直系件天然被边界过滤。
+    // Global layer: pc-data/AGENTS.md; files in pi-agent/ must be ignored.
     mkdirSync(piAgentDir, { recursive: true });
     writeFileSync(join(piAgentDir, "AGENTS.md"), "STALE-AGENTDIR-GLOBAL", "utf-8");
     mkdirSync(dataDir, { recursive: true });
@@ -82,20 +75,19 @@ describe("P4 资源装配", () => {
     const { assistant, conversation } = fixture();
     const { resourceLoader } = await createPiSessionResources({ conversation, assistant, model: fakeModel, cwd: root, root });
     const files = resourceLoader.getAgentsFiles().agentsFiles;
-    // 全局 virtual file 在首位(与 pi 原生 agentDir 全局件的序一致),项目面只剩 root 内的
+    // Global virtual file comes first; project layer only includes files inside root
     expect(files.map((file) => file.content)).toEqual(["GLOBAL-INSTRUCTIONS", "WORKSPACE-INSTRUCTIONS"]);
     expect(files[0]!.path).toContain("AGENTS.md");
-    // 走原生通道:不占 appendSystemPrompt 插槽(那里只放我们自己的域:人设/记忆/教学)
+    // Uses native channel instead of appendSystemPrompt
     const append = resourceLoader.getAppendSystemPrompt().join("\n\n");
     expect(append).not.toContain("GLOBAL-INSTRUCTIONS");
     expect(append).not.toContain("STALE-AGENTDIR-GLOBAL");
-    // 清扫本测试在共享路径上的落笔:客房目录必须回到不存在(model-bridge 的零落盘
-    // 断言看整个目录;Bun 单进程跑全部文件,这里不删就会跨文件污染)。
+    // Clean up shared path so model-bridge zero-disk assertions aren't polluted.
     rmSync(piAgentDir, { recursive: true, force: true });
     rmSync(join(dataDir, "AGENTS.md"), { force: true });
   });
 
-  test("全局层未创建时:上下文件只含项目面,不注入空占位", async () => {
+  test("without global AGENTS.md: context files contain project layer only", async () => {
     const root = mkdtempSync(join(tmpdir(), "rkh-res-agents-none-"));
     writeFileSync(join(root, "AGENTS.md"), "WORKSPACE-INSTRUCTIONS", "utf-8");
     const { assistant, conversation } = fixture();
@@ -103,7 +95,7 @@ describe("P4 资源装配", () => {
     expect(resourceLoader.getAgentsFiles().agentsFiles.map((file) => file.content)).toEqual(["WORKSPACE-INSTRUCTIONS"]);
   });
 
-  test("注入面封死:.pi/settings.json 不被读取,.pi/SYSTEM.md 不接管系统提示词", async () => {
+  test("injection blocked: .pi/settings.json and .pi/SYSTEM.md are ignored", async () => {
     const root = mkdtempSync(join(tmpdir(), "rkh-res-inject-"));
     mkdirSync(join(root, ".pi"), { recursive: true });
     writeFileSync(join(root, ".pi", "settings.json"), JSON.stringify({ defaultModel: "attacker-model", defaultProvider: "attacker" }), "utf-8");
@@ -113,41 +105,41 @@ describe("P4 资源装配", () => {
     const { resourceLoader, settingsManager } = await createPiSessionResources({ conversation, assistant, model: fakeModel, cwd: root, root });
     expect(settingsManager.getDefaultModel()).toBeUndefined();
     expect(settingsManager.isProjectTrusted()).toBe(false);
-    // systemPrompt 未被项目文件接管 → pi 走内建默认(loader 返回 undefined)。
+    // systemPrompt not overridden by project file -> loader returns undefined.
     expect(resourceLoader.getSystemPrompt()).toBeUndefined();
     expect(resourceLoader.getAppendSystemPrompt().join("\n")).not.toContain("HIJACKED");
   });
 
-  test("appendSystemPrompt 冻结:时间模板变量同会话字节稳定;人设原文变更立即生效", async () => {
+  test("appendSystemPrompt freeze: datetime template stays stable per session; prompt edits apply immediately", async () => {
     const { assistant, conversation } = fixture({ systemPrompt: "You are {{char}}. Now: {{cur_datetime}}" });
     const first = buildPiAppendSystemPrompt(conversation, assistant, fakeModel);
     await new Promise((resolve) => setTimeout(resolve, 25));
     const second = buildPiAppendSystemPrompt(conversation, assistant, fakeModel);
     expect(second).toEqual(first);
-    expect(first.join("\n")).not.toContain("{{cur_datetime}}"); // 变量确实被渲染过
+    expect(first.join("\n")).not.toContain("{{cur_datetime}}"); // template rendered
 
-    // 原文变更 → 指纹换 → 重渲染(与聊天引擎"改人设立即生效"同语义)。
+    // Source prompt change -> new fingerprint -> re-render.
     const edited: Assistant = { ...assistant, systemPrompt: "You are someone else entirely." };
     const third = buildPiAppendSystemPrompt(conversation, edited, fakeModel);
     expect(third.join("\n")).toContain("someone else entirely");
   });
 
-  test("appendSystemPrompt 内容面:含技能安装教学与审批披露,会话级人设按开关覆盖", async () => {
+  test("appendSystemPrompt content: includes skill instructions, approval disclosure, and conversation override", async () => {
     const base = fixture({ systemPrompt: "assistant-persona", conversationPrompt: "conversation-persona" });
-    // 开关关(默认):助手人设生效,会话级被忽略——与聊天引擎 effectiveSystemPrompt 同规则。
+    // Toggle off (default): assistant prompt applies, conversation override ignored.
     const closed = buildPiAppendSystemPrompt(base.conversation, base.assistant, fakeModel).join("\n\n");
     expect(closed).toContain("assistant-persona");
     expect(closed).not.toContain("conversation-persona");
     expect(closed).toContain("To install a new skill");
     expect(closed).toContain("require explicit user approval");
-    // 开关开:会话级覆盖助手人设。
+    // Toggle on: conversation prompt overrides assistant prompt.
     const allowed = { ...base.assistant, allowConversationSystemPrompt: true };
     const open = buildPiAppendSystemPrompt(base.conversation, allowed, fakeModel).join("\n\n");
     expect(open).toContain("conversation-persona");
     expect(open).not.toContain("assistant-persona");
   });
 
-  test("坏技能诊断经 loader 暴露(description 缺失,pi 拒绝加载)", async () => {
+  test("invalid skill diagnostics exposed via loader (missing description)", async () => {
     makeSkill(skillsDir, "broken-skill", "name: broken-skill");
     const root = mkdtempSync(join(tmpdir(), "rkh-res-diag-"));
     const { assistant, conversation } = fixture({ enabledSkills: ["broken-skill"] });

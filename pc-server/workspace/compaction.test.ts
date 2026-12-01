@@ -1,4 +1,4 @@
-// workspace/compaction.test.ts — agent 压缩输入构建的单测（纯函数，无 IO）。
+// workspace/compaction.test.ts — Unit tests for agent compaction input builder (pure functions, no IO).
 
 import { describe, expect, test } from "bun:test";
 import type { Message, ToolPart } from "../foundation/types";
@@ -21,43 +21,43 @@ function msg(parts: Message["parts"]): Message {
 }
 
 describe("toolSummaryLine", () => {
-  test("四类工具产可读单行摘要", () => {
+  test("produces readable single-line summaries for four tool types", () => {
     expect(toolSummaryLine(toolPart("read", { path: "src/a.ts" }))).toBe("[tool] read src/a.ts");
     expect(toolSummaryLine(toolPart("write", { path: "b.md" }))).toBe("[tool] write b.md");
     expect(toolSummaryLine(toolPart("edit", { path: "c.py" }))).toBe("[tool] edit c.py");
     expect(toolSummaryLine(toolPart("bash", { command: "npm test" }))).toBe("[tool] $ npm test");
   });
 
-  test("安卓别名同样识别", () => {
+  test("recognizes Android tool aliases", () => {
     expect(toolSummaryLine(toolPart("workspace_read_file", { path: "x" }))).toBe("[tool] read x");
     expect(toolSummaryLine(toolPart("workspace_shell", { command: "ls" }))).toBe("[tool] $ ls");
   });
 
-  test("bash 带结构化 exitCode 时标注", () => {
+  test("annotates bash summary with structured exitCode", () => {
     const part = toolPart("bash", { command: "make" }, {
       output: [{ type: "text", text: "out", metadata: { workspace: { tool: "bash", details: { exitCode: 2 } } } }],
     });
     expect(toolSummaryLine(part)).toBe("[tool] $ make (exit 2)");
   });
 
-  test("失败工具标注 failed；未知工具回退工具名", () => {
+  test("marks failed tools as failed and falls back to tool name for unknown tools", () => {
     const failed = toolPart("edit", { path: "a" }, { output: [{ error: "boom" }] });
     expect(toolSummaryLine(failed)).toBe("[tool] edit a (failed)");
     expect(toolSummaryLine(toolPart("mcp__server__thing", {}))).toBe("[tool] mcp__server__thing");
   });
 
-  test("入参损坏不炸", () => {
+  test("handles malformed input without throwing", () => {
     const broken = toolPart("read", {}, { input: "{not json" });
     expect(toolSummaryLine(broken)).toBe("[tool] read ?");
   });
 });
 
 describe("agentSummaryAsText", () => {
-  test("无工具 part 时返回原摘要", () => {
+  test("returns original summary when there are no tool parts", () => {
     expect(agentSummaryAsText(msg([{ type: "text", text: "hi" }]), "[ASSISTANT]: hi")).toBe("[ASSISTANT]: hi");
   });
 
-  test("工具摘要行追加在文本摘要之后", () => {
+  test("appends tool summary lines after text summary", () => {
     const value = agentSummaryAsText(
       msg([{ type: "text", text: "done" }, toolPart("bash", { command: "ls" })]),
       "[ASSISTANT]: done",
@@ -67,7 +67,7 @@ describe("agentSummaryAsText", () => {
 });
 
 describe("extractAgentActivity", () => {
-  test("按类归集、去重保序、失败写入不算已修改", () => {
+  test("groups by category, deduplicates preserving order, excludes failed writes from modified", () => {
     const activity = extractAgentActivity([
       msg([toolPart("read", { path: "a.ts" }), toolPart("read", { path: "a.ts" })]),
       msg([toolPart("edit", { path: "b.ts" }), toolPart("write", { path: "c.ts" }, { output: [{ error: "denied" }] })]),
@@ -78,18 +78,18 @@ describe("extractAgentActivity", () => {
     expect(activity.commands).toEqual(["bun test"]);
   });
 
-  test("无工具活动返回空清单", () => {
+  test("returns empty inventory when there is no tool activity", () => {
     const activity = extractAgentActivity([msg([{ type: "text", text: "chat only" }])]);
     expect(activity).toEqual({ readFiles: [], modifiedFiles: [], commands: [] });
   });
 });
 
 describe("buildAgentCompactionContext", () => {
-  test("空活动返回空串（不污染 chat 压缩提示词）", () => {
+  test("returns empty string for empty activity (does not pollute chat compaction prompt)", () => {
     expect(buildAgentCompactionContext({ readFiles: [], modifiedFiles: [], commands: [] })).toBe("");
   });
 
-  test("清单结构化注入且超长截断", () => {
+  test("injects structured inventory and truncates when overly long", () => {
     const text = buildAgentCompactionContext({
       readFiles: Array.from({ length: 60 }, (_, i) => `f${i}.ts`),
       modifiedFiles: ["m.ts"],

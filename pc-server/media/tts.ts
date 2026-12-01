@@ -1,6 +1,4 @@
-// media/tts.ts — 文本转语音(Provider 默认值/归一化 + 合成入口;在线合成逻辑在 tts-providers/registry)
-// 纪律:负责 TTS Provider 默认值/归一化与合成编排(查表/校验/日志),provider 协议差异下沉注册表。
-// 请求日志暂经 ../server 的 addLog 记录(3.5 拆 api/ 时收敛)。
+// media/tts.ts — Text-to-speech (provider defaults/normalization + synthesis entry; registry handles protocols)
 
 import type { TtsProvider } from "../foundation/types";
 import { fetchWithTimeout } from "../foundation/net";
@@ -47,7 +45,7 @@ export function defaultTtsProvider(type: TtsProvider["type"] = "system"): TtsPro
       baseUrl: "https://api.minimaxi.com/v1",
       model: "speech-2.8-hd",
       voiceId: "female-shaonv",
-      // Empty string == "自动" in the UI dropdown == omit the `emotion` field entirely from
+      // Empty string == "Auto" in the UI dropdown == omit the `emotion` field entirely from
       // the request body so MiniMax picks an emotion based on the text. Switching the default
       // from "calm" to auto matches Android's default behavior on the Kotlin side.
       emotion: "",
@@ -60,7 +58,7 @@ export function defaultTtsProvider(type: TtsProvider["type"] = "system"): TtsPro
       id: id(),
       name: "Qwen TTS",
       apiKey: "",
-      // qwen-audio-3.0(§4.5):baseUrl 含 {WorkspaceId} 占位符,用户须替换为阿里云百炼业务空间 ID。
+      // qwen-audio-3.0 (§4.5): baseUrl contains {WorkspaceId} placeholder for Alibaba Bailian workspace ID.
       baseUrl: "https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api/v1",
       model: "qwen-audio-3.0-tts-flash",
       voice: "longanhuan_v3.6",
@@ -177,8 +175,8 @@ export function defaultTtsProviders(): TtsProvider[] {
   ];
 }
 
-// qwen-audio-3.0 音色全集(§4.5;plus 2 个 / flash 11 个,对齐安卓 TTSProviderConfigure.kt:591)。
-// 用于迁移判据:旧 qwen3-tts 的英文音色(Cherry 等)不在此集合即重置为默认。
+// qwen-audio-3.0 voice set (§4.5; matches Android TTSProviderConfigure.kt:591).
+// Used for migration: legacy qwen3-tts English voices (e.g. Cherry) outside this set reset to default.
 const QWEN_AUDIO3_VOICES = new Set([
   "longanlingxin", "longanlufeng",
   "longanfengyue", "longanyuanfei", "longanlingxi", "longanxiaoxin",
@@ -187,8 +185,7 @@ const QWEN_AUDIO3_VOICES = new Set([
   "loongeva_v3.6", "loongjohn",
 ]);
 
-// qwen-audio-3.0 破坏性升级(§4.5):endpoint/body/model 全换,旧 qwen3-tts 前缀模型安卓已拒。
-// 仅迁移「等于已知旧默认值」的字段(判据严格),用户自填的自定义 model/baseUrl 一律不动。
+// qwen-audio-3.0 breaking upgrade (§4.5): only migrate fields matching known legacy defaults.
 function migrateQwenProvider(item: Record<string, unknown>): Record<string, unknown> {
   const migrated = { ...item };
   const model = String(item.model ?? "");
@@ -203,12 +200,11 @@ function migrateQwenProvider(item: Record<string, unknown>): Record<string, unkn
 }
 
 function migrateMimoProvider(item: Record<string, unknown>): Record<string, unknown> {
-  // mimo-v2-tts → mimo-v2.5-tts(协议不变,仅默认串升级);自定义 model 不动。
+  // mimo-v2-tts -> mimo-v2.5-tts (default string upgrade only; custom models untouched).
   return String(item.model ?? "") === "mimo-v2-tts" ? { ...item, model: "mimo-v2.5-tts" } : item;
 }
 
-// MiniMax 默认 model 2.6-turbo → 2.8-hd(对齐 Android 5078ce19,2.5.2)。协议同族
-// (t2a_v2 接口),仅升级默认;同样只迁「等于旧默认」的存量,自定义 model 不动。
+// MiniMax default model 2.6-turbo -> 2.8-hd (matches Android 5078ce19; custom models untouched).
 function migrateMinimaxProvider(item: Record<string, unknown>): Record<string, unknown> {
   return String(item.model ?? "") === "speech-2.6-turbo" ? { ...item, model: "speech-2.8-hd" } : item;
 }
@@ -216,25 +212,20 @@ function migrateMinimaxProvider(item: Record<string, unknown>): Record<string, u
 export function normalizeTtsProviders(value: unknown): TtsProvider[] {
   const defaults = defaultTtsProviders();
   const raw = Array.isArray(value) ? value.filter(isRecord) : [];
-  // backup C4/B2 联动:存在「本端未实现、跨端保留」的类型时上报一次(warn),让用户在错误中心
-  // 看到「这个语音服务来自移动端,桌面端暂不支持」——保留 ≠ 静默。app-errors 的 30s 风暴合并
-  // 保证同一 type 每次启动只记一条,不会刷屏。
+  // backup C4/B2: warn once in error center when mobile-only TTS types are preserved verbatim.
   const preservedTypes = [...new Set(raw.map((i) => String(i.type ?? "")).filter((t) => t && !TTS_PROVIDER_TYPES.includes(t as TtsProvider["type"])))];
   if (preservedTypes.length > 0) {
-    reportError("media", "warn", `检测到 ${preservedTypes.length} 类来自 APP端的语音合成服务，桌面端暂不支持，已原样保留以便回传：${preservedTypes.join("、")}`, undefined, "voice_provider_preserved", { kind: "tts", types: preservedTypes.join(",") });
+    reportError("media", "warn", `Detected ${preservedTypes.length} mobile-only TTS provider type(s) not yet supported on desktop; preserved verbatim for export: ${preservedTypes.join(", ")}`, undefined, "voice_provider_preserved", { kind: "tts", types: preservedTypes.join(",") });
   }
   const normalized = raw.map((item) => {
     const rawType = String(item.type ?? "");
-    // 跨端往返保真(backup C4):移动端先行新增的 TTS 类型,桌面端尚未实现时,存储层必须
-    // 原样保留判别符——若在此收敛成 "system",用户配置会被无声改写,重新导出回 APP 即崩。
-    // 保留后消费点显式降级(generateSpeechWithTtsProvider 查表未命中报错)。
+    // Cross-platform round-trip fidelity (backup C4): preserve unknown mobile TTS types verbatim.
     const type = TTS_PROVIDER_TYPES.includes(rawType as TtsProvider["type"])
       ? rawType
       : rawType || "system";
     const isKnown = (TTS_PROVIDER_TYPES as readonly string[]).includes(type);
     const base = isKnown ? defaultTtsProvider(type as TtsProvider["type"]) : null;
-    // §4.5 破坏性升级的存量迁移只对「本端认识」的类型做(不认识的类型不套模板、不迁移,
-    // 字段原样透传待移动端取回)。
+    // Only run §4.5 migrations on known types; pass unknown mobile types through unchanged.
     const source = type === "qwen"
       ? migrateQwenProvider(item)
       : type === "mimo"
@@ -285,8 +276,7 @@ export async function generateSpeechWithTtsProvider(text: string, providerId?: s
     return { audio: wavBytes, mime: "audio/wav", provider };
   }
   if (!provider.apiKey.trim()) throw new Error("TTS API Key is empty");
-  // 在线 provider 全部走注册表(§4.5):公共骨架(key 校验/120s 超时/addLog/返回包装)在此,
-  // 各家 endpoint/headers/body/parse/mime 差异声明在 spec 里。加新 provider 不动本函数。
+  // All online providers go through the registry (§4.5); shared key check/timeout/logging lives here.
   const spec = TTS_PROVIDER_REGISTRY[provider.type as OnlineTtsType];
   if (!spec) throw new Error(`Unknown TTS provider type: ${provider.type}`);
   const endpoint = spec.endpoint(provider);
@@ -294,10 +284,8 @@ export async function generateSpeechWithTtsProvider(text: string, providerId?: s
   const body = spec.body(provider, text);
   const mime = spec.mime(provider);
   const requestBody = jsonBody(body);
-  // 稳定性/自动重试(§4.3,对齐 Android synthesizeWithRetry):408/429/5xx/网络瞬断按指数
-  // 退避重试(500→1000ms,共 3 次),400/401 等确定性错误立即抛。重试只记最终一条 addLog
-  // (每次尝试污染 100 条环形日志会把一次朗读刷成 N 行);最终状态码经 RetryableHttpError
-  // 透传给 /api/tts/speech 路由,供客户端按 Android 同款规则二次分类。
+  // Auto-retry (§4.3, matches Android synthesizeWithRetry): exponential backoff on 408/429/5xx/network
+  // errors (3 attempts); deterministic 400/401 fail immediately. Logs only the final attempt.
   const logOnce = (ok: boolean, status: number, durationStart: number, audio: Buffer | null, errorText?: string) => {
     addLog({
       providerId: provider.id,
@@ -319,10 +307,10 @@ export async function generateSpeechWithTtsProvider(text: string, providerId?: s
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      timeoutMs: 120_000, // 长文本合成分钟级,30s 默认会误杀
+      timeoutMs: 120_000, // Long-text synthesis can take >30s
     });
     if (!response.ok) {
-      // 失败也要把响应体读出(供错误信息),再以 RetryableHttpError 抛给重试层分类。
+      // Read response body on failure for error details, then throw RetryableHttpError for retry classification.
       const errText = (await response.text().catch(() => "")).slice(0, 500);
       throw new RetryableHttpError(`TTS request failed: ${response.status} ${errText}`, response.status);
     }
@@ -332,9 +320,9 @@ export async function generateSpeechWithTtsProvider(text: string, providerId?: s
   try {
     const audio = await withRetry(synthesize, {
       onRetry: ({ attempt, delayMs, error }) => {
-        // 重试不刷屏日志,但留一行 console 便于排查(对齐 Android Log.w)。
+        // Keep a single console warning per retry for troubleshooting (matches Android Log.w).
         const status = error instanceof RetryableHttpError ? error.statusCode : "network";
-        console.warn(`[tts] ${provider.name} 合成第 ${attempt} 次重试(上次 ${status},退避 ${delayMs}ms)`);
+        console.warn(`[tts] ${provider.name} synthesis retry #${attempt} (last status ${status}, backoff ${delayMs}ms)`);
       },
     });
     logOnce(true, 200, synthStart, audio);

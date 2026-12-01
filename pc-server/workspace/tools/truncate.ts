@@ -1,5 +1,5 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/truncate.ts(v0.83.0),除本头注外逐字保留。
+// Source: packages/coding-agent/src/core/tools/truncate.ts (v0.83.0).
 /**
  * Shared truncation utilities for tool outputs.
  *
@@ -262,7 +262,7 @@ function truncateStringToBytesFromEnd(str: string, maxBytes: number): string {
   return buf.slice(start).toString("utf-8");
 }
 
-// ----- grep 行截断(pi truncate.ts:268 原样;grep 兜底工具引用) -----
+// ----- grep line truncation (from pi truncate.ts:268; used by fallback grep tool) -----
 
 export const GREP_MAX_LINE_LENGTH = 500; // Max chars per grep match line
 

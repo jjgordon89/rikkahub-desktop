@@ -1,6 +1,6 @@
-// inference-engine/conversation-encoding.ts — 会话 → 三家 Provider 请求体的编码层
-// （模板变量、提示词注入、OpenAI messages / Responses API input / Google contents 构建）
-// 纪律：纯搬迁自 server.ts（阶段 5.3d），行为不变。
+// inference-engine/conversation-encoding.ts — Conversation -> three-provider request body encoding layer
+// (template variables, prompt injection, OpenAI messages / Responses API input / Google contents building)
+// Rule: moved verbatim from server.ts (Phase 5.3d), behavior unchanged.
 
 import type { ApiMessage, Assistant, Conversation, JsonValue, Message, Model } from "../foundation/types";
 import { applyPlaceholders, cloneJson, getStringArray, message, renderTemplate, textFromParts } from "../foundation/utils";
@@ -16,8 +16,8 @@ import { isEmptyAssistantPlaceholder } from "./parts";
 import { enrichMessages, templateVariables } from "./message-enrichment";
 import { SubAgentToolPolicies, DEFAULT_SUBAGENT_SYSTEM_PROMPT } from "../subagents/policy";
 
-// 消息模板/时间提醒/lorebook+模式注入/滞回截断 已上收至 message-enrichment.ts
-// (引擎无关层);本文件只负责"富化产物 → 三家 Provider 请求体"的编码。
+// Message templates / time reminders / lorebook+mode injection / hysteresis truncation now live in message-enrichment.ts
+// (engine-agnostic layer); this file only encodes enriched output into the three provider request bodies.
 
 function buildSkillsContext(assistant: Assistant) {
   const enabled = new Set(getStringArray(assistant.enabledSkills));
@@ -40,8 +40,8 @@ export function buildGoogleRequestBody(messagesForApi: ApiMessage[], modelItem: 
     ? conversationFunctionTools(assistant, modelItem)
     : [];
   const functionDeclarations = googleFunctionDeclarations(functionTools);
-  // 内置工具（googleSearch/urlContext）目前与函数工具互斥，优先内置工具，镜像安卓
-  // buildCompletionRequestBody:446-468（model.tools 覆盖 functionDeclarations）。
+  // Built-in tools (googleSearch/urlContext) are mutually exclusive with function tools, prioritizing built-ins to mirror Android
+  // buildCompletionRequestBody:446-468 (model.tools overrides functionDeclarations).
   const builtInTools: Record<string, JsonValue>[] = [];
   if (hasBuiltInTool(modelItem, "search")) builtInTools.push({ googleSearch: {} });
   if (hasBuiltInTool(modelItem, "url_context") || hasBuiltInTool(modelItem, "urlContext")) {
@@ -53,7 +53,7 @@ export function buildGoogleRequestBody(messagesForApi: ApiMessage[], modelItem: 
       ? [{ functionDeclarations }]
       : undefined;
   const body: Record<string, JsonValue> = {
-    // system 在图片输出模型上不发送，对齐安卓 buildCompletionRequestBody:352。
+    // Do not send system for image-output models, aligned with Android buildCompletionRequestBody:352.
     ...(systemContent && !hasImageOutput
       ? { systemInstruction: { parts: [{ text: apiContentText(systemContent) }] } }
       : {}),
@@ -65,22 +65,22 @@ export function buildGoogleRequestBody(messagesForApi: ApiMessage[], modelItem: 
   return body;
 }
 
-// 按工具边界把 ASSISTANT 消息的 parts 分组。镜像安卓
-// ai/src/main/java/me/rerere/ai/provider/providers/ProviderMessageUtils.kt 的
-// groupPartsByToolBoundary：连续的"已执行 tool" parts 合为一组，与它们之前的
-// content（含 reasoning）共同组成一条 assistant 消息，避免把同一个 reasoning
-// 在多次 tool flush 中提前清空——这是 DeepSeek V4 thinking 模式要求每条带
-// tool_calls 的 assistant 消息都必须携带 reasoning_content 的核心修复点。
+// Group ASSISTANT message parts by tool boundary. Mirrors Android
+// ai/src/main/java/me/rerere/ai/provider/providers/ProviderMessageUtils.kt
+// groupPartsByToolBoundary: consecutive executed tool parts are grouped with their preceding
+// content (including reasoning) into one assistant message, avoiding clearing reasoning
+// prematurely across multiple tool flushes — required by DeepSeek V4 thinking mode where every
+// assistant message with tool_calls must carry reasoning_content.
 //
-// 本函数现在只做"选路 + system 装配 + 空占位剔除",消息加工(模板/提醒/注入/截断)
-// 全部委托 message-enrichment.enrichMessages——pi 工作区引擎吃同一份裁决。
+// This function now only handles routing + system assembly + empty-placeholder stripping; message enrichment (templates/reminders/injection/truncation)
+// is delegated to message-enrichment.enrichMessages — pi workspace engine consumes the same result.
 function conversationTransformedMessages(conversation: Conversation, assistant: Assistant) {
   const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
-  // 1.5.0 跟进安卓 Migration_16_17:truncateIndex("清除上下文"分割线)机制废弃,
-  // 上下文裁剪只剩两条正交机制——助手级 contextMessageLimit 切片 + 压缩对话历史。
+  // 1.5.0 follows Android Migration_16_17: truncateIndex ("clear context" divider) is deprecated;
+  // context trimming now uses only two orthogonal mechanisms — assistant contextMessageLimit slicing + conversation compaction.
   const visibleNodes = conversation.messages;
-  // 剔除尾部"正在生成"的空 ASSISTANT 占位后再富化,见 isEmptyAssistantPlaceholder
-  // 的说明(issue #16 + 工具恢复兼容)。
+  // Strip trailing empty "generating" ASSISTANT placeholder before enrichment; see isEmptyAssistantPlaceholder
+  // (issue #16 + tool recovery compatibility).
   const contextNodes = visibleNodes.filter((node, index) => {
     if (index !== visibleNodes.length - 1) return true;
     const selected = node.messages[node.selectIndex] ?? node.messages[0];
@@ -103,9 +103,9 @@ function conversationTransformedMessages(conversation: Conversation, assistant: 
     ? (permitsMemory ? frozenContextBlocks(assistant, conversation.id) : [])
     : frozenContextBlocks(assistant, conversation.id);
 
-  // 专题11-P1-2:system 各区块按“稳定→易变”排列。专题12 进一步把记忆/最近会话
-  // 冻结为会话级快照(context-snapshots.ts)。P6 退役:原居首的工作区段已移除——
-  // 工作区可用必走 pi 会话(agent 身份由 pi 系统提示词+appendSystemPrompt 承载)。
+  // Topic 11-P1-2: system sections ordered from stable to volatile. Topic 12 freezes memory/recent conversations
+  // into conversation-level snapshots (context-snapshots.ts). P6 retired: former leading workspace section removed —
+  // active workspaces always use pi sessions (agent identity is carried by pi system prompt + appendSystemPrompt).
   const systemParts = [
     effectiveSystemPrompt
       ? renderTemplate(effectiveSystemPrompt, templateVariables("", "system", assistant, picked.model))
@@ -123,12 +123,12 @@ function conversationTransformedMessages(conversation: Conversation, assistant: 
     conversation,
     assistant,
     model: picked.model,
-    // 聊天引擎无持久摘要,无压缩切点锚;工作区引擎路径传 effectiveEngineCompaction 切点(P9)。
+    // Chat engine has no persistent summary or compaction anchor; workspace engine passes effectiveEngineCompaction anchor (P9).
     timeReminderAnchor: systemMessage ?? undefined,
   });
 
-  // 系统位注入(before/after_system_prompt)并入 system 面:before 在前、after 在后,
-  // 与安卓 PromptInjectionTransformer 的 system 位语义一致;无 system 时注入单独成条。
+  // System-position injections (before/after_system_prompt) merge into system: before first, after last,
+  // matching Android PromptInjectionTransformer system semantics; standalone if no system prompt exists.
   const systemWithInjections = [
     enriched.systemInjectionBefore,
     systemMessage ? textFromParts(systemMessage.parts) : "",
@@ -146,9 +146,9 @@ function conversationTransformedMessages(conversation: Conversation, assistant: 
 export function conversationMessagesForApi(
   conversation: Conversation,
   assistant: Assistant,
-  // 对齐安卓 commit e63d017：OpenAI providerSetting.includeHistoryReasoning
-  // 控制是否把历史 assistant 消息的 reasoning_content 回传给上游。默认 true，
-  // 与安卓 ChatCompletionsAPI.buildMessages 的默认值一致。
+  // Aligned with Android commit e63d017: OpenAI providerSetting.includeHistoryReasoning
+  // controls whether historical assistant reasoning_content is sent back upstream. Defaults to true,
+  // matching Android ChatCompletionsAPI.buildMessages.
   includeHistoryReasoning: boolean = true,
 ) {
   const { messages: transformedMessages, picked } = conversationTransformedMessages(conversation, assistant);
@@ -168,10 +168,10 @@ export function conversationMessagesForApi(
   return items;
 }
 
-/** Interactions 路的历史 assistant parts:与 messagesForApi 的 assistant 消息按下标
- *  对齐(两者都出自 conversationTransformedMessages 的同一次富化,顺序天然一致)。
- *  供应商签名(interactions_signature)只活在落库 parts 的 metadata 里——chat-completions
- *  形态的 messagesForApi 带不上它,Interactions 的无状态回传必须回源头取。 */
+/** Historical assistant parts for Interactions API: aligned by index with assistant messages in messagesForApi
+ *  (both come from the same conversationTransformedMessages enrichment pass, so order matches).
+ *  Provider signatures (interactions_signature) only live in persisted part metadata — chat-completions
+ *  shaped messagesForApi cannot carry them, so stateless Interactions replay must read from source. */
 export function conversationAssistantHistoryParts(
   conversation: Conversation,
   assistant: Assistant,
@@ -189,10 +189,10 @@ export function conversationAssistantHistoryParts(
 }
 
 export function conversationResponseApiInput(conversation: Conversation, assistant: Assistant) {  const { messages: transformedMessages, picked } = conversationTransformedMessages(conversation, assistant);
-  // 历史思考项回传方言：仅官方 OpenAI 主机（第三方 Responses 端点形态各异，火山
-  // 直接 400，见 responsesHistoryReasoningAllowed 头注）；另尊重 provider 级
-  // includeHistoryReasoning 开关（与 chat-completions 路径 e63d017 同语义——
-  // Responses 路径只有 openai 型 provider 会走到，无需再判 type）。
+  // Historical reasoning replay dialect: official OpenAI hosts only (third-party Responses endpoints vary; Volcengine
+  // returns 400, see responsesHistoryReasoningAllowed header); also respects provider-level
+  // includeHistoryReasoning toggle (same semantics as chat-completions e63d017 —
+  // only openai-type providers reach Responses path, no need to re-check type).
   const includeReasoningItems = responsesHistoryReasoningAllowed(hostOfProvider(picked.provider))
     && picked.provider.includeHistoryReasoning !== false;
   return responseApiMessagesFromUiMessages(transformedMessages, picked.model, includeReasoningItems);

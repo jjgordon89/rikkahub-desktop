@@ -1,9 +1,6 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/find.ts(v0.83.0)。schema/description 与
-// 模式语义(含 / 的模式全路径匹配并自动补 **/ 前缀,否则按 basename)逐字保留。
-// PC 适配:pi 默认 shell 出 fd 二进制(ensureTool 联网下载);兜底场景(无 bash 的机器)
-// 不引入外部二进制,引擎换 fs-walk 遍历器 + Bun.Glob(.gitignore 常用子集在遍历器内)。
-// 挂载策略(2026-08-01):仅在 bash 不可用时挂载。
+// Ported from packages/coding-agent/src/core/tools/find.ts (v0.83.0) using fs-walk + Bun.Glob
+// instead of external fd binary. Mounted only when bash is unavailable.
 
 import { pathExists, resolveToCwd } from "./path-utils";
 import { walkDirectory } from "./fs-walk";
@@ -27,7 +24,7 @@ export interface FindToolDetails {
 
 /**
  * Pluggable operations for the find tool.
- * PC:边界校验层从这里注入。
+ * PC: boundary validation layer is injected here.
  */
 export interface FindOperations {
   /** Check if path exists */
@@ -56,8 +53,7 @@ const FIND_SCHEMA = {
   required: ["pattern"],
 } as const;
 
-// pi/fd 语义:模式含 / 时全路径匹配(缺通配前缀时自动补全);否则按 basename 任意深度匹配。
-// 全路径模式保留原样与补前缀两个 glob,任一命中即命中(`**` 零层匹配语义保险)。
+// pi/fd semantics: patterns with '/' match full path (auto-prefixed with **/); otherwise match basename at any depth.
 function compileFindPattern(pattern: string): { globs: Glob[]; fullPath: boolean } {
   if (pattern.includes("/")) {
     const effective = pattern.startsWith("/") ? pattern.slice(1) : pattern;

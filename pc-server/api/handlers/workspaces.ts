@@ -1,5 +1,4 @@
-// api/handlers/workspaces.ts — 工作区路由(agent 模式,§5.4)
-// CRUD + 信任门确认。工具执行/文件面板路由随 M1-4/M3 加入。
+// api/handlers/workspaces.ts — Workspace routes (agent mode, §5.4): CRUD, trust gate, files, AGENTS.md, terminal.
 
 import type { Workspace } from "../../foundation/types";
 import type { WorkspaceDto } from "../../foundation/types/dto";
@@ -35,12 +34,11 @@ export async function handleWorkspaceRoutes(request: Request, _url: URL, path: s
     try {
       return json({ workspace: toDto(createWorkspace({ type, name: body.name, root: body.root, sandboxBackend: body.sandboxBackend, sandboxImage: body.sandboxImage })) });
     } catch (err) {
-      return error(err instanceof Error ? err.message : "创建工作区失败", 400);
+      return error(err instanceof Error ? err.message : "Failed to create workspace", 400);
     }
   }
 
-  // ---- shell 探测状态(K3):bash 不可用时前端引导安装 Git;装完后可触发重探 ----
-  // 注意置于 :id 正则之前,否则 shell-status 会被吞成工作区 id。
+  // ---- Shell probe status (K3): must precede :id route so shell-status is not matched as an id ----
   if (path === "workspaces/shell-status" && request.method === "GET") {
     return json({ shell: shellStatusPayload() });
   }
@@ -61,18 +59,18 @@ export async function handleWorkspaceRoutes(request: Request, _url: URL, path: s
   }
 
   if (!sub && request.method === "PATCH") {
-    // B6-①b:root 仅 folder 型可重绑(校验+信任门重置在领域层),managed 型传 root 会抛错。
+    // B6-1b: root can only be rebound for folder workspaces (validated in domain layer).
     const body = await readJson<{ name?: string; permissionPreset?: string; root?: string; sandboxBackend?: string; sandboxImage?: string }>(request);
     try {
       const updated = updateWorkspace(workspaceId, body);
       if (!updated) return error("Workspace not found", 404);
       return json({ workspace: toDto(updated) });
     } catch (err) {
-      return error(err instanceof Error ? err.message : "更新工作区失败", 400);
+      return error(err instanceof Error ? err.message : "Failed to update workspace", 400);
     }
   }
 
-  // ---- 文件面板路由(M3-5,§4.4):path 参数为相对 root 的路径,边界断言在领域层 ----
+  // ---- File panel routes (M3-5, §4.4): path is relative to root, bounds checked in domain layer ----
   if (sub === "files" || sub.startsWith("files/")) {
     const workspace = getWorkspace(workspaceId);
     if (!workspace) return error("Workspace not found", 404);
@@ -100,11 +98,11 @@ export async function handleWorkspaceRoutes(request: Request, _url: URL, path: s
       }
       return null;
     } catch (err) {
-      return error(err instanceof Error ? err.message : "文件操作失败", 400);
+      return error(err instanceof Error ? err.message : "File operation failed", 400);
     }
   }
 
-  // ---- AGENTS.md 编辑入口(P4,§3.3):读写 pi 实际加载的项目上下文文件 ----
+  // ---- AGENTS.md editor routes (P4, §3.3) ----
   if (sub === "agents-file") {
     const workspace = getWorkspace(workspaceId);
     if (!workspace) return error("Workspace not found", 404);
@@ -118,11 +116,11 @@ export async function handleWorkspaceRoutes(request: Request, _url: URL, path: s
       }
       return null;
     } catch (err) {
-      return error(err instanceof Error ? err.message : "AGENTS.md 操作失败", 400);
+      return error(err instanceof Error ? err.message : "AGENTS.md operation failed", 400);
     }
   }
 
-  // ---- 交互式终端执行接口:在指定工作区的沙箱环境内运行命令 ----
+  // ---- Interactive terminal execution endpoint within workspace sandbox ----
   if (sub === "terminal/exec" && request.method === "POST") {
     const workspace = getWorkspace(workspaceId);
     if (!workspace) return error("Workspace not found", 404);

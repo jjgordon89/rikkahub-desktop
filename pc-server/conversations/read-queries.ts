@@ -1,17 +1,15 @@
-// conversations/read-queries.ts — DB-first 只读查询原语（方案见 项目重构方案.md「DB-first 方案」批1）
+// conversations/read-queries.ts — DB-first read-only query primitives (Batch 1)
 //
-// 设计：
-// - 全部函数收 db 参数（不依赖单例），独立可单测；调用方从 getConversationsDb() 取句柄。
-// - 只返回元数据行（不 parse 节点 JSON）；需要消息树时配合 loadConversationNodesFromDb 瞬时读。
-// - 端点侧的过滤/排序/分页尽量留在 JS 逐字复刻旧内存实现：SQLite lower()/LIKE 只处理
-//   ASCII 大小写，与 JS toLowerCase() 的 Unicode 语义有差异；元数据 SELECT 亚毫秒，
-//   JS 侧处理换来与旧行为的逐字等价。SQL 只负责 WHERE assistant_id 与基准排序。
-// - 返回的对象是一次性快照，**不得修改**——它们不在 working set 里，改了既不持久化也不广播。
+// Design:
+// - All functions accept a db handle (no singleton dependency) for standalone unit testing.
+// - Returns metadata rows only (no node JSON parsing); pair with loadConversationNodesFromDb when messages are needed.
+// - Endpoint filtering/sorting stays in JS where Unicode case-folding matters (SQLite lower()/LIKE is ASCII-only).
+// - Returned objects are one-shot snapshots and MUST NOT be mutated (not in working set; mutations are neither persisted nor broadcast).
 import type { Database } from "bun:sqlite";
 import type { Conversation } from "../foundation/types";
 import { safeParseJsonArray } from "./index";
 
-/** 会话元数据（messages 恒为空数组）。形状与 Conversation 一致以复用 toListDto 等既有转换。 */
+/** Conversation metadata (messages is always empty). Matches Conversation shape to reuse toListDto etc. */
 export type ConversationMeta = Conversation;
 
 interface MetaRow {
@@ -45,7 +43,7 @@ function rowToMeta(row: MetaRow): ConversationMeta {
   try {
     const parsed = JSON.parse(row.suggestions);
     if (Array.isArray(parsed)) chatSuggestions = parsed.map((v) => String(v));
-  } catch { /* 损坏字段容错为空 */ }
+  } catch { /* tolerate corrupted field as empty */ }
   return {
     id: row.id,
     assistantId: row.assistant_id,
@@ -68,9 +66,8 @@ function rowToMeta(row: MetaRow): ConversationMeta {
 const META_COLUMNS = "id, assistant_id, title, system_prompt, suggestions, is_pinned, create_at, update_at, mode_injection_ids, lorebook_ids, workspace_id, workspace_cwd, engine_compactions, agent_mode";
 
 /**
- * 某助手的全部会话元数据，ORDER BY create_at DESC, id DESC——
- * 与旧内存数组顺序的等价还原（数组只在新建/fork 时 unshift，顺序严格等于
- * createAt 倒序，见 index.ts loadConversationMetasFromDb 上方注释）。
+ * All conversation metadata for an assistant, ORDER BY create_at DESC, id DESC —
+ * matches the legacy in-memory array order (unshift on create/fork).
  */
 export function listConversationMetas(db: Database, assistantId: string): ConversationMeta[] {
   const rows = db.prepare(
@@ -79,7 +76,7 @@ export function listConversationMetas(db: Database, assistantId: string): Conver
   return rows.map(rowToMeta);
 }
 
-/** 单会话元数据（导出/搜索 join 等零散场景）。 */
+/** Single conversation metadata (for export/search joins, etc.). */
 export function getConversationMeta(db: Database, conversationId: string): ConversationMeta | null {
   const row = db.prepare(
     `SELECT ${META_COLUMNS} FROM pc_conversation WHERE id = ?`,
@@ -87,7 +84,7 @@ export function getConversationMeta(db: Database, conversationId: string): Conve
   return row ? rowToMeta(row) : null;
 }
 
-/** 全部会话元数据（不分助手；stats/export 全量遍历用），排序同 listConversationMetas。 */
+/** All conversation metadata across all assistants (for stats/export), same order as listConversationMetas. */
 export function listAllConversationMetas(db: Database): ConversationMeta[] {
   const rows = db.prepare(
     `SELECT ${META_COLUMNS} FROM pc_conversation ORDER BY create_at DESC, id DESC`,
@@ -95,7 +92,7 @@ export function listAllConversationMetas(db: Database): ConversationMeta[] {
   return rows.map(rowToMeta);
 }
 
-/** 某助手最近会话元数据（buildRecentChatsPrompt 用）：updateAt 倒序，并列时保持 createAt 倒序稳定性。 */
+/** Recent conversation metadata for an assistant (for buildRecentChatsPrompt): updateAt DESC, tie-broken by createAt DESC. */
 export function recentConversationMetas(db: Database, assistantId: string, excludeId: string | undefined, limit: number): ConversationMeta[] {
   const rows = db.prepare(
     `SELECT ${META_COLUMNS} FROM pc_conversation WHERE assistant_id = ? AND id != ? ORDER BY update_at DESC, create_at DESC, id DESC LIMIT ?`,
@@ -103,14 +100,13 @@ export function recentConversationMetas(db: Database, assistantId: string, exclu
   return rows.map(rowToMeta);
 }
 
-/** 列表展示排序(J 族):置顶优先、更新时间倒序;并列回退 create_at DESC, id DESC——
- *  与旧 JS 管线(createAt 倒序基序 + 稳定排序 isPinned/updateAt)逐元素等价,单测对照。 */
+/** List display order (J-series): pinned first, updateAt DESC, tie-broken by create_at DESC, id DESC —
+ *  element-for-element equivalent to the legacy JS sort pipeline. */
 const LIST_ORDER = "ORDER BY is_pinned DESC, update_at DESC, create_at DESC, id DESC";
 
 /**
- * 会话列表分页(专题2 J 族):排序与分页全在 SQL 侧完成(走 idx_pc_conversation_list
- * 复合索引),单次成本 O(页大小),与会话总数彻底解耦——数千会话时列表刷新与
- * invalidate 风暴不再每次全表读入 JS。total 供端点算 hasMore/nextOffset。
+ * Paginated conversation list (Topic 2 J-series): sorting and pagination run in SQL
+ * (via idx_pc_conversation_list), O(page size) regardless of total count. total computes hasMore/nextOffset.
  */
 export function pagedConversationMetas(db: Database, assistantId: string, offset: number, limit: number): { items: ConversationMeta[]; total: number } {
   const rows = db.prepare(
@@ -125,8 +121,8 @@ export function countConversations(db: Database): number {
   return row?.n ?? 0;
 }
 
-/** 会话记录引用的助手 id → 会话数(数据恢复页扫描用)。行内 assistant_id 恒非空
- *  (建会话必填),无需过滤;排序按会话数降序让"恢复哪个"的优先级一目了然。 */
+/** Assistant ID -> conversation count referenced by conversations (for data recovery scan).
+ *  Ordered by count descending so recovery priority is clear. */
 export function countConversationsByAssistant(db: Database): { assistantId: string; count: number }[] {
   const rows = db.prepare(
     "SELECT assistant_id AS assistantId, COUNT(*) AS count FROM pc_conversation GROUP BY assistant_id ORDER BY count DESC",

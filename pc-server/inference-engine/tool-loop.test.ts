@@ -1,8 +1,8 @@
-// tool-loop 骨架单测（P1-5 批A + 批次三 R3-4）：轮次推进 / 工具分发 / pending bail / 超限 /
-// 非流式降级 / 文本累积模式 / 建卡模式 / abort 检查(读流后 + 工具执行前,三家统一)。
-// mock.module 隔离 addLog(写 state+落盘)与 touchStream(SSE)副作用。
-// 注意:bun 的 mock.module 全局生效且跨测试文件不回收,必须展开真实模块只覆盖目标
-// 导出,否则同一进程里后续加载 app-config/defaults 等会因缺 defaultRequestStats 而炸。
+// tool-loop skeleton unit tests (P1-5 Batch A + Batch 3 R3-4): turn progression / tool dispatch / pending bail / step limit /
+// non-stream fallback / text accumulation / card creation / abort checks (after stream + before tool exec, unified across all 3 providers).
+// mock.module isolates addLog (state+disk) and touchStream (SSE) side effects.
+// Note: bun's mock.module is global and persists across test files; spread the real module and only override target
+// exports, otherwise later imports like app-config/defaults fail due to missing defaultRequestStats.
 import { describe, expect, mock, test } from "bun:test";
 
 import * as actualLogs from "../api/logs";
@@ -65,20 +65,20 @@ const withTool = (text: string, name = "do_it"): Round => ({
   replay: null,
 });
 
-describe("轮次与返回值", () => {
-  test("无工具单轮返回文本；空文本兜底 (empty response)", async () => {
+describe("turns and return values", () => {
+  test("single turn without tools returns text; empty text falls back to (empty response)", async () => {
     const { hooks } = hooksFixture();
-    expect(await runStreamingToolLoop(baseAdapter([noTools("你好")]), {}, assistant, undefined, hooks)).toBe("你好");
+    expect(await runStreamingToolLoop(baseAdapter([noTools("hello")]), {}, assistant, undefined, hooks)).toBe("hello");
     expect(await runStreamingToolLoop(baseAdapter([noTools("")]), {}, assistant, undefined, hooks)).toBe("(empty response)");
   });
 
-  test("工具轮推进：执行工具→encodeNextTurn→下一轮文本返回；文本按模式累积", async () => {
+  test("tool turn progression: executes tool -> encodeNextTurn -> returns next turn text; accumulates by mode", async () => {
     const executed: string[] = [];
     const { hooks, events } = hooksFixture(async (call) => {
       executed.push(call.function.name);
       return { output: [] };
     });
-    const adapter = baseAdapter([withTool("第一轮"), noTools("第二轮")]);
+    const adapter = baseAdapter([withTool("turn 1"), noTools("turn 2")]);
     adapter.joinTextWithNewline = true;
     const encoded: unknown[] = [];
     const origEncode = adapter.encodeNextTurn;
@@ -87,13 +87,13 @@ describe("轮次与返回值", () => {
       return origEncode(result, toolResults);
     };
     const out = await runStreamingToolLoop(adapter, {}, assistant, undefined, hooks);
-    expect(out).toBe("第一轮\n第二轮");
+    expect(out).toBe("turn 1\nturn 2");
     expect(executed).toEqual(["do_it"]);
     expect(encoded).toEqual([["tc1"]]);
     expect(events.some((e) => e.kind === "tool_result" && e.toolCallId === "tc1")).toBe(true);
   });
 
-  test("OpenAI 模式：无换行拼接 + 循环层建卡(tool_call_created)", async () => {
+  test("OpenAI mode: concatenates without newline + loop creates card (tool_call_created)", async () => {
     const { hooks, events } = hooksFixture();
     const adapter = baseAdapter([withTool("A"), noTools("B")]);
     adapter.toolCardsCreatedInStream = false;
@@ -101,9 +101,9 @@ describe("轮次与返回值", () => {
     expect(events.some((e) => e.kind === "tool_call_created" && e.toolCallId === "tc1")).toBe(true);
   });
 
-  test("generationMs:每轮都下沉累计值(无上游 usage 也发),工具执行时间不计入(统计行 token/s 内测反馈)", async () => {
+  test("generationMs: emits cumulative value each turn (even without upstream usage), excluding tool execution time", async () => {
     const { hooks, events } = hooksFixture(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 120)); // 模拟耗时工具
+      await new Promise((resolve) => setTimeout(resolve, 120)); // Simulate slow tool
       return { output: [] };
     });
     const adapter = baseAdapter([withTool("A"), noTools("B")]);
@@ -111,32 +111,32 @@ describe("轮次与返回值", () => {
     await runStreamingToolLoop(adapter, {}, assistant, undefined, hooks);
     const wallMs = Date.now() - wallStarted;
     const usageEvents = events.filter((e) => e.kind === "usage") as Array<{ usage: { generationMs?: number } }>;
-    // 两轮各发一次(rounds 无 usage 字段也要下沉累计值)。
+    // Emitted once per turn (even when rounds have no usage).
     expect(usageEvents.length).toBe(2);
     const last = usageEvents[usageEvents.length - 1]!.usage.generationMs!;
     const first = usageEvents[0]!.usage.generationMs!;
     expect(first).toBeGreaterThanOrEqual(0);
-    expect(last).toBeGreaterThanOrEqual(first); // 单调累计
-    // 全程含 120ms 工具执行,纯生成(假 readRound 即返)应远小于全程——留宽余量防 CI 抖动。
+    expect(last).toBeGreaterThanOrEqual(first); // Monotonically cumulative
+    // Total includes 120ms tool execution; pure generation (mock readRound returns immediately) should be much smaller (generous margin for CI jitter).
     expect(last).toBeLessThanOrEqual(Math.max(wallMs - 100, 1));
   });
 });
 
-describe("审批与异常", () => {
-  test("pending 工具整批不执行,返回已累积文本", async () => {
+describe("approval and errors", () => {
+  test("skips entire batch on pending tool and returns accumulated text", async () => {
     let executedCount = 0;
     const { hooks } = hooksFixture(async () => {
       executedCount += 1;
       return { output: [] };
     });
     const adapter = baseAdapter([
-      { text: "前文", toolCalls: [{ id: "t1", name: "do_it", arguments: "{}" }, { id: "t2", name: "ask_user", arguments: "{}" }], replay: null },
+      { text: "prefix", toolCalls: [{ id: "t1", name: "do_it", arguments: "{}" }, { id: "t2", name: "ask_user", arguments: "{}" }], replay: null },
     ]);
-    expect(await runStreamingToolLoop(adapter, {}, assistant, undefined, hooks)).toBe("前文");
+    expect(await runStreamingToolLoop(adapter, {}, assistant, undefined, hooks)).toBe("prefix");
     expect(executedCount).toBe(0);
   });
 
-  test("工具执行抛错被包装为错误输出,循环继续", async () => {
+  test("wraps tool execution throw as error output and continues loop", async () => {
     const { hooks, events } = hooksFixture(async () => {
       throw new Error("tool boom");
     });
@@ -146,13 +146,13 @@ describe("审批与异常", () => {
     expect(toolResult.output.length).toBeGreaterThan(0);
   });
 
-  test("MAX_TOOL_STEPS 超限抛 adapter 文案", async () => {
+  test("throws adapter message when MAX_TOOL_STEPS is exceeded", async () => {
     const { hooks } = hooksFixture();
-    const adapter = baseAdapter([withTool("x")]); // 永远返回工具轮
+    const adapter = baseAdapter([withTool("x")]); // Always returns tool turn
     await expect(runStreamingToolLoop(adapter, {}, assistant, undefined, hooks)).rejects.toThrow("exhausted");
   });
 
-  test("!ok 响应抛 provider 名与状态码,并记错误日志", async () => {
+  test("throws provider name and status code on !ok response and logs error", async () => {
     const { hooks } = hooksFixture();
     const adapter = baseAdapter([noTools("x")]);
     adapter.fetchRound = async () => new Response("bad key", { status: 401 });
@@ -161,7 +161,7 @@ describe("审批与异常", () => {
     expect(logged.some((l) => (l as { ok: boolean }).ok === false)).toBe(true);
   });
 
-  test("R3-4:读流后中止抛 AbortError(三家统一,不再依赖 adapter 开关)", async () => {
+  test("R3-4: abort after stream throws AbortError (unified across all 3 providers)", async () => {
     const { hooks } = hooksFixture();
     const controller = new AbortController();
     const adapter = baseAdapter([withTool("x")]);
@@ -172,33 +172,33 @@ describe("审批与异常", () => {
     await expect(runStreamingToolLoop(adapter, {}, assistant, controller.signal, hooks)).rejects.toThrow("Generation stopped");
   });
 
-  test("R3-4:停止后本轮剩余工具不再执行(每迭代前查 abort)", async () => {
+  test("R3-4: remaining tools in turn do not run after stop (checks abort before each iteration)", async () => {
     const controller = new AbortController();
     const executed: string[] = [];
     const { hooks } = hooksFixture(async (call) => {
       executed.push(call.function.name);
-      controller.abort(); // 第一个工具执行后用户点停止
+      controller.abort(); // User clicks stop after first tool
       return { output: [] };
     });
-    // 一批两个工具:第一个执行后 abort,第二个必须被拦下
+    // Batch of two tools: abort after first must block second
     const adapter = baseAdapter([
-      { text: "批", toolCalls: [{ id: "t1", name: "tool_a", arguments: "{}" }, { id: "t2", name: "tool_b", arguments: "{}" }], replay: null },
+      { text: "batch", toolCalls: [{ id: "t1", name: "tool_a", arguments: "{}" }, { id: "t2", name: "tool_b", arguments: "{}" }], replay: null },
     ]);
     await expect(runStreamingToolLoop(adapter, {}, assistant, controller.signal, hooks)).rejects.toThrow("Generation stopped");
     expect(executed).toEqual(["tool_a"]);
   });
 });
 
-describe("非流式降级(OpenAI 能力)", () => {
-  test("fetch 失败→降级重试同轮成功;makeBody 生效;sink 收到提示", async () => {
+describe("non-stream fallback (OpenAI capability)", () => {
+  test("fetch failure -> fallback retry succeeds; makeBody applied; sink receives hint", async () => {
     const { hooks, events } = hooksFixture();
     const bodies: Array<Record<string, unknown>> = [];
     let fetchCalls = 0;
-    const adapter = baseAdapter([noTools("恢复成功")]);
+    const adapter = baseAdapter([noTools("recovered")]);
     adapter.nonStreamFallback = {
       makeBody: (b) => ({ ...b, stream: false }),
-      connectHint: "\n连接失败重试...",
-      interruptHint: "\n中断重试...",
+      connectHint: "\nConnection failed, retrying...",
+      interruptHint: "\nInterrupted, retrying...",
     };
     adapter.fetchRound = async (requestBody) => {
       bodies.push(requestBody);
@@ -206,13 +206,13 @@ describe("非流式降级(OpenAI 能力)", () => {
       if (fetchCalls === 1) throw new Error("ECONNRESET");
       return okResponse();
     };
-    expect(await runStreamingToolLoop(adapter, { stream: true }, assistant, undefined, hooks)).toBe("恢复成功");
+    expect(await runStreamingToolLoop(adapter, { stream: true }, assistant, undefined, hooks)).toBe("recovered");
     expect(bodies[0]).toEqual({ stream: true });
-    expect(bodies[1]!.stream).toBe(false); // makeBody 覆盖 stream
-    expect(events.some((e) => e.kind === "reasoning_delta" && String(e.text).includes("连接失败重试"))).toBe(true);
+    expect(bodies[1]!.stream).toBe(false); // makeBody overrides stream
+    expect(events.some((e) => e.kind === "reasoning_delta" && String(e.text).includes("Connection failed, retrying"))).toBe(true);
   });
 
-  test("读流中断→降级重试;第二次仍失败则抛出", async () => {
+  test("stream interruption -> fallback retry; throws if second attempt also fails", async () => {
     const { hooks } = hooksFixture();
     const adapter = baseAdapter([noTools("x")]);
     adapter.nonStreamFallback = { makeBody: (b) => b, connectHint: "c", interruptHint: "i" };
@@ -222,7 +222,7 @@ describe("非流式降级(OpenAI 能力)", () => {
     await expect(runStreamingToolLoop(adapter, {}, assistant, undefined, hooks)).rejects.toThrow("stream cut");
   });
 
-  test("无降级能力时 fetch 失败直接抛", async () => {
+  test("throws directly on fetch failure when fallback is unavailable", async () => {
     const { hooks } = hooksFixture();
     const adapter = baseAdapter([noTools("x")]);
     adapter.fetchRound = async () => {
@@ -232,10 +232,10 @@ describe("非流式降级(OpenAI 能力)", () => {
   });
 });
 
-describe("用户级非流式(专题9:助手关闭流式输出)", () => {
+describe("user-level non-streaming (Topic 9: assistant disables streaming)", () => {
   const nsAssistant = { id: "a1", mcpServers: [], streamOutput: false } as never;
 
-  test("每一轮都经 makeNonStreamBody 改造,fetch/read 收到 nonStream=true", async () => {
+  test("transforms every turn via makeNonStreamBody and passes nonStream=true to fetch/read", async () => {
     const { hooks } = hooksFixture();
     const bodies: Array<Record<string, unknown>> = [];
     const flags: Array<boolean | undefined> = [];
@@ -257,7 +257,7 @@ describe("用户级非流式(专题9:助手关闭流式输出)", () => {
     expect(flags.every((f) => f === true)).toBe(true);
   });
 
-  test("用户非流式时不做降级重试:失败直接抛,不产生额外计费请求", async () => {
+  test("does not fallback-retry in user non-stream mode: throws directly without extra billable requests", async () => {
     const { hooks } = hooksFixture();
     const adapter = baseAdapter([noTools("x")]);
     adapter.makeNonStreamBody = (b) => b;
@@ -271,15 +271,15 @@ describe("用户级非流式(专题9:助手关闭流式输出)", () => {
     expect(fetchCalls).toBe(1);
   });
 
-  test("adapter 未声明 makeNonStreamBody 时开关不生效(照常流式)", async () => {
+  test("stays streaming when adapter does not declare makeNonStreamBody", async () => {
     const { hooks } = hooksFixture();
     const bodies: Array<Record<string, unknown>> = [];
-    const adapter = baseAdapter([noTools("流式")]);
+    const adapter = baseAdapter([noTools("streamed")]);
     adapter.fetchRound = async (requestBody, _round, _sig, nonStream) => {
       bodies.push({ ...requestBody, nonStreamFlag: nonStream ?? false });
       return okResponse();
     };
-    expect(await runStreamingToolLoop(adapter, { stream: true }, nsAssistant, undefined, hooks)).toBe("流式");
+    expect(await runStreamingToolLoop(adapter, { stream: true }, nsAssistant, undefined, hooks)).toBe("streamed");
     expect(bodies[0]).toEqual({ stream: true, nonStreamFlag: false });
   });
 });

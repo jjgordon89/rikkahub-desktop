@@ -1,4 +1,4 @@
-// 1-6 回归:数据目录搬家后附件路径修正。
+// 1-6 regression: fix attachment paths after data directory relocation.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,10 +15,10 @@ function entry(id: number, path: string, fileName = `doc${id}.pdf`): StoredFile 
   return { id, path, fileName, mime: "application/pdf", size: 1 };
 }
 
-describe("附件路径搬家修正(1-6)", () => {
-  // 注意:失效路径不能用假盘符(如 Z:\)——Windows 对不存在盘符的 existsSync 会走
-  // SMB 网络解析,偶发阻塞 21s(TCP SYN 重传超时),曾导致本文件测试偶发超时。
-  test("旧路径失效(原目录已不存在)但 basename 在当前 files/ → 改指新路径", () => {
+describe("attachment path relocation fix (1-6)", () => {
+  // Note: do not use a fake drive letter (e.g. Z:\) for missing paths — Windows existsSync
+  // on a nonexistent drive triggers SMB resolution and can block for 21s (TCP SYN timeout).
+  test("stale path (old dir gone) with basename in current files/ -> repoints to new path", () => {
     const dir = makeFilesDir();
     try {
       writeFileSync(join(dir, "7.pdf"), "x");
@@ -30,7 +30,7 @@ describe("附件路径搬家修正(1-6)", () => {
     }
   });
 
-  test("path 为空但 <id><ext> 命中(ext 取自 fileName)→ 修正", () => {
+  test("empty path with matching <id><ext> (ext from fileName) -> fixed", () => {
     const dir = makeFilesDir();
     try {
       writeFileSync(join(dir, "3.pdf"), "x");
@@ -42,7 +42,7 @@ describe("附件路径搬家修正(1-6)", () => {
     }
   });
 
-  test("原路径仍有效 → 不动(用户拷贝而非移动,旧盘还在)", () => {
+  test("original path still valid -> untouched (user copied rather than moved)", () => {
     const dir = makeFilesDir();
     try {
       const livePath = join(dir, "5.pdf");
@@ -55,7 +55,7 @@ describe("附件路径搬家修正(1-6)", () => {
     }
   });
 
-  test("字节确实丢失 → 不改写(读取侧 404 是正确行为)", () => {
+  test("file bytes truly missing -> unchanged (404 on read is expected)", () => {
     const dir = makeFilesDir();
     try {
       const gonePath = join(tmpdir(), "rikka-gone-dir", "9.pdf");

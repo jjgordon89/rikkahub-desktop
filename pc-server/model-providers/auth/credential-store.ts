@@ -1,17 +1,6 @@
-// model-providers/auth/credential-store.ts — pi-ai CredentialStore 契约在宿主 state 上的实现。
-// 纪律(方案 §2.4):
-//   1. modify 是唯一写路径,pi Models.getAuth 的读-改-写(刷新窗口内锁内二次校验)跑在
-//      这里的 per-provider 串行队列上——同一 provider 的并发请求不会双刷被轮换的 refresh token。
-//   2. 写凭证 = 读 state → 生成新 providers 数组 → updateSettings 一次性原子落盘,
-//      永远不做「先内存改、后落盘」的两步态(崩在窗口内不会留半写状态)。
-//   3. mutate 回调可能做网络刷新(resolve.ts 在锁内跑 oauth.refresh),故队列是 async 的,
-//      不锁 state 全局、只锁 (providerId) 粒度——不同供应商互不影响。
-//
-// 键值口径:pi 侧以「pi 内置 provider id」为键(resolveProviderAuth / Models.getAuth 传的
-// 是 flow.piProviderId,如 openai-codex),宿主 state 以「宿主 provider id」(预置固定 UUID)
-// 存行。两者经 findProvider 双向桥接:直查宿主 id → 兜底按 piProviderId→flow→已登录行 反查。
-// 关键:写路径(commitCredential)锁的是「找到的那行的宿主 id」,不是传入的 pi id,
-// 否则预置供应商(宿主 id ≠ pi id)的刷新回写会因 p.id !== providerId 全部失配而丢。
+// model-providers/auth/credential-store.ts — Host state implementation of pi-ai CredentialStore (§2.4).
+// Serializes per-provider read-modify-write refreshes, persists atomically via updateSettings,
+// and bridges pi built-in provider IDs to host preset UUIDs via findProvider.
 
 import type { OAuthCredential } from "../../../pi/packages/ai/src/auth/types.ts";
 import { updateSettings } from "../../app-config";
@@ -33,16 +22,12 @@ export interface CredentialStore {
   delete(providerId: string, options?: { signal?: AbortSignal }): Promise<void>;
 }
 
-// per-provider 串行队列。Value 是队尾 promise;新任务链接其上,严格 FIFO。
-// 键就用传入的 providerId。两条轨都用 pi 内置 id 作键(宿主聊天轨 resolve.ts 构造
-// { id: flow.piProviderId };pi 轨 getAuth 传 model.provider,同为 pi 内置 id),故同一
-// 供应商的并发读-改-写天然走同一条队列。宿主 UUID 只在登录 commit 时被 findProvider
-// 直查命中,不参与并发收敛——不要依赖两种 id 各有一条队列来"隔离"。
+// Per-provider FIFO async lock queue keyed by providerId.
 const tails = new Map<string, Promise<void>>();
 
 function enqueue<T>(providerId: string, run: () => Promise<T>): Promise<T> {
   const prev = tails.get(providerId) ?? Promise.resolve();
-  const next = prev.then(run, run); // 前序失败不阻断后续
+  const next = prev.then(run, run); // prior failure does not block next
   tails.set(
     providerId,
     next.then(
@@ -54,13 +39,13 @@ function enqueue<T>(providerId: string, run: () => Promise<T>): Promise<T> {
 }
 
 function findProvider(providerId: string): Provider | undefined {
-  // state 可能未初始化(pi 引擎测试 / 纯工具调用场景)——安全回落 undefined。
+  // Safe fallback if state is not initialized (e.g. unit tests).
   const providers = state?.settings?.providers;
   if (!providers) return undefined;
-  // 直查宿主 id(登录 commit、宿主侧 logout/delete 走这条)。
+  // Direct lookup by host provider id.
   const direct = providers.find((p) => p.id === providerId);
   if (direct) return direct;
-  // 反查:传入的是 pi 内置 provider id → 经 flow 登记表 → 找已登录该 flow 的行。
+  // Reverse lookup: pi built-in provider id -> flow registry -> signed-in row.
   const flowEntry = Object.values(OAUTH_FLOWS).find((f) => f.piProviderId === providerId);
   if (!flowEntry) return undefined;
   return providers.find((p) => p.oauth?.flow === flowEntry.id);
@@ -72,9 +57,7 @@ function readCredential(providerId: string): Credential | undefined {
   return provider.oauth.credential as unknown as Credential;
 }
 
-/** CAS 落盘:mutate 期间 provider 行可能已被别处改写(登录/注销/POST 保存),refresh
- *  指纹相验——若行内 refresh 已不是我们 mutate 时的起点,说明有并发写赢了,本次写丢弃。
- *  返回是否真正落盘。锁定行用 findProvider 解析出的宿主 id,与传入的 pi id 解耦。 */
+/** CAS commit: verify refresh fingerprint before persisting so concurrent writes are not clobbered. */
 function commitCredential(providerId: string, expectRefresh: string | undefined, next: Credential | undefined): boolean {
   const target = findProvider(providerId);
   if (!target) return false;
@@ -83,9 +66,7 @@ function commitCredential(providerId: string, expectRefresh: string | undefined,
   const providers = state.settings.providers.map((p): Provider => {
     if (p.id !== target.id) return p;
     if (next === undefined) {
-      // 删凭证 = 登出(refresh 被拒等 terminal 路径)。authMode 保持 "oauth"——订阅供应商是
-      // OAuth-only 形态,与 login.ts logoutProvider 同一口径;拨成 apiKey 会让前端认不出
-      // 订阅卡片、startLogin 拒绝再登录。enabled 由调用方决定,这里不动。
+      // Clearing credentials keeps authMode="oauth" (subscription providers are OAuth-only).
       const rest = { ...p };
       delete rest.oauth;
       return rest;
@@ -95,7 +76,7 @@ function commitCredential(providerId: string, expectRefresh: string | undefined,
       authMode: "oauth" as const,
       enabled: true,
       oauth: {
-        // flow 已在行上(登录时写入),这里只换凭证;理论上 p.oauth 必存在(readCredential 读过)。
+        // flow is already on the row; only replace credentials.
         flow: p.oauth?.flow ?? target.oauth?.flow ?? "openai-codex",
         credential: next as unknown as Record<string, import("../../foundation/types").JsonValue>,
         signedInAt: p.oauth?.signedInAt ?? Date.now(),
@@ -114,8 +95,7 @@ export function createPiCredentialStore(): CredentialStore {
     },
 
     async list() {
-      // pi 消费方(ModelRuntime storedProviders / getProviderAuthStatus)以 pi 内置 id 为键,
-      // 与 read/modify 的键口径一致——报宿主 UUID 会让 pi 认为「有凭证但不知道是谁的」。
+      // Key by pi built-in provider id to match read/modify.
       return (state?.settings?.providers ?? [])
         .filter((p) => p.oauth != null)
         .map((p) => ({ providerId: OAUTH_FLOWS[p.oauth!.flow]?.piProviderId ?? p.id, type: "oauth" as const }));
@@ -134,11 +114,11 @@ export function createPiCredentialStore(): CredentialStore {
           reportError("provider", "warn", `OAuth credential modify failed for ${providerId}`, error, "oauth_modify_failed", { providerId });
           throw error;
         }
-        // 回调返回 undefined = 不改动(另一次请求已刷新/已注销),直接返回当前。
+        // Callback returned undefined -> no change; return current.
         if (next === undefined) return readCredential(providerId);
         const ok = commitCredential(providerId, expectRefresh, next);
         if (!ok) {
-          // CAS 失败:行已被并发写改写。返回当前实际凭证,让调用方基于新事实再决策。
+          // CAS failed due to concurrent write; return current credentials.
           return readCredential(providerId);
         }
         return next;

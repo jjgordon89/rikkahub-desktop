@@ -1,7 +1,7 @@
-// persistence/provider-reorder-v2-migration.test.ts — 2.0.0-preview-v4 二次重排+改名+下架
-// 的行为锁(用户拍板 2026-09-26)。锁五条:①老用户(仅 1.1.1 标记)启动即得新顺序,双标记
-// 齐全;②改名只认旧默认名,用户自定义名不动;③硅基流动原样保留(2026-10-22 恢复预置,下架清单已清空,凭据永不静默删);
-//④幂等:重跑不再变序;⑤备份恢复形态(双标记已种,import.ts R4-1)不重排 builtin 顺序。
+// persistence/provider-reorder-v2-migration.test.ts — 2.0.0-preview-v4 reorder + rename + delist
+// behavior lock (2026-09-26). Locks 5 invariants: 1) legacy users (only 1.1.1 flag) get new order + both flags;
+// 2) renames only match old default names, leaving custom names untouched; 3) SiliconFlow preserved (restored as preset 2026-10-22);
+// 4) idempotent on re-run; 5) backup restore (both flags set, import.ts R4-1) preserves builtin order.
 
 import { describe, expect, test } from "bun:test";
 import { normalizeState, PROVIDER_REORDER_MIGRATION, PROVIDER_REORDER_MIGRATION_V2 } from "./state-load";
@@ -20,7 +20,7 @@ const SILICONFLOW = "56a94d29-c88b-41c5-8e09-38a7612d6cf8";
 
 const row = (id: string, name: string, apiKey = "") => ({ id, name, apiKey }) as any;
 
-/** v2 迁移前的老用户形态:1.1.1 标记在场,providers 乱序混着旧名(含硅基流动)。 */
+/** Pre-v2 legacy user state: 1.1.1 flag set, providers out of order with old names (including SiliconFlow). */
 function legacyState() {
   return {
     appliedMigrations: [PROVIDER_REORDER_MIGRATION],
@@ -43,8 +43,8 @@ function legacyState() {
   } as any;
 }
 
-describe("2.0.0-preview-v4 预置供应商重排迁移", () => {
-  test("老用户启动即得新顺序+新名,双标记齐全", () => {
+describe("2.0.0-preview-v4 preset provider reorder migration", () => {
+  test("legacy user gets new order + new names + both flags on startup", () => {
     const state = normalizeState(legacyState());
     const ids = state.settings.providers.map((p) => p.id);
     const idx = (id: string) => ids.indexOf(id);
@@ -52,38 +52,38 @@ describe("2.0.0-preview-v4 预置供应商重排迁移", () => {
     expect(idx(NA_API)).toBeLessThan(idx(DEEPSEEK));
     expect(idx(DEEPSEEK)).toBeLessThan(idx(ZHIPU));
     expect(idx(ZHIPU)).toBeLessThan(idx(MOONSHOT));
-    // Kimi Code 订阅贴月之暗面(锚点归位,排序沉尾后须拉回)。
+    // Kimi Code subscription anchored next to Moonshot.
     expect(idx(KIMI_CODE)).toBe(idx(MOONSHOT) + 1);
     expect(idx(HUNYUAN)).toBeLessThan(idx(MINIMAX));
     expect(idx(MINIMAX)).toBeLessThan(idx(MIMO));
-    // Copilot 订阅贴 Vercel(新锚点)。
+    // Copilot subscription anchored next to Vercel.
     expect(state.settings.providers[idx(VERCEL) + 1]?.id).toBe(COPILOT);
-    // 改名生效。
+    // Renames applied.
     const nameOf = (id: string) => state.settings.providers.find((p) => p.id === id)?.name;
     expect(nameOf(ZHIPU)).toBe("智谱");
     expect(nameOf(VERCEL)).toBe("Vercel");
     expect(nameOf(COPILOT)).toBe("Copilot");
-    // 硅基流动已恢复预置、下架清单为空:原样保留;新标记写入且不冲掉旧标记。
+    // SiliconFlow restored as preset (delist empty): preserved; new flag written without clearing old flag.
     expect(ids).toContain(SILICONFLOW);
     expect(state.appliedMigrations).toContain(PROVIDER_REORDER_MIGRATION);
     expect(state.appliedMigrations).toContain(PROVIDER_REORDER_MIGRATION_V2);
   });
 
-  test("改名不越权:用户自定义过的名字一字不动", () => {
+  test("renames do not overwrite user-customized names", () => {
     const state = normalizeState({
       ...legacyState(),
       settings: {
         ...legacyState().settings,
-        providers: [row(ZHIPU, "我的智谱中转"), row(VERCEL, "我的网关"), row(COPILOT, "我的Copilot")],
+        providers: [row(ZHIPU, "My Zhipu Relay"), row(VERCEL, "My Gateway"), row(COPILOT, "My Copilot")],
       },
     });
     const names = state.settings.providers.map((p) => p.name);
-    expect(names).toContain("我的智谱中转");
-    expect(names).toContain("我的网关");
-    expect(names).toContain("我的Copilot");
+    expect(names).toContain("My Zhipu Relay");
+    expect(names).toContain("My Gateway");
+    expect(names).toContain("My Copilot");
   });
 
-  test("硅基流动配过 key 的保留(凭据永不静默删)", () => {
+  test("SiliconFlow with configured key is preserved (credentials never silently deleted)", () => {
     const state = normalizeState({
       ...legacyState(),
       settings: {
@@ -94,14 +94,14 @@ describe("2.0.0-preview-v4 预置供应商重排迁移", () => {
     expect(state.settings.providers.some((p) => p.id === SILICONFLOW && p.apiKey === "sk-keep")).toBe(true);
   });
 
-  test("幂等:迁移后再跑一遍 normalize,顺序与标记不再变化", () => {
+  test("idempotent: re-running normalize keeps order and flags unchanged", () => {
     const once = normalizeState(legacyState());
     const twice = normalizeState(structuredClone(once) as any);
     expect(twice.settings.providers.map((p) => p.id)).toEqual(once.settings.providers.map((p) => p.id));
     expect((twice.appliedMigrations ?? []).filter((m) => m === PROVIDER_REORDER_MIGRATION_V2)).toHaveLength(1);
   });
 
-  test("备份恢复形态(双标记已种,R4-1):不重排 builtin 顺序,改名仍自愈", () => {
+  test("backup restore (both flags set, R4-1): preserves builtin order, still heals display names", () => {
     const state = normalizeState({
       appliedMigrations: [PROVIDER_REORDER_MIGRATION, PROVIDER_REORDER_MIGRATION_V2],
       settings: {
@@ -110,13 +110,13 @@ describe("2.0.0-preview-v4 预置供应商重排迁移", () => {
       },
     } as any);
     const ids = state.settings.providers.map((p) => p.id);
-    // 用户备份里的顺序原样保留(钠API 仍在 DeepSeek 之后,未被拉到前面)。
+    // Order from user backup is preserved (Na API stays after DeepSeek).
     expect(ids.indexOf(DEEPSEEK)).toBeLessThan(ids.indexOf(NA_API));
-    // 显示名无条件自愈(改名不走标记)。
+    // Display names heal unconditionally (independent of migration flags).
     expect(state.settings.providers.find((p) => p.id === ZHIPU)?.name).toBe("智谱");
   });
 
-  test("全新状态:出厂清单即最终顺序(排序+锚点归位收敛到 defaultProviders 序)", () => {
+  test("fresh state: factory list matches final defaultProviders order", () => {
     const state = normalizeState({ settings: { providers: [], assistants: [] } as any } as any);
     expect(state.settings.providers.map((p) => p.name)).toEqual([
       "RikkaHub",

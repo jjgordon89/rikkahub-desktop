@@ -1,8 +1,4 @@
-// C1(专题11复查):Claude prompt caching 契约测试——移植安卓 ClaudeProviderPromptCacheTest。
-// 复查文档曾断言"PC 全库无 cache_control",实为误判:实现自 V1.0.0 起就在(orchestrator 顶层
-// 断点 + message-builder 三个块级断点),但 PC 侧一直没有对应回归测试,契约无锁。本文件
-// 按安卓测试用例逐条锁定:开关关=零标记;开=system 末块/tools 末项/倒数第二条真实 user
-// 消息末块;5m 默认不发 ttl,1h 显式发;tool_result 消息不算真实 user 消息。
+// Claude prompt caching contract tests (ported from Android ClaudeProviderPromptCacheTest).
 import { describe, expect, test } from "bun:test";
 
 import {
@@ -39,14 +35,14 @@ function cacheMarks(blocks: any[]): any[] {
 }
 
 describe("claudeCacheControlEphemeral", () => {
-  test("5m 是 API 默认值,不发 ttl;1h 显式发", () => {
+  test("omits ttl for default 5m and sends explicit ttl for 1h", () => {
     expect(claudeCacheControlEphemeral(cachingOn)).toEqual({ type: "ephemeral" });
     expect(claudeCacheControlEphemeral(cachingOn1h)).toEqual({ type: "ephemeral", ttl: "1h" });
   });
 });
 
 describe("promptCaching=false", () => {
-  test("system/tools/messages 任何位置都不出现 cache_control", () => {
+  test("emits no cache_control when disabled", () => {
     const system = claudeSystemContent("sys", cachingOff) as any[];
     expect(cacheMarks(system)).toEqual([null]);
     const toolList = claudeToolsFromOpenAiTools(tools, cachingOff) as any[];
@@ -62,21 +58,21 @@ describe("promptCaching=false", () => {
 });
 
 describe("promptCaching=true", () => {
-  test("system 末块与 tools 末项带 ephemeral 且默认无 ttl", () => {
+  test("marks last system block and last tool with ephemeral (no ttl by default)", () => {
     const system = claudeSystemContent("sys", cachingOn) as any[];
     expect(system[system.length - 1].cache_control).toEqual({ type: "ephemeral" });
     const toolList = claudeToolsFromOpenAiTools(tools, cachingOn) as any[];
     expect(cacheMarks(toolList)).toEqual([null, { type: "ephemeral" }]);
   });
 
-  test("无 system prompt 时返回 undefined,tools 断点不受影响", () => {
+  test("returns undefined for empty system prompt without affecting tools breakpoint", () => {
     expect(claudeSystemContent("", cachingOn)).toBeUndefined();
     expect(claudeSystemContent("   ", cachingOn)).toBeUndefined();
     const toolList = claudeToolsFromOpenAiTools(tools, cachingOn) as any[];
     expect(toolList[toolList.length - 1].cache_control).toEqual({ type: "ephemeral" });
   });
 
-  test("TTL 1h 时三类断点都带 ttl", () => {
+  test("includes ttl on all three breakpoints when TTL is 1h", () => {
     const system = claudeSystemContent("sys", cachingOn1h) as any[];
     expect(system[system.length - 1].cache_control).toEqual({ type: "ephemeral", ttl: "1h" });
     const toolList = claudeToolsFromOpenAiTools(tools, cachingOn1h) as any[];
@@ -92,7 +88,7 @@ describe("promptCaching=true", () => {
     });
   });
 
-  test("断点落在倒数第二条真实 user 消息的末块,最后一条不打", () => {
+  test("places breakpoint on second-to-last real user message", () => {
     const messages = claudeMessagesFromApiMessages(
       [userMsg("q1"), assistantMsg("a1"), userMsg("q2"), assistantMsg("a2"), userMsg("q3")],
       cachingOn,
@@ -108,13 +104,13 @@ describe("promptCaching=true", () => {
     }
   });
 
-  test("只有一条真实 user 消息时 messages 里不打任何断点", () => {
+  test("places no message breakpoint when only one real user message exists", () => {
     const messages = claudeMessagesFromApiMessages([userMsg("q1")], cachingOn);
     expect(cacheMarks(messages[0].content)).toEqual([null]);
   });
 
-  test("tool_result 消息不算真实 user 消息(不吃断点也不参与计数)", () => {
-    // q1 -> assistant(带工具轮) -> tool_result -> q2:真实 user 只有 q1/q2,断点应在 q1
+  test("excludes tool_result messages from real user message count", () => {
+    // q1 -> assistant(tool_use) -> tool_result -> q2: real users are q1/q2, breakpoint goes on q1
     const messages = claudeMessagesFromApiMessages(
       [userMsg("q1"), assistantMsg("a1"), toolMsg("call_1"), userMsg("q2")],
       cachingOn,

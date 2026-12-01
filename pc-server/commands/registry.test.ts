@@ -1,18 +1,18 @@
-// commands/registry.test.ts — 指令注册表可用性矩阵解析
+// commands/registry.test.ts — Command registry availability matrix resolution
 import { describe, expect, test } from "bun:test";
 
 import { COMMAND_REGISTRY, resolveAvailableCommands } from "./registry";
 
-describe("指令注册表:定义形状约束", () => {
-  test("指令名全局唯一且为小写英文(用户输入的 /name,不翻译)", () => {
+describe("command registry: definition shape constraints", () => {
+  test("command names are globally unique lowercase English (/name input, not localized)", () => {
     const names = COMMAND_REGISTRY.map((c) => c.name);
     expect(new Set(names).size).toBe(names.length);
     for (const name of names) expect(name).toMatch(/^[a-z][a-z0-9-]*$/);
   });
 });
 
-describe("可用性矩阵解析(白名单缺省禁用)", () => {
-  test("对话模式(chat):/compact, /plan, /build 可用", () => {
+describe("availability matrix resolution (allowlist, disabled by default)", () => {
+  test("chat mode: /compact, /plan, /build are available", () => {
     const commands = resolveAvailableCommands("chat");
     const names = commands.map((c) => c.name);
     expect(names).toContain("compact");
@@ -20,19 +20,19 @@ describe("可用性矩阵解析(白名单缺省禁用)", () => {
     expect(names).toContain("build");
   });
 
-  test("pi 工作区:/compact, /plan, /build 可用", () => {
+  test("pi workspace: /compact, /plan, /build are available", () => {
     const names = resolveAvailableCommands("pi").map((c) => c.name);
     expect(names).toContain("compact");
     expect(names).toContain("plan");
     expect(names).toContain("build");
   });
 
-  test("矩阵未声明的引擎缺省禁用(dsh/codex 未点亮)", () => {
+  test("engines not declared in the matrix are disabled by default (dsh/codex not enabled)", () => {
     expect(resolveAvailableCommands("dsh")).toEqual([]);
     expect(resolveAvailableCommands("codex")).toEqual([]);
   });
 
-  test("开放枚举:未来任意新引擎 kind 缺省禁用,强制显式评估绑定", () => {
+  test("open enum: any future engine kind is disabled by default, requiring explicit opt-in", () => {
     expect(resolveAvailableCommands("some-future-engine")).toEqual([]);
   });
 });

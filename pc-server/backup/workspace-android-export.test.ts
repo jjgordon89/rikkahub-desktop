@@ -1,4 +1,4 @@
-// backup/workspace-android-export.test.ts — §9.1B 导出适配层单测（纯函数）。
+// backup/workspace-android-export.test.ts — §9.1B export adapter unit tests (pure functions).
 
 import { describe, expect, test } from "bun:test";
 import { adaptWorkspaceToolPartForAndroid } from "./workspace-android-export";
@@ -20,7 +20,7 @@ function contentOf(adapted: Record<string, unknown>): Record<string, unknown> {
 }
 
 describe("adaptWorkspaceToolPartForAndroid", () => {
-  test("read → workspace_read_file,输出包 {path,text}", () => {
+  test("read -> workspace_read_file, wraps output as {path,text}", () => {
     const adapted = adaptWorkspaceToolPartForAndroid(
       part("read", { path: "src/a.ts", offset: 3 }, [{ type: "text", text: "line1\nline2" }]),
     );
@@ -28,7 +28,7 @@ describe("adaptWorkspaceToolPartForAndroid", () => {
     expect(contentOf(adapted)).toEqual({ path: "src/a.ts", text: "line1\nline2" });
   });
 
-  test("write → workspace_write_file,入参 content 改名 text", () => {
+  test("write -> workspace_write_file, renames content arg to text", () => {
     const adapted = adaptWorkspaceToolPartForAndroid(
       part("write", { path: "b.md", content: "hello" }, [{ type: "text", text: "File written" }]),
     );
@@ -37,7 +37,7 @@ describe("adaptWorkspaceToolPartForAndroid", () => {
     expect(contentOf(adapted)).toEqual({ path: "b.md" });
   });
 
-  test("edit → workspace_edit_file,diff 平铺进 output[0].metadata(安卓 DiffMetadata)", () => {
+  test("edit -> workspace_edit_file, flattens diff into output[0].metadata (Android DiffMetadata)", () => {
     const adapted = adaptWorkspaceToolPartForAndroid(
       part("edit", { path: "c.py", edits: [{ oldText: "a", newText: "b" }] }, [{
         type: "text",
@@ -52,7 +52,7 @@ describe("adaptWorkspaceToolPartForAndroid", () => {
     expect(JSON.parse(output[0].text)).toEqual({ path: "c.py", replacements: 1 });
   });
 
-  test("edit 多组 edits 不硬凑 old_text/new_text", () => {
+  test("edit with multiple edits does not force old_text/new_text", () => {
     const adapted = adaptWorkspaceToolPartForAndroid(
       part("edit", { path: "d.ts", edits: [{ oldText: "a", newText: "b" }, { oldText: "c", newText: "d" }] }, [
         { type: "text", text: "edited" },
@@ -62,7 +62,7 @@ describe("adaptWorkspaceToolPartForAndroid", () => {
     expect(contentOf(adapted).replacements).toBe(2);
   });
 
-  test("bash 成功 → workspace_shell,content 含 exitCode/stdout", () => {
+  test("bash success -> workspace_shell, content includes exitCode/stdout", () => {
     const adapted = adaptWorkspaceToolPartForAndroid(
       part("bash", { command: "ls" }, [{
         type: "text",
@@ -74,7 +74,7 @@ describe("adaptWorkspaceToolPartForAndroid", () => {
     expect(contentOf(adapted)).toEqual({ exitCode: 0, stdout: "a.txt\nb.txt", stderr: "", timedOut: false });
   });
 
-  test("bash 失败 → 从报错状态行反解 exitCode/timedOut", () => {
+  test("bash failure -> parses exitCode/timedOut from error status line", () => {
     const failed = adaptWorkspaceToolPartForAndroid(
       part("bash", { command: "make" }, [{ error: "build broke\n\nCommand exited with code 2" }]),
     );
@@ -86,7 +86,7 @@ describe("adaptWorkspaceToolPartForAndroid", () => {
     expect(contentOf(timedOut).exitCode).toBeUndefined();
   });
 
-  test("read 失败载荷不映射(留 wrap 兜底);未执行仅改名", () => {
+  test("read failure payload is not mapped (left to wrap fallback); unexecuted calls only rename", () => {
     const failed = adaptWorkspaceToolPartForAndroid(part("read", { path: "x" }, [{ error: "not found" }]));
     expect(failed.toolName).toBe("workspace_read_file");
     expect(failed.output).toEqual([{ error: "not found" }]);
@@ -95,7 +95,7 @@ describe("adaptWorkspaceToolPartForAndroid", () => {
     expect(pending.output).toEqual([]);
   });
 
-  test("非工作区工具与已是安卓名的 part 原样返回", () => {
+  test("non-workspace tools and parts already using Android names are returned as-is", () => {
     const mcp = part("mcp__srv__fetch", { url: "http://x" });
     expect(adaptWorkspaceToolPartForAndroid(mcp)).toBe(mcp);
     const androidNative = part("workspace_shell", { command: "ls" }, [{ type: "text", text: "{}" }]);

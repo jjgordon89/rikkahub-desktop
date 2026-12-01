@@ -1,47 +1,25 @@
-// pi-engine/context-encoder.ts — DB 会话历史 → pi 引擎上下文灌注(P7 会话数据统一)
+// pi-engine/context-encoder.ts — DB conversation history -> pi engine context seeding (P7)
 //
-// 定位:SQLite 是两种模式共用的唯一事实源。每轮把"UI 可见的选中路径历史"经
-// message-enrichment 富化(模板/提醒/注入/截断)后,确定性重建为 pi 引擎消息,
-// 灌入 SessionManager.inMemory(),由 createAgentSession 在构造点消费
-// (sdk.ts:188 buildSessionContext,与 jsonl 恢复走同一内部路径)。UI 编辑/重生成/
-// fork 从此真正改写引擎记忆——所见即所记,双表征的"引擎只追加、UI 可截断"容忍
-// 分叉消失。
+// SQLite is the single source of truth for both modes. Each turn deterministically rebuilds
+// the enriched UI history into pi SessionManager.inMemory() entries so UI edits/regens/forks
+// directly rewrite engine memory.
 //
-// 富化与保真的接缝(P8/P9):模板渲染会改变文本长度,fidelity 注解的 len 按原始 parts
-// 记录——takeText 的 charOffset + len > full.length 判定会让整行自动退化 legacy,
-// 剥 thinking 后重放。这是设计内行为(编辑即退化),不是缺陷。P9 起合成消息(提醒/
-// 注入)随富化全序列灌进本编码器(orchestrator 把 EnrichResult.messages 整列传入,
-// syntheticIds 标出合成行):它们只有 USER/ASSISTANT 两种 role,现有路径全覆盖
-// (USER→encodeUser,ASSISTANT 无注解→legacy),零特判;但 synthetic 行不进
-// entryIdsByMessageId(压缩切点反查按 DB 消息 id 说话)也不进 degradedMessageIds
-// (legacy 是合成行唯一可走的路径,非"用户编辑过")。合成行恒在压缩切点之后——
-// 富化层的 windowStartMessageId 窗口锚保证(orchestrator 以 effectiveEngineCompaction
-// 的切点为锚),永不进被 appendCompaction 摘要吸收的旧历史。
+// Enrichment & fidelity seam (P8/P9): if template rendering alters text length, fidelity len
+// mismatch cleanly degrades the row to legacy (strips thinking). Synthetic rows (reminders/injections)
+// encode via normal USER/ASSISTANT paths but are excluded from entryIdsByMessageId and degradedMessageIds.
 //
-// 确定性=缓存稳定性(§4.8 硬约束):同一历史两次编码逐字节一致(单测锁定)。所有输入
-// 均来自行级数据(parts/annotations/createdAt/modelId),不掺时钟与随机数;附件文本化
-// 复用生成入口同一母本(piPromptInputFromParts→contentPartsForApi,OCR 在 part
-// metadata,函数纯)。模型切换会改历史用户消息的图片降级口径→前缀变化=一次性破缓存,
-// 与聊天引擎同语义,接受。
+// Determinism = cache stability: encoding the same history twice is byte-identical.
+// Uses only row-level data (no clocks/randomness) and shares piPromptInputFromParts.
 //
-// 保真来源(P7 桥捕获,annotations["pi-fidelity"]):
-// - 引擎消息分组:msg 序号数组,每条 = 块序列(parts 是合并视图——连续同类增量并入
-//   同一 part,且跨引擎消息的相邻同类文本也会并入;块 len 把合并文本按字符游标切回原块);
-// - 思维链签名:sig/redacted 逐块回填(Anthropic 签名/redacted 加密载荷,跨轮重放必需);
-// - api/provider/model:AssistantMessage 必填元数据,用捕获值而非占位符。
-// 自校验退化:块与 part 对不上(用户编辑过历史/存量 P2-P6 行无注解)→ 该行走 legacy
-// 路径——剥 thinking(编辑即签名失效,剥净是唯一合法重放)+ 启发式分组(连续 tool part
-// 段结束遇非 tool part 即断消息),一次性缓存冷,UI 历史零损失。
+// Fidelity annotations (annotations["pi-fidelity"]) capture message grouping, thinking signatures,
+// and api/provider/model metadata. On mismatch or missing annotation, rows degrade to legacy
+// (strip thinking + heuristic tool-run grouping).
 //
-// 工具结果反向(与捕获侧一一对应,event-bridge.ts mapPiToolResult 的逆):
-// - {error} 载荷 → isError:true + 单 text(桥存的就是 pi 错误 content 原文);
-// - app 通道(首条目 metadata.pi.src==="app",通用工具实体化产物)→ content =
-//   openAiToolOutput(entries) 单 text 再计算(general-tools.ts toGeneralPiToolResult
-//   同源;format.ts openAiToolOutput 对已存单 text 幂等);
-// - 逐字通道(工作区工具)→ text 原样 / data: 图解回 ImageContent(字节无损);
-//   "空 text 仅携 metadata"载体条目跳过(桥无 text 条目时补的 metadata 挂载点);
-// - 工具卡无输出无错误(中断残留)→ 合成 isError 占位,保证 toolCall/toolResult 配对
-//   (provider 拒绝无结果的调用)。
+// Reverse tool-result mapping (inverse of event-bridge.ts mapPiToolResult):
+// - {error} payload -> isError:true + single text;
+// - app channel (metadata.pi.src === "app") -> recompute openAiToolOutput(entries);
+// - verbatim channel (workspace tools) -> text as-is / data: image decoded to ImageContent;
+// - empty/interrupted tool card -> synthesize isError placeholder so toolCall/toolResult stay paired.
 
 import type { SessionManager } from "../../pi/packages/coding-agent/src/core/session-manager.ts";
 import type {
@@ -59,7 +37,7 @@ import { UNRESOLVED_TOOL_RESULT_TEXT, openAiToolOutput } from "../tools/format";
 import { parseDataUrl } from "../inference-engine/message-builder";
 import { piPromptInputFromParts } from "./attachments";
 
-// ----- 保真注解读取 -----
+// ----- Fidelity annotation parsing -----
 
 interface FidelityBlock {
   type: string;
@@ -105,7 +83,7 @@ function fidelityOf(message: Message): FidelityAnnotation | null {
   return null;
 }
 
-// ----- 工具卡 → toolCall / toolResult -----
+// ----- Tool card -> toolCall / toolResult -----
 
 type ToolPartView = Extract<MessagePart, { type: "tool" }>;
 
@@ -137,21 +115,21 @@ function isAppChannel(output: ToolOutputEntry[]): boolean {
   );
 }
 
-/** 逐字通道:桥 mapPiToolContent 的逆——text 原样、data: 图解回字节。 */
+/** Verbatim channel (inverse of mapPiToolContent): text as-is, data: image decoded to bytes. */
 function verbatimContent(output: ToolOutputEntry[]): (TextContent | ImageContent)[] {
   const content: (TextContent | ImageContent)[] = [];
   for (const entry of output) {
     if (!isRecord(entry)) continue;
     if (entry.type === "text") {
       const text = String(entry.text ?? "");
-      if (!text && entry.metadata) continue; // 空 text 载体条目(桥的 metadata 挂载点)
+      if (!text && entry.metadata) continue; // Empty text carrier entry (metadata anchor)
       content.push({ type: "text", text });
       continue;
     }
     if (entry.type === "image") {
       const url = String(entry.url ?? "");
       const parsed = parseDataUrl(url);
-      // 逐字通道图片恒为 data:(mapPiToolContent 产物);非 data 视为异常存档,占位降级。
+      // Verbatim images are always data: URIs; fallback to placeholder if malformed.
       if (parsed) content.push({ type: "image", data: parsed.data, mimeType: parsed.mime });
       else if (url) content.push({ type: "text", text: `[Image: ${url}]` });
     }
@@ -173,8 +151,7 @@ function toolResultOf(part: ToolPartView, timestamp: number): ToolResultMessage 
     };
   }
   if (!output.length) {
-    // 中断残留:有调用无结果。合成确定性占位保证配对(与 pi 中断轮自身的补录语义等价)。
-    // 文案常量与聊天引擎的 toolResultTextForApi 同源——两引擎回灌模型的表述必须一致。
+    // Interrupted call with no result: synthesize deterministic placeholder matching chat engine.
     return {
       role: "toolResult",
       toolCallId: part.toolCallId,
@@ -197,7 +174,7 @@ function toolResultOf(part: ToolPartView, timestamp: number): ToolResultMessage 
   };
 }
 
-// ----- assistant 行 → 引擎消息序列 -----
+// ----- Assistant row -> engine message sequence -----
 
 function zeroUsage(): Usage {
   return {
@@ -215,8 +192,7 @@ function timestampOf(message: Message): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-/** 保真解码:块序列驱动字符游标切分合并 parts。任何不吻合(编辑过/结构漂移)返回 null
- *  交给 legacy。游标设计天然处理"跨引擎消息的文本并入同一 part"(len 精确切割)。 */
+/** Fidelity decode: slice merged parts by block lengths. Returns null on any mismatch to fall back to legacy. */
 function decodeWithFidelity(message: Message, fidelity: FidelityAnnotation): PiAgentMessage[] | null {
   const parts = message.parts.filter(
     (part): part is MessagePart => isRecord(part) && (part.type === "reasoning" || part.type === "text" || part.type === "tool"),
@@ -225,7 +201,7 @@ function decodeWithFidelity(message: Message, fidelity: FidelityAnnotation): PiA
   let charOffset = 0;
 
   const takeText = (kind: "reasoning" | "text", len: number): string | null => {
-    if (len === 0) return ""; // redacted/空块不消耗 part(redacted 思维链无增量,无对应 part)
+    if (len === 0) return ""; // redacted/empty block consumes no part
     while (partIndex < parts.length) {
       const part = parts[partIndex]!;
       if (part.type !== kind) return null;
@@ -285,7 +261,7 @@ function decodeWithFidelity(message: Message, fidelity: FidelityAnnotation): PiA
         });
         toolParts.push(toolPart);
       } else {
-        return null; // 未知块类型:注解来自更新版本,宁可退化不猜
+        return null; // Unknown block type: degrade safely rather than guessing
       }
     }
     out.push({
@@ -300,7 +276,7 @@ function decodeWithFidelity(message: Message, fidelity: FidelityAnnotation): PiA
     });
     for (const toolPart of toolParts) out.push(toolResultOf(toolPart, timestamp));
   }
-  // 剩余未消费的实质内容 = 注解之外新增/改动过 → 整行退化
+  // Unconsumed non-empty content indicates edits -> degrade whole row
   while (partIndex < parts.length) {
     const part = parts[partIndex]!;
     if (part.type === "tool") return null;
@@ -312,9 +288,7 @@ function decodeWithFidelity(message: Message, fidelity: FidelityAnnotation): PiA
   return out;
 }
 
-/** legacy 路径:无注解(P2-P6 存量)或注解失配(编辑过)。剥 thinking(无签名不可复签,
- *  剥净是唯一合法重放),启发式分组:连续 tool part 段结束后遇到非 tool part 即断消息
- *  (provider 通例:toolCall 恒收尾 assistant 消息)。 */
+/** Legacy path (no annotation or mismatch): strip thinking and heuristically split after tool runs. */
 function decodeLegacy(message: Message, fallbackModel: Model): PiAgentMessage[] {
   const timestamp = timestampOf(message);
   const groups: Array<{ texts: string[]; toolParts: ToolPartView[] }> = [];
@@ -327,7 +301,7 @@ function decodeLegacy(message: Message, fallbackModel: Model): PiAgentMessage[] 
       sawTool = true;
       continue;
     }
-    if (part.type !== "text") continue; // reasoning 剥除;loading/image 等非引擎内容跳过
+    if (part.type !== "text") continue; // Strip reasoning; skip non-engine parts like loading/image
     const text = String((part as { text: string }).text ?? "");
     if (sawTool) {
       groups.push(current);
@@ -366,21 +340,20 @@ function decodeLegacy(message: Message, fallbackModel: Model): PiAgentMessage[] 
   return out;
 }
 
-// ----- 用户行 -----
+// ----- User row -----
 
 function encodeUser(message: Message, model: Model): UserMessage | null {
   const input = piPromptInputFromParts(message.parts, model);
-  if (!input.text && !input.images.length) return null; // 与生成入口同一拒发条件
+  if (!input.text && !input.images.length) return null; // Same empty-input guard as generation entry
   const content: (TextContent | ImageContent)[] = [{ type: "text", text: input.text }];
   content.push(...input.images);
-  // 形状逐字复刻 agent-session.ts:1207-1215 的 prompt 装配(text 块恒在首位,图片后置)
+  // Matches agent-session.ts prompt assembly (text block first, images after)
   return { role: "user", content, timestamp: timestampOf(message) };
 }
 
-// ----- 行级可编码性判定(窗口锚与压缩重放共用的单源谓词) -----
+// ----- Row encodability predicate (shared by window anchor and compaction replay) -----
 
-/** 该行能否编出 ≥1 个条目(与编码循环同源判定)。effectiveEngineCompaction 用它把
- *  "切点落在零条目行"的压缩记录判为不适用,与编码器内部重放过滤行为一致。 */
+/** Whether this row encodes to >=1 entry; used by effectiveEngineCompaction to ignore cuts on empty rows. */
 function encodesToEntries(message: Message, model: Model): boolean {
   if (message.role === "USER") {
     const input = piPromptInputFromParts(message.parts, model);
@@ -391,16 +364,14 @@ function encodesToEntries(message: Message, model: Model): boolean {
       isRecord(part) && (part.type === "text" || part.type === "tool"),
     );
   }
-  return false; // SYSTEM 行不进引擎上下文
+  return false; // SYSTEM rows do not enter engine context
 }
 
-// ----- 主入口 -----
+// ----- Main entry point -----
 
-/** DB 压缩记录(conversation 级 engineCompactions 元素)。压缩记录是引擎中性的会话级
- *  状态(T3 泛化:压缩是引擎无关能力,任何 run-and-suspend 引擎都可压缩,结构不再绑死
- *  pi)。 */
+/** Engine-agnostic DB compaction record (element of conversation.engineCompactions). */
 export interface EngineCompactionRecord {
-  /** 切点:从这条消息(含)起保留原文,之前的历史被 summary 取代。 */
+  /** Cut point: messages from this ID onward are kept verbatim; earlier history is replaced by summary. */
   cutMessageId: string;
   summary: string;
   tokensBefore: number;
@@ -408,22 +379,19 @@ export interface EngineCompactionRecord {
 }
 
 export interface PiHistoryEncodeResult {
-  /** DB messageId → 灌注生成的 pi entry id 列表(压缩切点映射用;合成行不在内)。 */
+  /** Map of DB messageId -> seeded pi entry IDs (for compaction cut mapping; excludes synthetic rows). */
   entryIdsByMessageId: Map<string, string[]>;
-  /** 走了 legacy 退化的 assistant 行(诊断/测试;合成行不在内——legacy 是其设计路径)。 */
+  /** Assistant rows that degraded to legacy (diagnostics/tests; excludes synthetic rows). */
   degradedMessageIds: string[];
 }
 
-/** 把选中路径历史灌注进(空的)inMemory SessionManager。history 是富化全序列
- *  (P9:含合成行——提醒/注入,syntheticIds 标出),不含本轮新用户输入(那条走
- *  session.prompt);compactions 只取"切点仍在历史中"的最新一条生效(pi
- *  buildContextEntries 只认最后一条 compaction,更早的被覆盖)。合成行照常编码
- *  但跳过两个登记(见头注)。 */
+/** Seed enriched history (excluding current user turn) into an empty in-memory SessionManager.
+ *  Applies the latest compaction whose cut point is present. Synthetic rows encode normally without registration. */
 export function seedPiSessionFromHistory(options: {
   manager: SessionManager;
   history: Message[];
   model: Model;
-  /** 富化层 EnrichResult.syntheticIds(P9):标记合成行,挡在切点映射与退化诊断外。 */
+  /** EnrichResult.syntheticIds: excludes synthetic rows from cut-point map and degraded diagnostics. */
   syntheticIds?: Set<string>;
   compactions?: EngineCompactionRecord[];
 }): PiHistoryEncodeResult {
@@ -444,28 +412,22 @@ export function seedPiSessionFromHistory(options: {
       let decoded = fidelity ? decodeWithFidelity(message, fidelity) : null;
       if (!decoded) {
         decoded = decodeLegacy(message, model);
-        // 合成行不进退化名单:无注解走 legacy 是它唯一可走的路径(设计内),非编辑痕迹。
+        // Exclude synthetic rows from degradedMessageIds (legacy is their expected path).
         if (decoded.length && !synthetic) degradedMessageIds.push(message.id);
       }
       for (const piMessage of decoded) entryIds.push(manager.appendMessage(piMessage));
     }
-    // SYSTEM 行不进引擎上下文:工作区会话的 system 面由 resources(系统提示词/appendSystemPrompt)全权承载
-    // 合成行不进切点映射:id 非 DB id,压缩切点若经外收拢落上来,反查 miss 由
-    // captureRoundCompactions 的 null 路径兜底(orchestrator 按尾消息收拢,现有语义)。
+    // SYSTEM rows are handled by resources.ts (system prompt / appendSystemPrompt).
+    // Synthetic rows are excluded from entryIdsByMessageId (non-DB ids).
     if (entryIds.length) {
       if (firstSeededEntryId === null) firstSeededEntryId = entryIds[0];
       if (!synthetic) entryIdsByMessageId.set(message.id, entryIds);
     }
   }
 
-  // 压缩:取切点仍在场的最新记录。firstKept 指向"切点行之前、不可吸收的开头段"
-  // 之后的第一个 entry,而非恒等于序列首 entry:
-  // - 生产路径(P9):富化窗口锚(windowStartMessageId)已把切点前的真实历史挡在
-  //   序列外,窗口内排在切点行之前的只可能是 top_of_chat 注入/首条时间提醒(都插
-  //   在窗口首条 USER 之前)——它们是配置快照,必须留在可见区;直接按切点行算
-  //   firstKept 会把它们盖进摘要区。故生产序列的首个 entry 就是正确的 firstKept。
-  // - 无窗口锚的直灌调用(本文件单测/潜在测试场景):切点前的真实历史在序列里,
-  //   它们理应被摘要吸收——firstKept 取切点行的首 entry,维持既有语义。
+  // Compaction: use latest valid record. In production (window-anchored), entries before the cut row
+  // are only top_of_chat/time injections that must stay visible, so firstKept is the first entry;
+  // in unanchored direct calls (unit tests), firstKept is the cut row's first entry.
   const applicable = (options.compactions ?? [])
     .filter((record) => entryIdsByMessageId.has(record.cutMessageId))
     .at(-1);
@@ -480,9 +442,7 @@ export function seedPiSessionFromHistory(options: {
   return { entryIdsByMessageId, degradedMessageIds };
 }
 
-/** 有效压缩切点判定(P9 单源):富化层取窗口锚(windowStartMessageId)前调用。
- *  与编码器内部重放过滤同一谓词(该行能否编出 ≥1 条目),切点落在空行/被删消息/
- *  零条目行上的记录一律视为不生效——取最新一条切点在场的记录,无则 null。 */
+/** Find the latest effective compaction record whose cut point is present and encodable, or null. */
 export function effectiveEngineCompaction(
   compactions: EngineCompactionRecord[],
   history: Message[],

@@ -1,5 +1,5 @@
-// api/handlers/data.ts — 数据备份路由（data/webdav/*、data/s3/*、data/export|import|register-schema）
-// 纪律：纯搬迁自 server.ts routeApi()；备份 zip 结构与 Android 互导契约冻结。
+// api/handlers/data.ts — Data backup routes (data/webdav/*, data/s3/*, data/export|import|register-schema)
+// Rule: moved verbatim from server.ts routeApi(); backup zip layout and Android import/export contract are frozen.
 
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -35,9 +35,8 @@ import { updateSettings } from "../../app-config";
 import { recoverMissingAssistants, scanMissingAssistants } from "../../assistants/recovery";
 
 export async function handleDataRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
-  // 数据恢复(对齐 APP b9c0d3b7,PC 落在备份与恢复页):会话引用了已删助手的,
-  // 全部会话视图都被当前助手过滤挡住——本对端点让它们重见天日。
-  // GET=扫描(只读),POST=为全部缺失助手创建占位助手(幂等,零缺失恢复 0)。
+  // Data recovery (aligned with Android b9c0d3b7): surfaces conversations referencing deleted assistants.
+  // GET = scan (read-only), POST = create placeholder assistants for all missing ones (idempotent).
   if (path === "data/assistant-recovery" && request.method === "GET") {
     return json({ missing: scanMissingAssistants() });
   }
@@ -81,8 +80,8 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
     if (!fileName || fileName.includes("/") || fileName.includes("\\")) return error("Invalid WebDAV backup file name", 400);
     try {
       await webDavRestore(state.settings.webDavConfig, fileName);
-      // 恢复后 state.settings 含刚落盘的 webPasswordHash/OAuth 凭证,响应走与
-      // settings GET/SSE 同一净化纪律(auth.ts stripAuthSecrets),绝不原样出站。
+      // Restored state.settings contains persisted webPasswordHash/OAuth credentials;
+      // sanitize via auth.ts stripAuthSecrets before returning, matching settings GET/SSE.
       return json({ status: "restored", settings: stripAuthSecrets(state.settings) });
     } catch (err) {
       return error(err instanceof Error ? err.message : String(err), 502);
@@ -172,12 +171,12 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
   if (path === "data/s3/restore" && request.method === "POST") {
     const body = await readJson<{ fileName?: string }>(request);
     const fileName = String(body.fileName ?? "").trim();
-    // 有意只拒 "\":S3 key 合法含 "/"(前缀目录),与 WebDAV 的双拒不对称;真实 key
-    // 均由 s3ListBackups 返回,服务端仅作 sanity 过滤。
+    // Intentionally reject only "\": S3 keys legitimately contain "/" (prefix dirs), unlike WebDAV;
+    // real keys come from s3ListBackups and this is a server-side sanity check.
     if (!fileName || fileName.includes("\\")) return error("Invalid S3 backup file name", 400);
     try {
       await s3Restore(state.settings.s3Config, fileName);
-      // 同 WebDAV restore:恢复后的 settings 必须经 stripAuthSecrets 才能回传前端。
+      // Same as WebDAV restore: sanitize restored settings via stripAuthSecrets before returning.
       return json({ status: "restored", settings: stripAuthSecrets(state.settings) });
     } catch (err) {
       return error(err instanceof Error ? err.message : String(err), 502);
@@ -234,8 +233,8 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
     });
     return new Response(stream, { headers: sseHeaders() });
   }
-  // 「知道了」:清除上次云端恢复的降级报告(PC-only、不参与导出)。只在报告有跳过/降级时
-  // 才会显示,用户确认后即消失,刷新不再出现。
+  // Dismiss: clears the degradation report from the last cloud restore (PC-only, not exported).
+  // Shown only when items were skipped/degraded; disappears permanently once dismissed.
   if (path === "data/restore-report" && request.method === "DELETE") {
     if (state.settings.lastRestoreReport) updateSettings({ ...state.settings, lastRestoreReport: null });
     return json({ status: "ok" });
@@ -269,7 +268,7 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
       if (contentType.includes("multipart/form-data")) {
         const formData = await request.formData();
         const file = formData.get("file") as Blob | null;
-        if (!file) return error("未找到上传文件", 400);
+        if (!file) return error("No uploaded file found", 400);
         zipBuffer = Buffer.from(await file.arrayBuffer());
       } else {
         zipBuffer = Buffer.from(await request.arrayBuffer());
@@ -287,7 +286,7 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
         Bun.spawnSync(["unzip", "-o", zipPath, "-d", extractDir]);
       }
       const dbFile = join(extractDir, "rikka_hub.db");
-      if (!existsSync(dbFile)) return error("备份文件中未找到 rikka_hub.db", 400);
+      if (!existsSync(dbFile)) return error("rikka_hub.db not found in backup file", 400);
       // Rename WAL files for SQLite to pick up
       for (const [src, dest] of [["rikka_hub-wal", "rikka_hub.db-wal"], ["rikka_hub-shm", "rikka_hub.db-shm"]]) {
         const s = join(extractDir, src);
@@ -300,7 +299,7 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
       const ver = (db.query("PRAGMA user_version").get() as any)?.user_version ?? 0;
       const bytes = db.serialize();
       db.close();
-      if (!hash) return error("无法从数据库中读取 identity_hash", 400);
+      if (!hash) return error("Unable to read identity_hash from database", 400);
       const cachedDbPath = join(dataDir, "rikka_hub_cached.db");
       writeFileSync(cachedDbPath, bytes);
       return json({ status: "ok", schemaInfo: { identityHash: hash, version: ver } });
@@ -311,11 +310,9 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
     }
   }
   if (path === "data/export/to-path" && request.method === "POST") {
-    // 问题5(2.0.0 内测):Tauri 桌面端用系统保存对话框自选导出位置,服务端(与壳同机)把
-    // zip 直写目标路径——多 GB 备份零 HTTP 传输、零浏览器下载目录中转。取消场景由前端
-    // 保证零残留:先选位置后生成,未选位置时请求根本不会发出。
-    // 仅限本机直连:向任意宿主路径写文件的能力不暴露给局域网客户端(它们走 GET 下载流,
-    // 备份本就应落在客户端机器上);回环闸语义与 /api/app/shutdown 一致(net-context)。
+    // Issue 5 (2.0.0 beta): Tauri desktop picks an export path via the native save dialog and writes
+    // the zip directly on the local server (zero HTTP transfer / browser download staging for multi-GB backups).
+    // Local loopback only (same gate as /api/app/shutdown); LAN clients use the GET download stream.
     if (!isLoopbackRequest(request)) return error("Forbidden: this endpoint is loopback-only", 403);
     const body = await readJson<{ targetPath?: unknown }>(request).catch(() => null);
     const targetPath = body && typeof body.targetPath === "string" ? body.targetPath : "";
@@ -331,8 +328,8 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
     } catch {
       return error("Target directory does not exist", 400);
     }
-    // 原子产出:同目录部件文件生成(跨盘 rename 非原子,故不落 tempDir),成功后 rename
-    // 就位(同盘原子,覆盖语义与保存对话框的覆盖确认一致);失败清部件,不留半个 zip。
+    // Atomic output: write to a part file in the same directory (cross-drive rename is non-atomic),
+    // then rename into place on success; clean up the part file on failure.
     const partPath = join(targetDir, `.${basename(targetPath)}.part-${Math.random().toString(36).slice(2, 8)}`);
     try {
       const { size, warnings } = createSettingsBackupZipToPath(partPath);
@@ -372,8 +369,8 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
           "Content-Disposition": `attachment; filename="${exportFileName}"`,
           // Expose to client so the UI can show "saved as X" in its success toast.
           "X-Export-Filename": exportFileName,
-          // B4-①:关键降级项(安卓库失败/附件缺失)以 JSON 透出,前端据此显式警告——
-          // 备份"成功但缺件"必须让用户知情,而不是静默产出一个恢复后缺会话/附件的包。
+          // B4-1: surface critical degradations (Android DB failure / missing attachments) as JSON
+          // so the UI warns explicitly instead of silently producing an incomplete backup.
           ...(warnings.length > 0 ? { "X-Export-Warnings": JSON.stringify(warnings) } : {}),
         },
       });
@@ -460,15 +457,15 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
         const elapsed = ((Date.now() - importStartedAt) / 1000).toFixed(1);
         console.log(`[import] Android zip processed in ${elapsed}s: settings=${summary.settingsImported} files=${summary.filesImported} skills=${summary.skillsImported} convs=${summary.conversationsImported} dbErr=${summary.dbReadError ?? "none"}`);
         const messages = [
-          summary.settingsImported ? "已恢复设置（供应商、助手、搜索服务、MCP、提示注入、世界书、快捷消息）" : "未发现可恢复的设置文件",
-          summary.conversationsImported ? `已恢复 ${summary.conversationsImported} 条对话历史` : "",
-          summary.filesImported ? `已恢复 ${summary.filesImported} 个附件` : "",
-          summary.skillsImported ? `已恢复 ${summary.skillsImported} 个 Skill 文件` : "",
-          summary.dbReadError ? `对话历史导入失败：${summary.dbReadError}` : "",
+          summary.settingsImported ? "Restored settings (providers, assistants, search services, MCP, prompt injections, lorebooks, quick messages)" : "No restorable settings file found",
+          summary.conversationsImported ? `Restored ${summary.conversationsImported} conversations` : "",
+          summary.filesImported ? `Restored ${summary.filesImported} attachments` : "",
+          summary.skillsImported ? `Restored ${summary.skillsImported} skill files` : "",
+          summary.dbReadError ? `Failed to import conversation history: ${summary.dbReadError}` : "",
         ].filter(Boolean);
         const zipCustomJsWarning = customJsImportWarning(customJsBefore, state.settings);
-        // B2:汇总降级警告(custom_js 安全提醒 + 结构化降级报告),前端据此弹结果卡——
-        // 「成功但跳过/降级了 N 项」不再静默。
+        // B2: aggregate degradation warnings (custom_js security notice + structured report)
+        // so skipped/degraded items are surfaced in the result card.
         const zipWarnings = [
           ...(zipCustomJsWarning ? [zipCustomJsWarning] : []),
           ...buildImportWarnings(summary.report),

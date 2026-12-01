@@ -1,16 +1,16 @@
-// conversations/working-set.ts — 会话单一权威实例注册表（DB-first 批2，方案见 项目重构方案.md）
+// conversations/working-set.ts — Single authoritative conversation instance registry (DB-first batch 2)
 //
-// DB-first 最大风险是"同一会话出现两个内存实例 → 并发修改互相丢失"（旧架构共享单实例，
-// 天然无此问题）。本模块保证：**只要有代码持有某会话实例，checkout(id) 必返回同一实例**。
+// Prevents split-brain in-memory instances for the same conversation: as long as any caller holds
+// an instance, checkout(id) always returns that exact same object.
 //
-// 驻留判据（sweep 四条件，缺一不可才清扫）：
-//   refs === 0                    —— 无请求作用域在持有（长 await 期间 refs>0，永不清）
-//   !isGenerating(id)             —— 不在流式生成中
-//   !hasSseClients(id)            —— 无打开的会话 SSE 流（用户界面正开着）
-//   !hasDirty(id)                 —— 无未落库的脏标记
-// 外加 lastAccess 距今 > IDLE_GRACE_MS（快速重开场景免重复加载）。
+// Residency predicates (all 4 required for sweep):
+//   refs === 0          — no active request scope holding it (refs > 0 during long awaits)
+//   !isGenerating(id)   — not currently streaming
+//   !hasSseClients(id)  — no open conversation SSE stream
+//   !hasDirty(id)       — no unflushed dirty flag
+// Plus lastAccess older than IDLE_GRACE_MS (avoids reload on quick reopen).
 //
-// 依赖全部注入（configureWorkingSet）：加载器与三个判据。零模块依赖 → 无循环导入，单测可控。
+// All dependencies injected via configureWorkingSet: loader and predicates. Zero module imports -> no cycles.
 import type { Conversation } from "../foundation/types";
 
 interface WorkingSetEntry {
@@ -20,13 +20,13 @@ interface WorkingSetEntry {
 }
 
 export interface WorkingSetGuards {
-  /** 从持久层加载完整会话（含消息树）。不存在返回 undefined。 */
+  /** Load full conversation (including message tree) from persistence, or undefined if missing. */
   loadConversation: (conversationId: string) => Conversation | undefined;
   isGenerating: (conversationId: string) => boolean;
   hasSseClients: (conversationId: string) => boolean;
   hasDirty: (conversationId: string) => boolean;
-  /** 有排队待发消息(消息发送队列非空)——生成派发链会跨"当前流结束→下条点火"的空窗持有会话,
-   *  此窗口 refs/generating 都可能为 0,不挡则队列孤儿化、下一条永远点不燃。缺省 = 无队列。 */
+  /** Has queued outgoing messages — prevents eviction in the gap between current stream end
+   *  and next dispatch when refs/generating may both be 0. Defaults to false. */
   hasQueuedMessages?: (conversationId: string) => boolean;
 }
 
@@ -40,7 +40,7 @@ export function configureWorkingSet(next: WorkingSetGuards): void {
   guards = next;
 }
 
-/** 取出（或从持久层装入）会话实例并持有引用。必须与 releaseConversation 配对（try/finally）。 */
+/** Check out (or load) a conversation instance and increment refcount. Must pair with releaseConversation in try/finally. */
 export function checkoutConversation(conversationId: string): Conversation | undefined {
   if (!guards) throw new Error("working set not configured");
   const existing = entries.get(conversationId);
@@ -55,7 +55,7 @@ export function checkoutConversation(conversationId: string): Conversation | und
   return conv;
 }
 
-/** 释放一次引用。checkout 未命中（返回 undefined）时不要调用。 */
+/** Release one reference. Do not call if checkout returned undefined. */
 export function releaseConversation(conversationId: string): void {
   const entry = entries.get(conversationId);
   if (!entry) return;
@@ -63,12 +63,11 @@ export function releaseConversation(conversationId: string): void {
   entry.lastAccess = Date.now();
 }
 
-/** 新建/fork/导入的会话直接注册（内存即权威，防 checkout 从持久层读旧/空数据反向覆盖）。refs 从 0 起。 */
+/** Register a newly created/forked/imported conversation directly so checkout won't load stale DB data. Starts at refs=0. */
 export function registerConversation(conv: Conversation): void {
   const existing = entries.get(conv.id);
   if (existing) {
-    // 同 id 重复注册（导入覆盖既有会话）：替换实例内容而非替换引用——已持有旧实例的代码
-    // 不应出现（导入前已中止所有流），防御性保留 refs。
+    // Re-registering same id (import overwrite): replace instance while defensively preserving refs.
     existing.conv = conv;
     existing.lastAccess = Date.now();
     return;
@@ -76,22 +75,22 @@ export function registerConversation(conv: Conversation): void {
   entries.set(conv.id, { conv, refs: 0, lastAccess: Date.now() });
 }
 
-/** 只查注册表，不加载不加引用（flushConvDirty 查脏会话用——脏标记只可能来自注册过的会话）。 */
+/** Lookup registry only without loading or incrementing refs (used by flushConvDirty). */
 export function peekConversation(conversationId: string): Conversation | undefined {
   return entries.get(conversationId)?.conv;
 }
 
-/** 删除会话/导入作废时移除条目。 */
+/** Remove entry on conversation deletion or import invalidation. */
 export function removeConversations(ids: Iterable<string>): void {
   for (const idValue of ids) entries.delete(idValue);
 }
 
-/** 导入 finalize：全部作废（陈旧实例读到旧数据比空更危险）。 */
+/** Invalidate all entries on import finalize. */
 export function clearWorkingSet(): void {
   entries.clear();
 }
 
-/** 遍历当前驻留实例（关停 flush 等场景）。 */
+/** Iterate currently resident instances (e.g. shutdown flush). */
 export function workingSetIds(): string[] {
   return Array.from(entries.keys());
 }
@@ -100,7 +99,7 @@ export function workingSetSize(): number {
   return entries.size;
 }
 
-/** 清扫一轮，返回清出的会话数。四条件 + 闲置期，见文件头。 */
+/** Run one sweep pass and return evicted count. See file header for conditions. */
 export function sweepWorkingSet(now = Date.now()): number {
   if (!guards) return 0;
   let removed = 0;
@@ -122,7 +121,7 @@ let sweepTimer: ReturnType<typeof setInterval> | null = null;
 export function startWorkingSetSweep(): void {
   if (sweepTimer) return;
   sweepTimer = setInterval(() => sweepWorkingSet(), WORKING_SET_SWEEP_INTERVAL_MS);
-  // Bun/Node: unref 让定时器不阻止进程退出
+  // Bun/Node: unref timer so it does not keep the process alive
   if (typeof sweepTimer === "object" && "unref" in sweepTimer) sweepTimer.unref();
 }
 

@@ -1,5 +1,5 @@
-// persistence/state-load.ts — state.json 装载、规范化与一次性迁移（会话入 SQLite、记忆拆文件）
-// 纪律：纯搬迁自 server.ts（阶段 5.3h），行为不变。迁移常量语义见 json-store.ts。
+// persistence/state-load.ts — state.json loading, normalization, and one-time migrations (conversations to SQLite, memories to files).
+// Rule: pure move from server.ts (phase 5.3h), behavior unchanged. Migration constant semantics are in json-store.ts.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { basename, extname, join } from "node:path";
@@ -43,17 +43,17 @@ import {
   TITLE_CHARACTER_LIMIT,
 } from "../app-config/prompts";
 
-// 1.1.1 内置供应商重排迁移标记。模块级导出:恢复备份时由 backup/import.ts 预置
-// (备份里的 providers 顺序就是用户排好的顺序,恢复后重排只会破坏它,见 R4-1)。
+// 1.1.1 built-in provider reorder migration flag. Module-level export: pre-populated by backup/import.ts on restore
+// (the provider order in a backup is already user-arranged; reordering after restore would break it, see R4-1).
 export const PROVIDER_REORDER_MIGRATION = "provider-reorder-1.1.1";
 
-// 2.0.0-preview-v4 二次重排(2026-09-26 用户拍板:钠API 前置 DeepSeek、智谱/月之暗面
-// 紧随、MiniMax/MIMO 贴腾讯混元;硅基流动下架一半已于 2026-10-22 回退)。同样登记进 import.ts 的恢复保证清单。
+// 2.0.0-preview-v4 second reorder (2026-09-26: NaAPI before DeepSeek, Zhipu/Moonshot
+// following, MiniMax/MIMO next to Tencent Hunyuan; SiliconFlow partial sunset reverted 2026-10-22). Also registered in import.ts restore guarantee list.
 export const PROVIDER_REORDER_MIGRATION_V2 = "provider-reorder-2.0.0-preview-v4";
 
-// 2026-09-26 预置供应商改名(显示名精简)。仅当存量行的 name 与旧默认逐字相等才替换
-// (D7/R1-11 纪律:用户改过一个字都不动)。不走迁移标记——幂等(改名后旧名不再相等),
-// 且备份恢复带回的旧名行下次启动同样自愈。
+// 2026-09-26 preset provider rename (shorter display names). Only replace when existing name matches old default verbatim
+// (D7/R1-11 rule: leave untouched if the user edited even one character). No migration flag needed — idempotent (no longer matches after rename),
+// and old names restored from backup also self-heal on next startup.
 const PRESET_PROVIDER_RENAMES: ReadonlyArray<{ id: string; from: string; to: string }> = [
   { id: "3bc40dc1-b11a-46fa-863b-6306971223be", from: "智谱AI开放平台", to: "智谱" },
   { id: "386e0f29-8228-4512-affe-8fd8add82d88", from: "Vercel AI Gateway", to: "Vercel" },
@@ -78,7 +78,7 @@ export function normalizeState(input: Partial<State>): State {
       : [],
     files: Array.isArray(input.files) ? input.files : [],
     generatedImages: Array.isArray(input.generatedImages) ? input.generatedImages : [],
-    logs: [],  // 内存态:启动清空,对齐移动端(performStateSave 写盘排除)
+    logs: [],  // In-memory only: cleared on startup to match mobile (excluded from performStateSave)
     stats: normalizeRequestStats(input.stats, Array.isArray(input.logs) ? input.logs : []),
     memories: Array.isArray(input.memories) ? input.memories.filter(isRecord).map((memory, index) => {
       const now = Date.now();
@@ -101,10 +101,10 @@ export function normalizeState(input: Partial<State>): State {
     launchCount: typeof input.launchCount === "number" ? input.launchCount : 0,
   };
   const defaults = defaultSettings();
-  // 预置项删除墓碑(R1-12 搜索服务同款):mergeById 会把缺省的预置供应商/助手无条件补回,
-  // 用户删掉的预置项重启即复活。墓碑住 settings、由删除端点写入、保存/重加撤销,随备份
-  // 天然往返(pc-backup 带走、安卓 zip 忽略未知键)。只拦"缺省补齐"——显式存在于列表的
-  // 条目永远保留(备份恢复带回的旧列表以在场为准)。老数据无该字段 → 空墓碑,行为不变。
+  // Preset deletion tombstones (same pattern as R1-12 search services): mergeById unconditionally re-adds missing preset providers/assistants,
+  // causing deleted presets to resurrect on restart. Tombstones live in settings, are written by delete endpoints, cleared on save/re-add,
+  // and round-trip naturally with backups (included in pc-backup, ignored as unknown keys by Android zip). Only blocks default backfill —
+  // entries explicitly present in the list are always kept (restored backups win). Missing field in old data -> empty tombstone, behavior unchanged.
   normalized.settings.dismissedProviderIds = uniqueStrings(getStringArray(normalized.settings.dismissedProviderIds));
   normalized.settings.dismissedAssistantIds = uniqueStrings(getStringArray(normalized.settings.dismissedAssistantIds));
   const dismissedProviderIds = new Set(normalized.settings.dismissedProviderIds);
@@ -113,8 +113,8 @@ export function normalizeState(input: Partial<State>): State {
     normalized.settings.providers ?? [],
     defaults.providers.filter((item) => !dismissedProviderIds.has(item.id)),
   );
-  // 订阅供应商「贴同家 API」邻接归位(方案 §6.1):新补插的 OAuth 预置被 mergeById 追加到
-  // 尾部,这里把它们移到同家 API 锚点之后。幂等——只在不在正确邻位时动,不推翻用户手动排序。
+  // Place subscription providers adjacent to their API counterpart (§6.1): newly backfilled OAuth presets are appended to the end by mergeById,
+  // so move them right after their same-vendor API anchor. Idempotent — only moves when not already adjacent, preserving manual user ordering.
   normalized.settings.providers = placeOAuthProvidersAfterAnchors(normalized.settings.providers);
   normalized.settings.providers = normalized.settings.providers.map((providerItem) => ({
     ...providerItem,
@@ -126,10 +126,10 @@ export function normalizeState(input: Partial<State>): State {
     normalized.settings.assistants ?? [],
     defaults.assistants.filter((item) => !dismissedAssistantIds.has(item.id)),
   );
-  // D7(复查):默认提示词曾把秒级 "Time: {{cur_datetime}}" 改为天级 "Date: {{cur_date}}"
-  // (a63d46b,秒级时间让 system 每条消息都变、前缀缓存从该行起全部失效),但存量用户的
-  // 助手仍带旧串。与 R1-11 同一模式:仅对"与旧默认逐字相等"的提示词做一次性替换,
-  // 用户改过一个字都不动;无迁移标记,幂等且随备份天然往返。
+  // D7 (review): the default prompt changed second-granularity "Time: {{cur_datetime}}" to day-granularity "Date: {{cur_date}}"
+  // (a63d46b; per-second timestamps busted system prompt prefix caching on every message), but existing users'
+  // assistants still carry the old string. Same pattern as R1-11: one-time replacement only when verbatim-equal to old default;
+  // untouched if the user edited anything. No migration flag; idempotent and round-trips with backups.
   const legacyDefaultPrompt = DEFAULT_ASSISTANT_SYSTEM_PROMPT.replace("- Date: {{cur_date}}", "- Time: {{cur_datetime}}");
   normalized.settings.assistants = normalized.settings.assistants.map((assistant) =>
     assistant.systemPrompt === legacyDefaultPrompt
@@ -139,10 +139,10 @@ export function normalizeState(input: Partial<State>): State {
   // Backfill mcpToolOverrides for assistants saved before this field existed. Default empty
   // object = inherit all globally-enabled tools, no per-assistant overrides applied.
   normalized.settings.assistants = normalized.settings.assistants.map((assistant) => {
-    // 专题3 F-1:安卓把 contextMessageSize 改名为 contextMessageLimit(语义不变:上下文
-    // 最多携带的消息条数,0 = 不限),PC 同名对齐备份契约。老 state/旧备份里的旧键在此
-    // 一次性搬运并丢弃(显式解构剔除,避免残留键随导出流向安卓)。幂等:新键已存在时
-    // 旧键只被丢弃、不覆盖。
+    // Topic 3 F-1: Android renamed contextMessageSize to contextMessageLimit (same semantics: max
+    // context messages, 0 = unlimited); PC aligns to match the backup contract. Legacy keys from old state/backups
+    // are migrated once and stripped (explicit destructuring so stale keys don't leak to Android exports).
+    // Idempotent: if the new key already exists, the old key is simply dropped without overwriting.
     const { contextMessageSize: legacyLimit, ...rest } = assistant as typeof assistant & { contextMessageSize?: unknown };
     return {
       ...rest,
@@ -154,9 +154,9 @@ export function normalizeState(input: Partial<State>): State {
         : {},
     };
   });
-  // memorySettings 规范化 + M1 迁移推断:老用户首次升级(settings 无 memorySettings)时,
-  // 若所有助手 enableMemory=false,globalEnabled 默认 false(避免被动注入全局,违背用户意愿);
-  // 否则默认 true。用户设过 memorySettings(存在)则保留,仅校验 writeStrategy 合法性。
+  // Normalize memorySettings + M1 migration inference: on first upgrade (no memorySettings in settings),
+  // default globalEnabled to false if all assistants have enableMemory=false (avoiding unexpected global injection),
+  // otherwise default to true. Preserve existing user memorySettings and only validate writeStrategy.
   {
     const userMs = (parsedSettings as unknown as Record<string, unknown>).memorySettings;
     if (isRecord(userMs)) {
@@ -174,8 +174,8 @@ export function normalizeState(input: Partial<State>): State {
     }
   }
   normalized.settings.displaySetting = { ...defaults.displaySetting, ...(normalized.settings.displaySetting ?? {}) };
-  // Backfill keybindings:以默认表为基底,逐 action 用用户保存的条目覆盖。保证新增 action 自动补
-  // 默认、过滤未知 action、且每条 entry 字段完整(即使用户手改 state.json 造成残缺,默认值兜底)。
+  // Backfill keybindings: start from defaults and overlay user-saved entries per action. Ensures newly added actions get
+  // defaults, unknown actions are filtered out, and every entry has complete fields even if state.json was hand-edited.
   const keybindingDefaults = defaults.keybindings as Record<string, JsonValue>;
   const userKeybindings = (normalized.settings.keybindings ?? {}) as Record<string, JsonValue>;
   const mergedKeybindings: Record<string, JsonValue> = {};
@@ -195,9 +195,9 @@ export function normalizeState(input: Partial<State>): State {
   normalized.settings.ocrPrompt = normalized.settings.ocrPrompt || DEFAULT_OCR_PROMPT;
   normalized.settings.compressPrompt = normalized.settings.compressPrompt || DEFAULT_COMPRESS_PROMPT;
   normalized.settings.promptOptimizePrompt = normalized.settings.promptOptimizePrompt || DEFAULT_PROMPT_OPTIMIZE_PROMPT;
-  // 快速模型收敛(对齐 APP 2.4.16):标题/建议改用统一 fastModelId。老 state 若只有独立的
-  // titleModelId / suggestionModelId,把用户定制迁到 fastModelId(标题优先,其次建议,都默认则 AUTO),
-  // 并删除遗留键——单一来源,避免新旧两套模型 id 并存漂移。幂等:回填后旧键即清。
+  // Fast model consolidation (aligns with APP 2.4.16): title/suggestion now share a unified fastModelId. If old state only has
+  // separate titleModelId / suggestionModelId, migrate user customization to fastModelId (title first, then suggestion, else AUTO)
+  // and delete legacy keys — single source of truth to prevent drift. Idempotent: legacy keys are cleared after backfill.
   {
     const legacy = normalized.settings as unknown as Record<string, unknown>;
     if (typeof legacy.fastModelId !== "string" || !legacy.fastModelId) {
@@ -208,12 +208,11 @@ export function normalizeState(input: Partial<State>): State {
     delete legacy.titleModelId;
     delete legacy.suggestionModelId;
   }
-  // R1-11:标题/建议默认提示词的字数上限曾从 10 调到 15/18。旧做法是每次启动无条件正则
-  // 替换 "not exceed 10 characters"——用户有意写 10 的自定义提示词被反复静默改掉。
-  // 终极版不用迁移标记(pc-backup.json 不导出标记,恢复即丢,R1-12 已踩过这坑),改为
-  // 无状态精确匹配:由现默认值重建"字数还是 10"的旧默认全文,整段完全相等才视为
-  // "未自定义的旧默认值",升级到新默认;任何自定义(含刻意写 10)原样保留。幂等、
-  // 随备份天然往返,新老数据同一条路径。
+  // R1-11: title/suggestion default prompt length limits were raised from 10 to 15/18. The old approach unconditionally regex-replaced
+  // "not exceed 10 characters" on every startup — silently overwriting custom prompts that intentionally said 10.
+  // Instead of a migration flag (which pc-backup.json doesn't export, see R1-12), use stateless exact matching:
+  // reconstruct the old default text (with limit 10) from the current default, and upgrade only on exact full-string match;
+  // any customization (including intentional 10) is preserved verbatim. Idempotent and round-trips with backups.
   const legacyTitlePrompt = DEFAULT_TITLE_PROMPT.replace(`not exceed ${TITLE_CHARACTER_LIMIT} characters`, "not exceed 10 characters");
   if (normalized.settings.titlePrompt === legacyTitlePrompt) normalized.settings.titlePrompt = DEFAULT_TITLE_PROMPT;
   const legacySuggestionPrompt = DEFAULT_SUGGESTION_PROMPT.replace(`not exceed ${SUGGESTION_CHARACTER_LIMIT} characters`, "not exceed 10 characters");
@@ -229,24 +228,24 @@ export function normalizeState(input: Partial<State>): State {
       return merged.length === current.length ? modelItem : { ...modelItem, abilities: merged };
     }),
   }));
-  // 下架清理(见 SUNSET_PROVIDER_IDS):仅删老用户 state 里残留、且从未配置 apiKey 的。
+  // Sunset cleanup (see SUNSET_PROVIDER_IDS): only remove legacy entries that have never had an apiKey configured.
   normalized.settings.providers = normalized.settings.providers.filter(
     (providerItem) => !SUNSET_PROVIDER_IDS.has(providerItem.id) || String(providerItem.apiKey ?? "").trim() !== "",
   );
-  // 订阅供应商形态修复(两处历史 bug 的存量自愈,每次加载无条件执行,备份恢复带回的旧值同样覆盖):
-  // ① oauthStatus 是 stripAuthSecrets 下发前端的派生视图,不是存储字段。旧版 settings/provider
-  //    POST 曾把前端回传的视图落进 state(登出后残留 signedIn:true 让卡片一直显示已登录)。
-  // ② 预置订阅供应商是 OAuth-only 形态,authMode 恒为 "oauth"。旧版登出 / 滞后 draft 回写曾把它
-  //    冲成 apiKey——前端认不出订阅卡片、startLogin 拒绝再登录。
+  // Subscription provider shape repair (unconditional self-heal on every load, also fixes old values from backup restore):
+  // 1) oauthStatus is a derived view sent to the frontend by stripAuthSecrets, not a stored field. Legacy settings/provider
+  //    POST persisted the frontend's echoed view into state (leaving stale signedIn:true after sign-out).
+  // 2) Preset subscription providers are OAuth-only with authMode always "oauth". Legacy sign-out / stale draft writes
+  //    overwrote it to apiKey, breaking subscription card detection and startLogin.
   normalized.settings.providers = normalized.settings.providers.map((providerItem) => {
     const { oauthStatus: _view, ...rest } = providerItem as Provider & { oauthStatus?: unknown };
     const authMode = isPresetOAuthProviderId(rest.id) ? ("oauth" as const) : rest.authMode;
     if (!("oauthStatus" in providerItem) && authMode === rest.authMode) return providerItem;
     return authMode === undefined ? rest : { ...rest, authMode };
   });
-  // 1.1.1 供应商迁移:
-  // (a) 腾讯 Hunyuan 改名为"腾讯混元"(mergeById 保留老 name,这里强制按 id 改名,配置不变)。
-  // (b) 钠API 给从未配置过的老用户(models 为空)补上预置模型;已自定义 models 的不覆盖。
+  // 1.1.1 provider migrations:
+  // (a) Rename Tencent Hunyuan to "腾讯混元" (mergeById preserves old name; force rename by id, keeping config).
+  // (b) Backfill preset models for NaAPI when models is empty; do not overwrite customized models.
   normalized.settings.providers = normalized.settings.providers.map((providerItem) => {
     if (providerItem.id === TENCENT_PROVIDER_ID) {
       return { ...providerItem, name: "腾讯混元" };
@@ -256,15 +255,14 @@ export function normalizeState(input: Partial<State>): State {
     }
     return providerItem;
   });
-  // 2026-09-26 改名(见 PRESET_PROVIDER_RENAMES 头注):条件替换,幂等,恢复路径同样自愈。
+  // 2026-09-26 renames (see PRESET_PROVIDER_RENAMES comment): conditional, idempotent, self-heals on restore.
   normalized.settings.providers = normalized.settings.providers.map((providerItem) => {
     const rename = PRESET_PROVIDER_RENAMES.find((entry) => entry.id === providerItem.id);
     return rename && providerItem.name === rename.from ? { ...providerItem, name: rename.to } : providerItem;
   });
-  // 1.1.1:按预置顺序重排内置供应商(老用户也生效)。用户新增的自定义供应商不在
-  // BUILTIN_PROVIDER_ORDER 里,rank 都是 MAX_SAFE_INTEGER,稳定排序后仍按原相对顺序
-  // 排在内置供应商之后,不会被重排打乱。这是一次性迁移——记录在 appliedMigrations,
-  // 升级后用户的后续手动排序不会再被覆盖(常量在模块顶部,恢复路径也引用)。
+  // 1.1.1: reorder built-in providers to preset order (applies to existing users too). User-added custom providers are not in
+  // BUILTIN_PROVIDER_ORDER (rank = MAX_SAFE_INTEGER), so stable sort keeps them in their relative order after built-ins.
+  // One-time migration recorded in appliedMigrations so subsequent manual user sorting is preserved.
   const appliedMigrations = Array.isArray(normalized.appliedMigrations) ? normalized.appliedMigrations : [];
   if (!appliedMigrations.includes(PROVIDER_REORDER_MIGRATION)) {
     normalized.settings.providers = [...normalized.settings.providers].sort(
@@ -272,10 +270,10 @@ export function normalizeState(input: Partial<State>): State {
     );
     normalized.appliedMigrations = [...appliedMigrations, PROVIDER_REORDER_MIGRATION];
   }
-  // 2.0.0-preview-v4 二次重排(常量头注):老用户带着 1.1.1 标记也要重排一次。排序会把
-  // 不在 BUILTIN_PROVIDER_ORDER 册上的订阅行沉到末尾,故须重跑锚点归位把各家拉回锚点后
-  // (含 Copilot→Vercel 新锚)。同样一次性——登记标记,用户此后的手动排序不再被覆盖。
-  // appliedMigrations 此处须现读:上一块可能已追加旧标记,复用捕获值会把它冲掉。
+  // 2.0.0-preview-v4 second reorder (see constant comment): runs once even if 1.1.1 flag is present. Sorting sinks
+  // subscription rows not in BUILTIN_PROVIDER_ORDER to the end, so re-run anchor placement afterward
+  // (including Copilot -> Vercel). One-time via flag so subsequent manual ordering is preserved.
+  // Read appliedMigrations fresh here: the previous block may have appended to it.
   const migrationsBeforeV2Reorder = Array.isArray(normalized.appliedMigrations) ? normalized.appliedMigrations : [];
   if (!migrationsBeforeV2Reorder.includes(PROVIDER_REORDER_MIGRATION_V2)) {
     normalized.settings.providers = placeOAuthProvidersAfterAnchors(
@@ -283,11 +281,10 @@ export function normalizeState(input: Partial<State>): State {
     );
     normalized.appliedMigrations = [...migrationsBeforeV2Reorder, PROVIDER_REORDER_MIGRATION_V2];
   }
-  // 专题3 H-1 存量自愈:历史版本的安卓 zip 导入只改写消息里的 file:///…/upload/<name>
-  // 引用,settings(助手/用户头像等)漏改,安卓私有路径在 PC 上永远无法解析(头像丢失)。
-  // file ledger 的 fileName 保留安卓原始文件名,可精确回链成 /api/files/<id>/content。
-  // 只动 file:// 形态字符串(fileSchemeOnly),改写后不再匹配 → 天然幂等;新导入已在
-  // backup/import.ts 就地改写,此处专救存量数据。
+  // Topic 3 H-1 self-heal: legacy Android zip imports only rewrote file:///.../upload/<name> refs in messages,
+  // missing settings (assistant/user avatars, etc.), leaving unresolvable Android paths on PC (broken avatars).
+  // The file ledger preserves the original Android fileName, allowing exact relinking to /api/files/<id>/content.
+  // Only touches file:// strings (fileSchemeOnly), so naturally idempotent; new imports rewrite in-place in backup/import.ts.
   if (JSON.stringify(normalized.settings).includes("file://")) {
     const uploadNameToId = new Map<string, number>();
     for (const f of normalized.files) {
@@ -303,12 +300,10 @@ export function normalizeState(input: Partial<State>): State {
       ) as unknown as State["settings"];
     }
   }
-  // 全面审查 R1-12(终极版):内置搜索服务的补齐/回填必须尊重删除墓碑。此前"按 type
-  // 缺了就补"每次启动都跑,用户删掉的内置项重启必复活;一次性迁移标记也不彻底——
-  // pc-backup.json 不导出 appliedMigrations,备份恢复后标记丢失、复活重演。墓碑
-  // (dismissedSearchServiceTypes)住在 settings 里,由删除端点写入、手动重加撤销,
-  // 随备份天然往返:重启/恢复/跨机迁移都不推翻删除意图。老数据无该字段 → 空墓碑,
-  // 行为与旧版完全一致。
+  // Audit R1-12: built-in search service backfilling must respect deletion tombstones. Previously, adding any missing
+  // type on every startup resurrected deleted built-ins; one-time migration flags weren't enough because pc-backup.json
+  // doesn't export appliedMigrations. Tombstones (dismissedSearchServiceTypes) live in settings, are written on delete,
+  // cleared on manual re-add, and round-trip with backups. Missing field in old data -> empty tombstone.
   normalized.settings.dismissedSearchServiceTypes = uniqueStrings(
     getStringArray(normalized.settings.dismissedSearchServiceTypes).map((t) => t.toLowerCase()),
   );
@@ -329,8 +324,8 @@ export function normalizeState(input: Partial<State>): State {
   normalized.settings.s3Config = normalizeS3Config(normalized.settings.s3Config);
   normalized.settings.proxyConfig = normalizeProxyConfig(normalized.settings.proxyConfig);
   normalized.settings.preferredPort = normalizePreferredPort(normalized.settings.preferredPort);
-  // 内置搜索服务补齐(带墓碑豁免):type 不存在且用户没删过 → 补。新增内置服务时在
-  // 此登记即可,墓碑机制天然防复活,无需迁移标记。
+  // Backfill built-in search services (with tombstone exemption): add if type is absent and not dismissed.
+  // Register new built-in services here; tombstones prevent resurrection without migration flags.
   const backfillSearchPresets: Array<Record<string, JsonValue>> = [
     { type: "serper", id: id(), name: "Serper", apiKey: "" },
     { type: "tinyfish", id: id(), name: "Tinyfish", apiKey: "" },
@@ -369,10 +364,9 @@ export function normalizeState(input: Partial<State>): State {
     ...normalized.generatedImages.map((image) => Number(image.id) + 1).filter((value) => Number.isFinite(value)),
     1,
   );
-  // R3-3:ssePostEndpoint 曾被误持久化进 settings(现已停止,见 api/handlers/settings.ts)。
-  // 它是运行时会话缓存(常带 sessionId),服务器重启即失效,留在磁盘上会让重启 PC 也救不回来。
-  // 每次加载无条件剥除——幂等、无需迁移标记,且天然覆盖备份恢复带回的旧值(顺应"数据文件夹
-  // 干净"原则)。
+  // R3-3: ssePostEndpoint was previously persisted into settings by mistake (stopped in api/handlers/settings.ts).
+  // It is a runtime session cache (often carrying a sessionId) that becomes invalid after restart.
+  // Unconditionally strip on every load — idempotent, no migration flag needed, and cleans up restored backups.
   if (Array.isArray(normalized.settings.mcpServers)) {
     normalized.settings.mcpServers = normalized.settings.mcpServers.map((server) => {
       if (!server || typeof server !== "object" || Array.isArray(server)) return server;
@@ -386,107 +380,103 @@ export function normalizeState(input: Partial<State>): State {
 }
 
 // ============================================================================
-// 记忆存储层(1.3.2 引入)
+// Memory storage layer (introduced in 1.3.2)
 //
-// 记忆从 state.json 分离到 pc-data/memory/ 目录,三个 JSON 文件独立管理:
-//   global_memory.json     全局记忆 + nextMemoryId 全局计数器
-//   assistant_memory.json  所有助手记忆(按 assistantId 分组,带助手名快照)
-//   pending_memory.json    待确认队列(阶段 3 启用,阶段 1 预留结构)
+// Memories are split out of state.json into pc-data/memory/ across three JSON files:
+//   global_memory.json     global memories + nextMemoryId global counter
+//   assistant_memory.json  all assistant memories (grouped by assistantId, with assistant name snapshot)
+//   pending_memory.json    pending confirmation queue (enabled in phase 3, reserved in phase 1)
 //
-// 本层是所有记忆读写的唯一入口,屏蔽文件细节。设计要点:
-//   - 全量内存缓存,写入双写(内存 + 原子落盘);读取走内存索引,零 IO
-//   - 原子 temp-rename 写(复用 state.json 的 8 次重试模式),绝不直接覆盖
-//   - 串行化写队列:同一时刻只有一个写操作进行,防 AI 写入与批量编辑/导入并发交错
-//   - S1 不变式:nextMemoryId 启动重算 = max(已落盘记忆 id)+1,不信任持久化值。
-//     addMemory 先自增计数器再写记忆(内存序),persistAll 先写 global(计数器)再写
-//     assistant——崩在任意点,recompute 都能自愈,已落盘 id 永不重用。
+// Single entry point for all memory reads/writes, hiding file details. Design:
+//   - Full in-memory cache, dual write (memory + atomic flush); reads use in-memory index with zero IO
+//   - Atomic temp-rename writes (reusing state.json's 8-retry pattern), never overwriting in place
+//   - Serialized write queue: only one write at a time, preventing AI writes from interleaving with bulk edits/imports
+//   - S1 invariant: nextMemoryId is recomputed on startup = max(persisted memory id) + 1.
+//     addMemory increments the counter before writing; persistAll writes global before assistant,
+//     so a crash at any point self-heals on recompute and persisted IDs are never reused.
 // ============================================================================
 
 export async function loadState(): Promise<State> {
   mkdirSync(filesDir, { recursive: true });
   mkdirSync(skillsDir, { recursive: true });
-  // 1.2.6:会话从 state.json 迁入 SQLite 活库(rikka_hub.db)。state.json 瘦身后只保留
-  // settings/files/images/memories/stats 等非会话状态;conversations 启动时从活库读。
+  // 1.2.6: conversations migrated from state.json into live SQLite DB (rikka_hub.db). Slimmed state.json only keeps
+  // non-conversation state (settings/files/images/memories/stats); conversations are read from the live DB.
   openConversationsDb();
 
-  // 读 state.json(旧版含 conversations / 新版瘦身 / 不存在)
+  // Read state.json (legacy with conversations / slimmed / absent)
   let parsed: Partial<State> | null = null;
   if (!existsSync(statePath)) {
     parsed = defaultState();
   } else {
-    // 读失败三分类(对齐 APP 70b382f5 的治本思路,PC 落在启动语义上):
-    //   ①不存在 → 全新安装,默认状态;
-    //   ②瞬时 IO 错误(Windows 反病毒/备份软件短暂锁文件的 EBUSY/EPERM 等) →
-    //     指数退避重读;三次仍失败则原样上抛——bootstrap 把启动标记为失败、/api 保持
-    //     503,重启即重试。绝不把 IO 错误当损坏回退备份:那样会把"文件好好的只是
-    //     暂时读不到"降级成最多旧一天的 daily.bak,随后首次落盘把旧状态写回,
-    //     一整天的配置变更(含新填的 API key)静默蒸发——正是安卓修复的灾难路径。
-    //   ③JSON 彻底损坏(SyntaxError) → 隔离原件后走恢复链(recovery → daily.bak →
-    //     pre-sqlite.bak),全败才回默认。
+    // Three failure categories (aligned with APP 70b382f5, applied to PC startup semantics):
+    //   1) Not found -> fresh install, default state.
+    //   2) Transient IO error (EBUSY/EPERM from Windows antivirus/backup locks) ->
+    //      exponential backoff retry; if still failing after 3 retries, rethrow so bootstrap marks startup failed
+    //      and /api stays 503. Never fall back to backup on IO errors (that would downgrade a healthy file to a stale
+    //      daily.bak and silently wipe a day's config changes on next save).
+    //   3) Corrupt JSON (SyntaxError) -> quarantine original, then follow recovery chain (recovery -> daily.bak ->
+    //      pre-sqlite.bak), falling back to default only if all fail.
     let text = "";
     try {
       text = readStateFileWithRetry(statePath);
       parsed = JSON.parse(text) as unknown as Partial<State>;
-      // R1-2(终极补强):state.json 完好但磁盘上有更新鲜的 recovery——上次退出前落盘
-      // 八连败写出的最后一笔抢救数据,不采用即静默丢弃最后一个会话期的全部变更。
+      // R1-2: state.json is intact but a newer recovery file exists on disk — written after 8 consecutive save failures
+      // before last exit; ignoring it would silently drop all changes from the last session.
       const fresher = maybeAdoptFresherRecovery(dataDir, statePath);
       if (fresher) {
-        reportError("persistence", "warn", `检测到上次落盘失败的抢救数据，比主文件更新，已自动采用：${fresher.source}`, undefined, "recovery_adopted", { source: fresher.source, time: new Date(fresher.mtimeMs).toISOString() });
+        reportError("persistence", "warn", `Detected newer recovery data from a previous failed save; adopted automatically: ${fresher.source}`, undefined, "recovery_adopted", { source: fresher.source, time: new Date(fresher.mtimeMs).toISOString() });
         parsed = fresher.state;
       }
     } catch (err) {
       if (!(err instanceof SyntaxError)) throw err;
-      // 损坏原件隔离:数据目录里留 corrupt-<时间戳> 副本供排查/人工抢救
-      // (数据目录卫生已对同族只保最新一份、其余超龄 30 天清),再走恢复链。
+      // Quarantine corrupt original: keep a corrupt-<timestamp> copy in the data dir for inspection/manual salvage
+      // (data dir hygiene keeps the latest per family and prunes >30d old copies), then run recovery chain.
       try {
         copyFileSync(statePath, `${statePath}.corrupt-${Date.now()}`);
       } catch (quarantineErr) {
-        reportError("persistence", "warn", "损坏的设置文件备份失败,恢复继续但不留隔离副本", quarantineErr, "state_corrupt_quarantine_failed");
+        reportError("persistence", "warn", "Failed to quarantine corrupt settings file; continuing recovery without a backup copy", quarantineErr, "state_corrupt_quarantine_failed");
       }
-      console.error("[loadState] state.json 解析失败,按恢复链回退", err);
+      console.error("[loadState] Failed to parse state.json, falling back to recovery chain", err);
       const recovered = recoverStateFromBackups(dataDir, statePath);
       if (recovered) {
-        reportError("persistence", "warn", `设置文件损坏，已从备份 ${recovered.source} 恢复，请核对设置是否最新`, err, "state_restored_from_backup", { source: recovered.source, time: new Date(recovered.mtimeMs).toISOString() });
+        reportError("persistence", "warn", `Settings file was corrupt and restored from backup ${recovered.source}; please verify your settings`, err, "state_restored_from_backup", { source: recovered.source, time: new Date(recovered.mtimeMs).toISOString() });
         parsed = recovered.state;
       } else {
-        reportError("persistence", "error", "设置文件损坏且无可用备份，已重置为默认", err, "state_reset_default");
+        reportError("persistence", "error", "Settings file was corrupt with no usable backup; reset to defaults", err, "state_reset_default");
         parsed = defaultState();
       }
     }
   }
-  // 损坏恢复链全败时 parsed 已是 defaultState;唯一 null 路径 = existsSync 竞态为真后
-  // 文件又被删掉(readStateFileWithRetry 的 ENOENT 抛出非 SyntaxError → 上面已上抛),
-  // 走不到这里——兜底一行纯粹给类型系统。
+  // When recovery fails completely, parsed is already defaultState; null is unreachable (ENOENT throws above), kept for type narrowing.
   if (!parsed) parsed = defaultState();
 
-  // 迁移 + 瘦身(首次升级)。返回 true=迁移完成(活库即权威);false=迁移失败。
+  // Migrate + slim (first upgrade). Returns true if migrated (live DB is authoritative), false on failure.
   const migrated = await migrateConversationsIfNeeded(parsed);
 
-  // DB-first:会话运行时权威 = 活库 + working set,启动不装载会话(元数据也不装)。
-  // 活库健康探测:迁移完成但活库读失败(打开成功而 SELECT 失败的窄场景,如页损坏)
-  // → 尽力从 pre-sqlite.bak 重灌(对应旧回退路径,恢复目标从内存改为活库本身)。
+  // DB-first: runtime source of truth = live DB + working set; do not preload conversations on startup.
+  // Health probe: if migration completed but reading the live DB fails (e.g., page corruption),
+  // try to refill the live DB from pre-sqlite.bak.
   if (migrated) probeConversationsDbOrRecover();
 
   const state = normalizeState(parsed);
   if (migrated) {
-    // 已迁移:state 不持有会话(State.conversations 注释有此字段的完整角色说明)
+    // Migrated: state does not hold conversations (see State.conversations comment)
     delete state.conversations;
   }
-  // 迁移失败:保留 normalizeState 解析出的 parsed.conversations 作写盘重试源——
-  // performStateSave 按标记把它继续写回 state.json,下次启动重试迁移。运行时读路径
-  // 已 DB 化,本次启动会话表现为空,但数据仍在 state.json,不丢。
+  // Migration failed: keep parsed.conversations as retry source — performStateSave writes it back to state.json
+  // so the next startup retries migration. Runtime reads are DB-backed so the list appears empty this run, but data is safe.
   migrateMemoryFilesIfNeeded(state);
   repairRelocatedFilePaths(state);
   migrateExtractedTextToSidecars(state);
   await migrateFileDedupIfNeeded(state);
-  sweepStaleStateTempFiles(); // 1-4:此刻本进程尚未开始任何原子写,清扫安全
-  sweepAgedRecoveryArchives(); // R1-2 ③:.applied 归档(已采用的 recovery)超龄 30 天清扫
+  sweepStaleStateTempFiles(); // 1-4: safe to sweep before this process starts any atomic writes
+  sweepAgedRecoveryArchives(); // R1-2: prune .applied recovery archives older than 30 days
   return state;
 }
 
-/** 瞬时 IO 错误的指数退避重读(100ms→200ms→400ms)。JSON.parse 的 SyntaxError
- *  语义上是"读到了但内容坏了",原样外抛由调用方走损坏恢复链——重试帮不了它。
- *  readFn 参数仅供回归测试注入失败序列,生产恒走 node:fs。 */
+/** Exponential backoff reread for transient IO errors (100ms -> 200ms -> 400ms). SyntaxError from JSON.parse
+ *  means the file was read but corrupt, so rethrow immediately for the recovery chain.
+ *  readFn is only for regression tests to inject failure sequences; production always uses node:fs. */
 export function readStateFileWithRetry(statePathValue: string, readFn: (path: string) => string = (p) => readFileSync(p, "utf8")): string {
   try {
     return readFn(statePathValue);
@@ -494,7 +484,7 @@ export function readStateFileWithRetry(statePathValue: string, readFn: (path: st
     if (!(err instanceof Error)) throw err;
     const transient = /EBUSY|EPERM|EACCES|EAGAIN|UNKNOWN/i.test(err.message);
     if (!transient) throw err;
-    console.warn(`[loadState] state.json 读取失败(疑似临时占用),重试:${err.message}`);
+    console.warn(`[loadState] Failed to read state.json (likely temporary lock), retrying: ${err.message}`);
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       const syncSleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
       syncSleep(100 * 2 ** (attempt - 1));
@@ -502,17 +492,17 @@ export function readStateFileWithRetry(statePathValue: string, readFn: (path: st
         return readFn(statePathValue);
       } catch (retryErr) {
         if (attempt === 3) throw retryErr;
-        console.warn(`[loadState] state.json 重试 ${attempt}/3 失败,继续退避`);
+        console.warn(`[loadState] state.json retry ${attempt}/3 failed, backing off`);
       }
     }
-    throw err; // unreachable(循环内必 return 或 throw),保类型完整
+    throw err; // unreachable (loop always returns or throws), keeps TypeScript happy
   }
 }
 
-/** 全面审查 1-6:StoredFile.path 存绝对路径,便携布局(pc-data 随 exe)下用户移动安装目录/
- *  换盘符/拷目录迁移新机后,字节都还在 files/ 里,账本却指向旧盘符——附件/生图/头像全部 404。
- *  启动时一次性修正:原路径不存在但 files/ 下按落盘命名(basename 或 <id><ext>,上传与导入
- *  都按 <id><ext> 命名,全局唯一)能找到 → 改写账本。修好的路径由 bootstrap 尾部 saveState 落盘。 */
+/** Audit 1-6: StoredFile.path stores absolute paths. In portable layouts, moving the install folder or drive
+ *  leaves files/ intact while the ledger points to the old path (causing 404s for attachments/images/avatars).
+ *  One-time startup repair: if original path is missing but a matching file (basename or <id><ext>) exists
+ *  under files/, rewrite the ledger. Persisted by bootstrap's trailing saveState. */
 export function repairRelocatedFilePathsIn(files: StoredFile[], filesDirPath: string): number {
   let repaired = 0;
   for (const f of files) {
@@ -521,11 +511,11 @@ export function repairRelocatedFilePathsIn(files: StoredFile[], filesDirPath: st
     const ext = extname(f.fileName || "") || extname(f.path || "") || "";
     const byId = join(filesDirPath, `${f.id}${ext}`);
     const candidate = byBasename && existsSync(byBasename) ? byBasename : existsSync(byId) ? byId : "";
-    if (!candidate) continue; // 字节确实没了,读取侧 404 是正确行为
+    if (!candidate) continue; // bytes are genuinely missing; 404 on read is expected
     f.path = candidate;
     repaired++;
   }
-  if (repaired > 0) console.log(`[files] 数据目录搬家修正:${repaired} 个附件路径已改指当前 files/`);
+  if (repaired > 0) console.log(`[files] Relocated data dir repair: ${repaired} attachment paths updated to current files/`);
   return repaired;
 }
 
@@ -533,8 +523,8 @@ function repairRelocatedFilePaths(stateObj: State): number {
   return repairRelocatedFilePathsIn(stateObj.files, filesDir);
 }
 
-/** 1-7:存量账本里的抽取全文迁到旁车文件。幂等(迁完字段即删,重跑零工作量),
- *  无需迁移标记;bootstrap 尾部 saveState 落盘瘦身结果。extractedAt 一并清除(已废弃)。 */
+/** 1-7: migrate inline extracted text from the ledger to sidecar files. Idempotent (field deleted once migrated,
+ *  zero work on rerun), no migration flag needed; bootstrap's trailing saveState persists the slimmed ledger. Also clears deprecated extractedAt. */
 function migrateExtractedTextToSidecars(stateObj: State): void {
   let moved = 0;
   for (const f of stateObj.files) {
@@ -546,18 +536,17 @@ function migrateExtractedTextToSidecars(stateObj: State): void {
     delete legacy.extractedText;
     delete legacy.extractedAt;
   }
-  if (moved > 0) console.log(`[files] 抽取全文迁出账本:${moved} 条已落旁车缓存`);
+  if (moved > 0) console.log(`[files] Migrated ${moved} extracted text entries out of ledger to sidecar cache`);
 }
 
 export const FILE_DEDUP_MIGRATION = "file-dedup-2.0";
 
-/** 备份 2.0 批5b:一次性归并 state.files 中内容重复的条目。历史上安卓 zip 导入对 upload/
- *  零去重(旧条目仍被消息引用删不得),每次 PC↔APP 往返附件翻倍(用户实测 4 份 = 两轮)。
- *  流程:尺寸碰撞组内 sha256 分组 → 每组保留最小 id → 改写活库全部节点 messages 与
- *  settings/generatedImages 中的 /api/files/<dup>/content 引用 → 删除重复条目与其物理文件
- *  (仅当该路径不再被任何保留条目使用)。改写先于删除:任意点崩溃后重跑,分组与映射由
- *  当前内容重新推导,天然幂等。活库未打开、或会话仍在 state.json(SQLite 迁移未完成)时
- *  本次跳过且不写标记,下次启动重试。 */
+/** Backup 2.0 batch 5b: one-time deduplication of duplicate-content entries in state.files. Legacy Android zip
+ *  imports did not dedup upload/, doubling attachments on every PC<->APP round-trip.
+ *  Flow: group size collisions by sha256 -> keep lowest id per group -> rewrite /api/files/<dup>/content refs
+ *  in live DB message nodes and settings/generatedImages -> delete duplicate entries and unreferenced physical files.
+ *  Rewrite precedes delete so rerunning after any crash is naturally idempotent. Skips without setting flag if
+ *  live DB is closed or SQLite migration is incomplete. */
 async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
   const appliedMigrations = Array.isArray(stateObj.appliedMigrations) ? stateObj.appliedMigrations : [];
   if (appliedMigrations.includes(FILE_DEDUP_MIGRATION)) return;
@@ -581,8 +570,8 @@ async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
     }
     const idMap = new Map<number, number>();
     const dupItems: { f: StoredFile; path: string }[] = [];
-    // R1-1:sha256 是同步 CPU/IO 块(GB 级截图库可达分钟级),逐文件让出事件循环并回填
-    // 进度,迁移期的 503/进度端点才有机会被服务。
+    // R1-1: sha256 is synchronous CPU/IO (can take minutes for GB-scale libraries); yield to the event loop
+    // per file and update progress so 503/status endpoints remain responsive during migration.
     let hashTotal = 0;
     for (const group of bySize.values()) if (group.length >= 2) hashTotal += group.length;
     let hashed = 0;
@@ -611,7 +600,7 @@ async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
       }
     }
     if (idMap.size > 0) {
-      // 改写活库节点(单事务);URL 引用形态全系统唯一,直接对节点 JSON 文本做正则替换。
+      // Rewrite live DB nodes (single transaction); URL ref format is globally unique, so regex-replace node JSON directly.
       const rows = db.prepare("SELECT id, messages FROM pc_message_node").all() as { id: string; messages: string }[];
       const update = db.prepare("UPDATE pc_message_node SET messages = ? WHERE id = ?");
       let changedNodes = 0;
@@ -647,7 +636,7 @@ async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
       }
       const dupIds = new Set(idMap.keys());
       stateObj.files = stateObj.files.filter((f) => !dupIds.has(f.id));
-      // 物理清理:保留条目仍在用的路径绝不删(同路径多条目的防御)。
+      // Physical cleanup: never delete a path still used by any kept entry.
       const keptPaths = new Set<string>();
       for (const group of bySize.values()) {
         for (const item of group) {
@@ -661,27 +650,27 @@ async function migrateFileDedupIfNeeded(stateObj: State): Promise<void> {
           unlinkSync(dup.path);
           removedFiles++;
         } catch (rmErr) {
-          console.warn("[file-dedup] 物理文件删除失败(条目已归并,不影响正确性)", dup.path, rmErr);
+          console.warn("[file-dedup] Failed to delete physical file (entries already merged, correctness unaffected)", dup.path, rmErr);
         }
       }
-      console.log(`[file-dedup] 归并 ${idMap.size} 个重复附件条目,改写 ${changedNodes} 个消息节点,清理 ${removedFiles} 个物理文件`);
+      console.log(`[file-dedup] Merged ${idMap.size} duplicate attachment entries, rewrote ${changedNodes} message nodes, removed ${removedFiles} physical files`);
     }
     stateObj.appliedMigrations = [...(Array.isArray(stateObj.appliedMigrations) ? stateObj.appliedMigrations : []), FILE_DEDUP_MIGRATION];
     writeSlimStateJsonSyncForMemory(stateObj);
   } catch (err) {
-    reportError("persistence", "warn", "附件去重迁移失败，下次启动重试", err, "dedup_migration_failed");
+    reportError("persistence", "warn", "Attachment deduplication migration failed; will retry on next startup", err, "dedup_migration_failed");
   }
 }
 
-/** 1.3.2 记忆迁移:把 state.memories 搬到 pc-data/memory/ 目录(三个 JSON 文件)。
- *  迁移完成后 state 不再持有 memories / nextMemoryId(归 memoryStore 管理)。
- *  S2 三道防线:(a) 备份 state.json → pre-memory-split.bak;(b) 迁移完成后立即同步写瘦
- *  state.json(绕过 throttle,标记 + 排除第一时间落盘);(c) memory/ 目录已有数据则不覆盖
- *  (上次半完成),改为从文件加载 + 补写标记,保留用户可能的新增数据。 */
+/** 1.3.2 memory migration: move state.memories into pc-data/memory/ (three JSON files).
+ *  After migration, state no longer holds memories / nextMemoryId (managed by memoryStore).
+ *  S2 safeguards: (a) backup state.json -> pre-memory-split.bak; (b) immediately sync-write slimmed
+ *  state.json (bypassing throttle); (c) if memory/ already has data (interrupted prior run), load from
+ *  files and backfill the flag without overwriting. */
 function migrateMemoryFilesIfNeeded(stateObj: State): void {
   const appliedMigrations = Array.isArray(stateObj.appliedMigrations) ? stateObj.appliedMigrations : [];
 
-  // 已迁移:从 memory/ 目录加载,state 不持有 memories/nextMemoryId。
+  // Already migrated: load from memory/ directory; state does not hold memories/nextMemoryId.
   if (appliedMigrations.includes(MEMORY_FILE_SPLIT_MIGRATION)) {
     memoryStore.load(stateObj);
     delete stateObj.memories;
@@ -689,15 +678,15 @@ function migrateMemoryFilesIfNeeded(stateObj: State): void {
     return;
   }
 
-  // S2 防御(c):标记未写但 memory/ 已有数据——上次迁移半完成(写文件后、写标记前崩)。
-  // 不覆盖!从已有文件加载 + 补写标记,保留用户可能的新增数据。
+  // S2 safeguard (c): flag missing but memory/ already has data (crashed between writing files and flag).
+  // Do not overwrite: load existing files and backfill the flag to preserve any new user data.
   if (existsSync(globalMemoryPath) || existsSync(assistantMemoryPath) || existsSync(pendingMemoryPath)) {
     const gmfTemp = memoryStore.readFile(globalMemoryPath, { version: 1, nextMemoryId: 1, memories: [] }) as GlobalMemoryFile;
     const amfTemp = memoryStore.readFile(assistantMemoryPath, { version: 1, assistants: [] }) as AssistantMemoryFile;
     const hasData = (Array.isArray(gmfTemp.memories) && gmfTemp.memories.length > 0)
       || (Array.isArray(amfTemp.assistants) && amfTemp.assistants.length > 0);
     if (hasData) {
-      console.warn("[memory] 检测到上次迁移半完成,memory/ 已有数据,从文件加载(不覆盖)");
+      console.warn("[memory] Detected partially completed migration (memory/ already has data); loading from files without overwriting");
       memoryStore.load(stateObj);
       stateObj.appliedMigrations = [...appliedMigrations, MEMORY_FILE_SPLIT_MIGRATION];
       delete stateObj.memories;
@@ -707,34 +696,32 @@ function migrateMemoryFilesIfNeeded(stateObj: State): void {
     }
   }
 
-  // 正常首次迁移。S2(a):备份 state.json → pre-memory-split.bak(防覆盖已有备份)。
+  // Normal first-time migration. S2(a): backup state.json -> pre-memory-split.bak (without overwriting existing backup).
   const bakPath = join(dataDir, "state.json.pre-memory-split.bak");
   if (existsSync(statePath) && !existsSync(bakPath)) {
     try {
       copyFileSync(statePath, bakPath);
     } catch (err) {
-      reportError("persistence", "warn", "记忆迁移前备份失败，迁移继续但无快照回退", err, "memory_migration_backup_failed");
+      reportError("persistence", "warn", "Pre-migration memory backup failed; continuing migration without snapshot fallback", err, "memory_migration_backup_failed");
     }
   }
 
   const memoriesToMigrate = Array.isArray(stateObj.memories) ? stateObj.memories : [];
-  console.log(`[memory] 首次升级:迁移 ${memoriesToMigrate.length} 条记忆到 memory/ 目录...`);
+  console.log(`[memory] First upgrade: migrating ${memoriesToMigrate.length} memories to memory/ directory...`);
   memoryStore.migrateFromStateMemories(memoriesToMigrate, stateObj.settings.assistants);
 
   stateObj.appliedMigrations = [...appliedMigrations, MEMORY_FILE_SPLIT_MIGRATION];
   delete stateObj.memories;
   delete stateObj.nextMemoryId;
 
-  // S2(b):立即同步写瘦 state.json,把"标记已写 + memories 已排除"第一时间持久化,
-  // 把"已迁移但标记未落盘"的崩溃窗口压到几乎为零(对齐 migrateConversationsIfNeeded 的纪律)。
+  // S2(b): immediately sync-write slimmed state.json to persist the flag and stripped memories,
+  // minimizing the crash window (aligned with migrateConversationsIfNeeded).
   writeSlimStateJsonSyncForMemory(stateObj);
-  console.log("[memory] 记忆迁移完成");
+  console.log("[memory] Memory migration complete");
 }
 
-// 0-3/8-4:本模块曾在顶层执行 setState(loadState())+代理拦截器安装(import 副作用),
-// 启动顺序全靠 server.ts 的 import 顺序隐式保证,且任何脚本/测试 import 到本模块就会
-// 触发真实磁盘迁移。已收敛到 bootstrap.ts 显式编排;此处原有的三段搬迁遗留无主注释
-// (描述 json-store 写队列/TDZ 约束)一并清除。
+// 0-3/8-4: top-level setState(loadState()) and proxy interceptor setup have been moved to explicit
+// orchestration in bootstrap.ts so importing this module has no disk-migration side effects.
 
 async function migrateConversationsIfNeeded(parsed: Partial<State>): Promise<boolean> {
   const appliedMigrations = Array.isArray(parsed.appliedMigrations) ? parsed.appliedMigrations : [];
@@ -743,60 +730,56 @@ async function migrateConversationsIfNeeded(parsed: Partial<State>): Promise<boo
   let conversationsToMigrate = Array.isArray(parsed.conversations) ? parsed.conversations : [];
   const preSqliteBakPath = join(dataDir, "state.json.pre-sqlite.bak");
 
-  // 方案 B(兜底):state.json 已无 conversations,但 pre-sqlite.bak 里有——说明上次迁移
-  // 失败、saveState 把会话从 state.json 抹空了(此路径已被 performStateSave 的标记门闸堵住,
-  // 这里是纵深防御,捕获任何把 state.json 抹空的未知途径)。从 .bak 救回重灌。
-  // 仅在迁移标记未写时执行:已迁移用户的空活库是合法空状态(用户删光了),不能误复活。
-  // 标记已写会在函数开头早退,不会走到这里。
+  // Plan B fallback: state.json has no conversations, but pre-sqlite.bak does — meaning a prior migration
+  // failed and state.json was cleared (defense-in-depth behind performStateSave's flag gate). Refill from .bak.
+  // Only runs when migration flag is unset (an empty live DB for a migrated user is a valid empty state).
   if (conversationsToMigrate.length === 0) {
     const fromBak = recoverConversationsFromBak();
     if (fromBak.length > 0) {
-      console.log(`[conv-db] 检测到迁移失败残留:从 pre-sqlite.bak 恢复 ${fromBak.length} 条会话`);
-      // R4-1 配套:化石灌库是重大事件(快照可能落后数月),必须让用户看见——正常升级
-      // 首启不走这里(state.json 自带 conversations),走到这里说明会话曾被某种途径抹空。
-      reportError("persistence", "warn", `检测到会话迁移失败残留，已从快照恢复 ${fromBak.length} 条会话，请核对内容`, undefined, "migration_residue_recovered", { count: fromBak.length });
+      console.log(`[conv-db] Detected failed migration residue: restoring ${fromBak.length} conversations from pre-sqlite.bak`);
+      // R4-1: restoring from an older snapshot is a major event and must be surfaced to the user.
+      reportError("persistence", "warn", `Detected failed conversation migration residue; restored ${fromBak.length} conversations from snapshot, please verify`, undefined, "migration_residue_recovered", { count: fromBak.length });
       conversationsToMigrate = fromBak;
     }
   }
 
-  // ① 备份(只在有会话、state.json 存在、.bak 不存在时;防覆盖已有备份)
+  // 1) Backup (only when conversations exist, state.json exists, and .bak does not)
   if (conversationsToMigrate.length > 0 && existsSync(statePath) && !existsSync(preSqliteBakPath)) {
     try {
       copyFileSync(statePath, preSqliteBakPath);
     } catch (err) {
-      reportError("persistence", "warn", "会话迁移前备份失败，迁移继续但无快照回退", err, "conversation_migration_backup_failed");
+      reportError("persistence", "warn", "Pre-migration conversation backup failed; continuing migration without snapshot fallback", err, "conversation_migration_backup_failed");
     }
   }
 
-  // ② 灌库(分批事务,幂等;R1-1 ③)。批间让出事件循环,迁移期启动进度端点可响应;
-  // 中途断电重启后从头重灌,逐会话 upsert 幂等不会脏。
+  // 2) Bulk insert (batched transactions, idempotent; R1-1). Yields between batches so startup status stays responsive.
   if (conversationsToMigrate.length > 0) {
-    console.log(`[conv-db] 首次升级:迁移 ${conversationsToMigrate.length} 条会话进 SQLite 活库...`);
+    console.log(`[conv-db] First upgrade: migrating ${conversationsToMigrate.length} conversations into live SQLite DB...`);
     setStartupPhase("migrate-conversations", 0, conversationsToMigrate.length);
     try {
       await migrateConversationsIntoDbBatched(getConversationsDb()!, conversationsToMigrate, 200, (done, total) => setStartupPhase("migrate-conversations", done, total));
-      console.log("[conv-db] 会话迁移完成");
+      console.log("[conv-db] Conversation migration complete");
     } catch (err) {
-      console.error("[conv-db] 会话迁移失败,保留 state.json 原样,下次启动重试", err);
-      reportError("persistence", "error", "会话迁移到活库失败，数据保持原样，下次启动重试", err, "conversation_migration_failed");
+      console.error("[conv-db] Conversation migration failed; leaving state.json intact to retry on next startup", err);
+      reportError("persistence", "error", "Failed to migrate conversations to live DB; data kept intact, will retry on next startup", err, "conversation_migration_failed");
       return false;
     }
   }
 
-  // ③ 写瘦 state.json(删 conversations + 加迁移标记)
+  // 3) Write slimmed state.json (remove conversations + set migration flag)
   parsed.appliedMigrations = [...appliedMigrations, CONVERSATIONS_SQLITE_MIGRATION];
   delete (parsed as { conversations?: Conversation[] }).conversations;
   try {
     writeSlimStateJsonSync(parsed);
   } catch (err) {
-    reportError("persistence", "warn", "迁移后写瘦设置文件失败，运行不受影响", err, "slim_state_after_migration_failed");
+    reportError("persistence", "warn", "Failed to write slimmed settings file after migration; runtime unaffected", err, "slim_state_after_migration_failed");
   }
   return true;
 }
 
-/** 同步 temp+rename 写瘦 state.json。loadState 启动阶段用(不能异步)。 */
+/** Synchronous temp+rename write for slimmed state.json during loadState startup. */
 
-/** 从 state.json.pre-sqlite.bak 读 conversations(活库损坏时的最后兜底)。 */
+/** Read conversations from state.json.pre-sqlite.bak (last-resort fallback when live DB is corrupt). */
 function recoverConversationsFromBak(): Conversation[] {
   const bakPath = join(dataDir, "state.json.pre-sqlite.bak");
   try {
@@ -804,7 +787,7 @@ function recoverConversationsFromBak(): Conversation[] {
     const bakParsed = JSON.parse(readFileSync(bakPath, "utf8")) as Partial<State>;
     return Array.isArray(bakParsed.conversations) ? bakParsed.conversations : [];
   } catch (err) {
-    reportError("persistence", "error", "会话迁移快照恢复失败", err, "sqlite_backup_restore_failed");
+    reportError("persistence", "error", "Failed to restore conversation migration snapshot", err, "sqlite_backup_restore_failed");
     return [];
   }
 }
@@ -815,16 +798,16 @@ function probeConversationsDbOrRecover(): void {
   try {
     countConversations(db);
   } catch (err) {
-    console.error("[conv-db] 活库读取失败,尝试从 state.json.pre-sqlite.bak 重灌", err);
-    reportError("persistence", "error", "会话库读取失败，正在从迁移备份重灌", err, "live_db_unreadable");
+    console.error("[conv-db] Live DB read failed; attempting refill from state.json.pre-sqlite.bak", err);
+    reportError("persistence", "error", "Failed to read conversation DB; refilling from migration backup", err, "live_db_unreadable");
     const fromBak = recoverConversationsFromBak();
     if (fromBak.length === 0) return;
     try {
       resetConversationsDbTo(fromBak);
-      console.error(`[conv-db] 已从 pre-sqlite.bak 重灌 ${fromBak.length} 个会话`);
+      console.error(`[conv-db] Refilled ${fromBak.length} conversations from pre-sqlite.bak`);
     } catch (err2) {
-      // 读写都失败:库彻底不可用,本次会话为空;bak 原样保留,人工可救
-      reportError("persistence", "error", "会话库重灌失败，本次启动会话列表为空，数据仍在迁移快照中", err2, "live_db_refill_failed");
+      // Both read and write failed: DB unusable, session starts empty; .bak preserved for manual salvage
+      reportError("persistence", "error", "Failed to refill conversation DB; conversation list is empty this run, data remains in migration snapshot", err2, "live_db_refill_failed");
     }
   }
 }

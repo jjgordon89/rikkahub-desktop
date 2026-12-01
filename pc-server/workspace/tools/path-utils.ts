@@ -1,10 +1,6 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/path-utils.ts + src/utils/paths.ts 中被工具层
-// 引用的子集(v0.83.0)。逻辑逐字保留;删去 pi CLI 私有函数(@file 前缀之外的 npm:/git:
-// 判别、云同步 xattr 等)。macOS 文件名变体兜底(NFD/弯引号/窄空格)对 Win/Linux 无害
-// (变体不命中时原样返回),按"照原文搬"保留。
-// 注意:pi 的 resolveToCwd 没有任何边界校验(pi 信任 cwd)——PC 的工作区边界层包裹在
-// Operations 注入点上(boundary.ts,M1-3),本文件保持 pi 原语义。
+// Vendored subset of pi's path-utils.ts and paths.ts (v0.83.0).
+// Note: resolveToCwd performs no boundary checks; workspace boundaries are enforced in boundary.ts.
 
 import { accessSync, constants, realpathSync } from "node:fs";
 import { access } from "node:fs/promises";

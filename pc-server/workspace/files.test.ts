@@ -1,4 +1,4 @@
-// workspace/files.test.ts — 文件面板领域操作单测（M3-5）。reveal 不测（起系统进程）。
+// workspace/files.test.ts — Unit tests for workspace file panel domain operations.
 
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -20,37 +20,37 @@ writeFileSync(join(host, "outside.txt"), "secret");
 const workspace = { id: "w1", root } as Workspace;
 
 describe("listWorkspaceDir", () => {
-  test("目录优先、名称排序,带类型与体积", () => {
+  test("lists directories first sorted by name with type and size", () => {
     const entries = listWorkspaceDir(workspace, "");
     expect(entries.map((e) => e.name)).toEqual(["src", "bin.dat", "readme.md"]);
     expect(entries[0]!.type).toBe("dir");
     expect(entries.find((e) => e.name === "readme.md")!.size).toBeGreaterThan(0);
   });
 
-  test("越界路径拒绝", () => {
+  test("rejects paths outside workspace root", () => {
     expect(() => listWorkspaceDir(workspace, "..")).toThrow(WorkspaceBoundaryError);
   });
 });
 
 describe("previewWorkspaceFile", () => {
-  test("文本文件返回 text", async () => {
+  test("previews text file as text", async () => {
     const preview = await previewWorkspaceFile(workspace, "readme.md");
     expect(preview).toEqual({ kind: "text", text: "# hello", truncated: false, size: 7 });
   });
 
-  test("含 NUL 的文件按二进制处理", async () => {
+  test("treats files containing NUL bytes as binary", async () => {
     const preview = await previewWorkspaceFile(workspace, "bin.dat");
     expect(preview.kind).toBe("binary");
   });
 
-  test("目录/越界拒绝", async () => {
+  test("rejects directory and out-of-root previews", async () => {
     await expect(previewWorkspaceFile(workspace, "src")).rejects.toThrow("Not a file");
     await expect(previewWorkspaceFile(workspace, "../outside.txt")).rejects.toThrow(WorkspaceBoundaryError);
   });
 });
 
 describe("rename/delete", () => {
-  test("重命名限同目录、名称不得含分隔符;root 本身不可动", () => {
+  test("renames within same directory, rejects separators and root", () => {
     writeFileSync(join(root, "old.txt"), "x");
     renameWorkspaceEntry(workspace, "old.txt", "new.txt");
     expect(existsSync(join(root, "new.txt"))).toBe(true);
@@ -58,7 +58,7 @@ describe("rename/delete", () => {
     expect(() => renameWorkspaceEntry(workspace, "", "anything")).toThrow("Cannot rename the workspace root");
   });
 
-  test("删除文件与目录;root 本身不可删", () => {
+  test("deletes files and directories, rejects root", () => {
     writeFileSync(join(root, "src", "tmp.txt"), "x");
     deleteWorkspaceEntry(workspace, "src/tmp.txt");
     expect(existsSync(join(root, "src", "tmp.txt"))).toBe(false);
@@ -68,10 +68,10 @@ describe("rename/delete", () => {
   });
 });
 
-describe("Windows 保留设备名残留处置(问题4,2.0.0 内测)", () => {
+describe("Windows reserved device-name artifact handling", () => {
   const onWindows = process.platform === "win32";
 
-  test.if(onWindows)("字面 nul 残留:面板可见(真实体积)、可预览、可删除", async () => {
+  test.if(onWindows)("literal nul artifact is listable, previewable, and deletable", async () => {
     await Bun.write(windowsSafeFsPath(join(root, "nul")), "stray-bytes");
     const entries = listWorkspaceDir(workspace, "");
     const nul = entries.find((e) => e.name === "nul");
@@ -85,7 +85,7 @@ describe("Windows 保留设备名残留处置(问题4,2.0.0 内测)", () => {
     expect(listWorkspaceDir(workspace, "").some((e) => e.name === "nul")).toBe(false);
   });
 
-  test.if(onWindows)("重命名救活残留;重命名目标为保留名被拒", async () => {
+  test.if(onWindows)("rescues artifact via rename and rejects reserved target names", async () => {
     await Bun.write(windowsSafeFsPath(join(root, "nul")), "rescue-me");
     renameWorkspaceEntry(workspace, "nul", "rescued.txt");
     expect(readFileSync(join(root, "rescued.txt"), "utf-8")).toBe("rescue-me");
@@ -95,7 +95,7 @@ describe("Windows 保留设备名残留处置(问题4,2.0.0 内测)", () => {
     deleteWorkspaceEntry(workspace, "rescued.txt");
   });
 
-  test.if(onWindows)("sweepWorkspaceReservedNameArtifacts 清扫顶层裸名残留", async () => {
+  test.if(onWindows)("sweepWorkspaceReservedNameArtifacts removes top-level reserved-name artifacts", async () => {
     await Bun.write(windowsSafeFsPath(join(root, "nul")), "x");
     sweepWorkspaceReservedNameArtifacts(root);
     expect(listWorkspaceDir(workspace, "").some((e) => e.name === "nul")).toBe(false);

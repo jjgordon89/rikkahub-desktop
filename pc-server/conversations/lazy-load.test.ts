@@ -1,5 +1,5 @@
-// 活库读取原语单测：元数据装载 / 单会话节点读取 / 全量组合(迁移与导入合并路径的基础)。
-// ensure/mark 状态机依赖 state 与 conversationsDb 单例，由 request-chain smoke 与真机端到端覆盖。
+// Unit tests for live DB read primitives: metadata loading, single-conversation node reads, and full assembly (used by migration/import merge).
+// The ensure/mark state machine depends on state and conversationsDb singletons, covered by request-chain smoke and E2E tests.
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 
@@ -21,19 +21,19 @@ function seededDb(): Database {
     );
   `);
   const conv = db.prepare("INSERT INTO pc_conversation VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-  conv.run("c-new", "a1", "较新会话", "", '["s1"]', 1, 2000, 2100);
-  conv.run("c-old", "a1", "较旧会话", "sys", "[]", 0, 1000, 1100);
+  conv.run("c-new", "a1", "Newer conversation", "", '["s1"]', 1, 2000, 2100);
+  conv.run("c-old", "a1", "Older conversation", "sys", "[]", 0, 1000, 1100);
   const node = db.prepare("INSERT INTO pc_message_node VALUES (?, ?, ?, ?, ?)");
   const msgs = (texts: string[]) => JSON.stringify(texts.map((t) => message("USER", [{ type: "text", text: t }])));
-  // 故意乱序插入，验证 node_index 排序
-  node.run("n2", "c-old", 1, msgs(["第二节点"]), 0);
-  node.run("n1", "c-old", 0, msgs(["第一节点"]), 2);
+  // Insert out of order intentionally to verify node_index sorting
+  node.run("n2", "c-old", 1, msgs(["Second node"]), 0);
+  node.run("n1", "c-old", 0, msgs(["First node"]), 2);
   node.run("n3", "c-new", 0, "{corrupt json", 0);
   return db;
 }
 
 describe("loadConversationMetasFromDb", () => {
-  test("只装元数据：messages 为空、字段还原、create_at 倒序", () => {
+  test("loads metadata only: empty messages, fields restored, descending create_at order", () => {
     const metas = loadConversationMetasFromDb(seededDb());
     expect(metas.map((c) => c.id)).toEqual(["c-new", "c-old"]);
     expect(metas[0].messages).toEqual([]);
@@ -44,14 +44,14 @@ describe("loadConversationMetasFromDb", () => {
 });
 
 describe("loadConversationNodesFromDb", () => {
-  test("按 node_index 组装，selectIndex 还原", () => {
+  test("assembles by node_index and restores selectIndex", () => {
     const nodes = loadConversationNodesFromDb(seededDb(), "c-old");
     expect(nodes.map((n) => n.id)).toEqual(["n1", "n2"]);
     expect(nodes[0].selectIndex).toBe(2);
-    expect(nodes[0].messages[0].parts).toEqual([{ type: "text", text: "第一节点" }]);
+    expect(nodes[0].messages[0].parts).toEqual([{ type: "text", text: "First node" }]);
   });
 
-  test("损坏节点 JSON 得到空消息数组（不抛错）", () => {
+  test("corrupted node JSON yields empty messages array without throwing", () => {
     const nodes = loadConversationNodesFromDb(seededDb(), "c-new");
     expect(nodes).toHaveLength(1);
     expect(nodes[0].messages).toEqual([]);
@@ -59,7 +59,7 @@ describe("loadConversationNodesFromDb", () => {
 });
 
 describe("loadAllConversationsFromDb", () => {
-  test("等价于元数据 + 各会话节点的组合", () => {
+  test("matches combination of metadata and per-conversation nodes", () => {
     const all = loadAllConversationsFromDb(seededDb());
     expect(all.map((c) => c.id)).toEqual(["c-new", "c-old"]);
     expect(all[1].messages.map((n) => n.id)).toEqual(["n1", "n2"]);

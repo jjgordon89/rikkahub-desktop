@@ -1,5 +1,5 @@
-// assets/icons.ts — AI 品牌图标服务（lobehub 图标代理 + 本地缓存 + 兜底 SVG）
-// 纪律：纯搬迁自 server.ts（阶段 5.3b），行为不变。
+// assets/icons.ts — AI brand icon service (lobehub proxy + local cache + fallback SVG)
+// Discipline: moved from server.ts; behavior unchanged.
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -25,18 +25,16 @@ const iconRules: Array<[RegExp, string]> = [
   [/claude/i, "claude-color.svg"],
   [/anthropic/i, "anthropic.svg"],
   [/deepseek/i, "deepseek-color.svg"],
-  // muse-spark/glimmer(Meta 系,对齐 APP PATTERN_META)落 meta 标。
+  // muse-spark/glimmer (Meta family) maps to Meta icon.
   [/meta\b|(?<!o)llama|muse/i, "meta-color.svg"],
   [/grok/i, "grok.svg"],
   [/qwen|qwq|qvq/i, "qwen-color.svg"],
-  // 豆包:label 是中文"豆包",APP 模式为 doubao|豆包|火山;火山由下方 bytedance 规则兜住,
-  // 这里补 doubao|豆包 让搜索服务的中文标签命中豆包专属图标(而非落 bytedance)。
+  // Doubao: match Doubao icon before falling through to ByteDance.
   [/doubao|豆包/i, "doubao-color.svg"],
   [/openrouter/i, "openrouter.svg"],
   [/zhipu|智谱|glm/i, "zhipu-color.svg"],
   [/mistral/i, "mistral-color.svg"],
-  // 腾讯混元:新旗舰官方 modelId 为裸小写 hy3/hy4(-preview),不含 hunyuan 字串,补词边界
-  // 判定接住(防误伤别家带 hy 的名字);APP 端对 hy3/hy4 无专属图标落 fallback,PC 用混元标更贴。
+  // Tencent Hunyuan: also match bare hy3/hy4 model IDs with word boundaries.
   [/hunyuan|tencent|腾讯混元|\bhy[3-9]\b/i, "hunyuan-color.svg"],
   [/gemma/i, "gemma-color.svg"],
   [/perplexity/i, "perplexity-color.svg"],
@@ -45,16 +43,13 @@ const iconRules: Array<[RegExp, string]> = [
   [/silicon|硅基/i, "siliconflow.svg"],
   [/aihubmix/i, "aihubmix-color.svg"],
   [/ollama/i, "ollama.svg"],
-  // GitHub Copilot 订阅预置显示名已精简为「Copilot」——不含 github 字串,须显式命中。
+  // Explicitly match Copilot preset display name.
   [/github|copilot/i, "github.svg"],
   [/cloudflare/i, "cloudflare-color.svg"],
   [/minimax/i, "minimax-color.svg"],
   [/xai/i, "xai.svg"],
   [/juhenext/i, "juhenext.png"],
-  // 裸 K 系列(词边界):Moonshot K3 起的短格式模型 id(如 "k3"/"k3.5",聚合商列表常见)
-  // 不带 kimi 前缀,旧规则漏匹配落灰底字母兜底。\b 保证不误伤 grok-3/deepseek3 等
-  // (k 前是字母无词边界)。k2 故意不收:裸 "k2" 与 LLM360 K2 撞名,且 Kimi k2 系列
-  // 官方 id 均带 kimi 前缀。
+  // Bare K3+ short model IDs (word-bounded so grok-3 etc. do not match; k2 excluded to avoid LLM360 K2).
   [/kimi|\bk[3-9](?:\.\d+)?\b/i, "kimi-color.svg"],
   [/moonshot|月之暗面/i, "moonshot.svg"],
   [/302/i, "302ai.svg"],
@@ -80,7 +75,7 @@ const iconRules: Array<[RegExp, string]> = [
   [/firecrawl/i, "firecrawl.svg"],
   [/jina/i, "jina.svg"],
   [/tinyfish/i, "tinyfish.svg"],
-  // serper 不在 lobehub 图标库(APP 同样落灰底字母),用官方品牌标(serper.dev 的 S-in-ring)。
+  // Use official Serper brand icon (not in lobehub icon set).
   [/serper/i, "serper.png"],
   [/searxng/i, "searxng.svg"],
   [/naapi|钠/i, "naapi.jpg"],

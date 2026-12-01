@@ -1,6 +1,6 @@
-// issue #62 产品级回归锁:真实 server.ts 子进程的回环整组占有。只占 127.0.0.1 时,第三方在 ::1
-// 上的监听会接走 localhost 的界面流量而顺延察觉不到;现在两扇门必须都由我们应答,::1 被占必须
-// 整组顺延,且顺延时已绑的 127.0.0.1 被回滚释放。
+// Issue #62 product regression lock: atomic loopback binding in a real server.ts subprocess.
+// Binding only 127.0.0.1 lets a third-party ::1 listener hijack localhost traffic unnoticed;
+// both endpoints must be served by us, ::1 conflict must advance the whole group and release 127.0.0.1.
 import { waitForServerReady } from "../test-utils/e2e-server";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
@@ -34,9 +34,9 @@ async function statusCode(url: string): Promise<number> {
   }
 }
 
-describe.skipIf(!probeIpv6Loopback())("回环整组占有(真实服务端)", () => {
+describe.skipIf(!probeIpv6Loopback())("atomic loopback binding (real server)", () => {
   for (const hostArgs of [[], ["--host", "localhost"]]) {
-    test(`${hostArgs.join(" ") || "默认"}:127.0.0.1 与 [::1] 都由我们应答`, async () => {
+    test(`${hostArgs.join(" ") || "default"}: both 127.0.0.1 and [::1] are served by us`, async () => {
       const proc = spawnServer(["--port", String(freePort()), ...hostArgs]);
       try {
         const port = await waitForServerReady(proc);
@@ -48,7 +48,7 @@ describe.skipIf(!probeIpv6Loopback())("回环整组占有(真实服务端)", () 
     }, 30_000);
   }
 
-  test("#62:::1:P 已被他人占用 → 整组顺延离开 P,新端口两扇门都通,127.0.0.1:P 已释放", async () => {
+  test("#62: ::1:P occupied -> advances past P, both endpoints work on new port, 127.0.0.1:P released", async () => {
     const preferred = freePort();
     const squatter = Bun.listen({ hostname: "::1", port: preferred, socket: { data() {} } });
     const proc = spawnServer(["--port", String(preferred)]);
@@ -57,7 +57,7 @@ describe.skipIf(!probeIpv6Loopback())("回环整组占有(真实服务端)", () 
       expect(port).not.toBe(preferred);
       expect(await statusCode(`http://127.0.0.1:${port}/api/startup/status`)).toBe(200);
       expect(await statusCode(`http://[::1]:${port}/api/startup/status`)).toBe(200);
-      // 回滚没释放的话这里会抛 EADDRINUSE
+      // Throws EADDRINUSE if rollback failed to release 127.0.0.1:P
       Bun.listen({ hostname: "127.0.0.1", port: preferred, socket: { data() {} } }).stop(true);
     } finally {
       proc.kill();

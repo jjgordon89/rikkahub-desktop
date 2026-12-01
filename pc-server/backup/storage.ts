@@ -1,5 +1,5 @@
-// backup/storage.ts — 远端备份存储客户端（WebDAV、S3 SigV4）
-// 纪律：负责远端列表/上传/恢复/删除与连接测试；zip 生成与导入逻辑分别在 export.ts / import.ts。
+// backup/storage.ts — Remote backup storage clients (WebDAV, S3 SigV4).
+// Handles remote list/upload/download/delete and connection tests.
 
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ function webDavAuthHeader(config: WebDavConfig): Record<string, string> {
 
 function webDavUrl(config: WebDavConfig, fileName = "") {
   const base = config.url.trim().replace(/\/+$/, "");
-  if (!base) throw new Error("WebDAV URL 为空");
+  if (!base) throw new Error("WebDAV URL is empty");
   const parts = [config.path, fileName]
     .map((part) => String(part ?? "").trim().replace(/^\/+|\/+$/g, ""))
     .filter(Boolean)
@@ -50,7 +50,7 @@ export async function webDavEnsureCollection(config: WebDavConfig) {
   if (check.ok || check.status === 207) return;
   const create = await webDavRequest(config, "MKCOL");
   if (!create.ok && create.status !== 405) {
-    throw new Error(`WebDAV 创建目录失败：${create.status} ${(await create.text()).slice(0, 500)}`);
+    throw new Error(`WebDAV directory creation failed: ${create.status} ${(await create.text()).slice(0, 500)}`);
   }
 }
 
@@ -82,12 +82,12 @@ function parseWebDavItems(xml: string) {
       return match ? stripXmlText(match[1]) : "";
     };
     const href = value("href");
-    // 5-7:畸形 href(如裸 %)会让 decodeURIComponent 抛 URIError,炸掉整个列表接口;退回原文。
+    // 5-7: fall back to raw href if decodeURIComponent throws URIError on malformed %.
     const rawName = href.replace(/\/$/, "").split("/").pop() ?? "";
     let decodedName = rawName;
     try {
       decodedName = decodeURIComponent(rawName);
-    } catch { /* 保留原文 */ }
+    } catch { /* keep raw href */ }
     const displayName = value("displayname") || decodedName;
     return {
       href,
@@ -106,7 +106,7 @@ export async function webDavListBackups(config: WebDavConfig) {
     body: "<D:propfind xmlns:D=\"DAV:\"><D:prop><D:displayname/><D:getcontentlength/><D:getlastmodified/><D:resourcetype/></D:prop></D:propfind>",
   });
   const text = await response.text();
-  if (!response.ok && response.status !== 207) throw new Error(`WebDAV 列表失败：${response.status} ${text.slice(0, 500)}`);
+  if (!response.ok && response.status !== 207) throw new Error(`WebDAV list failed: ${response.status} ${text.slice(0, 500)}`);
   return parseWebDavItems(text)
     // Accept both .zip (current PC + Android format) and .json (legacy PC format) so users
     // who upgrade from an older PC version still see their old backups, and Android-origin
@@ -123,7 +123,7 @@ export async function webDavBackup(config: WebDavConfig, onProgress?: (message: 
   const zipPath = join(tmpRoot, fileName);
   try {
     const { size } = createSettingsBackupZipToPath(zipPath, (msg) => onProgress?.(msg));
-    onProgress?.("正在上传...", 0);
+    onProgress?.("Uploading...", 0);
     const file = Bun.file(zipPath);
     let uploaded = 0;
     const progressStream = new ReadableStream<Uint8Array>({
@@ -136,7 +136,7 @@ export async function webDavBackup(config: WebDavConfig, onProgress?: (message: 
             ctrl.enqueue(value);
             uploaded += value.length;
             const pct = Math.round(uploaded / size * 100);
-            onProgress?.(`正在上传 (${pct}%)`, pct);
+            onProgress?.(`Uploading (${pct}%)`, pct);
           }
           ctrl.close();
         } catch (err) {
@@ -153,7 +153,7 @@ export async function webDavBackup(config: WebDavConfig, onProgress?: (message: 
       timeoutMs: 0,
     });
     const text = await response.text();
-    if (!response.ok) throw new Error(`WebDAV 备份失败：${response.status} ${text.slice(0, 500)}`);
+    if (!response.ok) throw new Error(`WebDAV backup failed: ${response.status} ${text.slice(0, 500)}`);
     return { fileName, size };
   } finally {
     try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* best-effort */ }
@@ -161,11 +161,11 @@ export async function webDavBackup(config: WebDavConfig, onProgress?: (message: 
 }
 
 export async function webDavRestore(config: WebDavConfig, fileName: string, onProgress?: (message: string, percent?: number) => void) {
-  onProgress?.("正在下载...", 0);
+  onProgress?.("Downloading...", 0);
   const response = await webDavRequest(config, "GET", fileName, { timeoutMs: 0 });
   if (!response.ok) {
     const text = await response.text();
-    throw new Error(`WebDAV 下载失败：${response.status} ${text.slice(0, 500)}`);
+    throw new Error(`WebDAV download failed: ${response.status} ${text.slice(0, 500)}`);
   }
   await streamResponseToTempAndRestore(response, fileName, onProgress);
 }
@@ -173,7 +173,7 @@ export async function webDavRestore(config: WebDavConfig, fileName: string, onPr
 export async function webDavDelete(config: WebDavConfig, fileName: string) {
   const response = await webDavRequest(config, "DELETE", fileName);
   const text = await response.text();
-  if (!response.ok) throw new Error(`WebDAV 删除失败：${response.status} ${text.slice(0, 500)}`);
+  if (!response.ok) throw new Error(`WebDAV delete failed: ${response.status} ${text.slice(0, 500)}`);
 }
 
 // AWS Signature Version 4 — see https://docs.aws.amazon.com/general/latest/gr/sigv4_signing.html.
@@ -203,10 +203,8 @@ function awsUriEncode(value: string, encodeSlash: boolean) {
   return result;
 }
 
-// endpoint 空 = 原生 AWS S3,"auto" 不是 AWS 认可的 region,host 与签名都需要真实 region;
-// endpoint 非空 = S3 兼容服务(R2 / MinIO 等),它们对 region 宽容,"auto" 作为签名占位能被接受。
-// 故仅当 endpoint 空且 region 为空/"auto" 时 fallback 到 us-east-1(AWS 通用默认,也是旧 PC 默认),
-// 避免 host 拼成无效的 s3.auto.amazonaws.com、签名 scope 用 AWS 不认的 "auto"。
+// Empty endpoint = native AWS S3 (fall back empty/"auto" region to us-east-1);
+// custom endpoint = S3-compatible service (R2/MinIO) where "auto" is accepted.
 function effectiveS3Region(config: S3Config): string {
   const region = config.region.trim();
   if (!config.endpoint.trim() && (region === "" || region.toLowerCase() === "auto")) return "us-east-1";
@@ -219,7 +217,7 @@ function s3EndpointHost(config: S3Config) {
     const parsed = new URL(/^https?:\/\//i.test(explicit) ? explicit : `https://${explicit}`);
     return { protocol: parsed.protocol, host: parsed.host, base: `${parsed.protocol}//${parsed.host}` };
   }
-  // endpoint 空 = 原生 AWS。region "auto" 对 AWS 无效,effectiveS3Region 已 fallback us-east-1。
+  // Empty endpoint = native AWS; effectiveS3Region already falls back to us-east-1.
   const host = `s3.${effectiveS3Region(config)}.amazonaws.com`;
   return { protocol: "https:", host, base: `https://${host}` };
 }
@@ -248,8 +246,8 @@ function s3RequestUrl(config: S3Config, key: string, query: Record<string, strin
 // warn that an MITM could tamper with the body), which every S3-compatible endpoint we
 // target requires anyway.
 function s3Sign(config: S3Config, method: string, key: string, query: Record<string, string>, payload: Buffer, payloadHashOverride?: string) {
-  if (!config.accessKeyId || !config.secretAccessKey) throw new Error("S3 凭据未配置");
-  if (!config.bucket) throw new Error("S3 bucket 未配置");
+  if (!config.accessKeyId || !config.secretAccessKey) throw new Error("S3 credentials are not configured");
+  if (!config.bucket) throw new Error("S3 bucket is not configured");
   const { requestUrl, canonicalUri, canonicalQuery, host } = s3RequestUrl(config, key, query);
   const now = new Date();
   const amzDate = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
@@ -334,7 +332,7 @@ async function s3Request(
 }
 
 function s3Prefix() {
-  // 对齐 APP:备份前缀硬编码(APP 无 config 字段,固定 rikkahub_backups/)。
+  // Matches Android: hardcoded rikkahub_backups/ prefix.
   return "rikkahub_backups/";
 }
 
@@ -342,21 +340,20 @@ export async function s3TestConnection(config: S3Config) {
   // HEAD on the bucket validates credentials + endpoint without listing.
   const response = await s3Request(config, "GET", "", { query: { "list-type": "2", "max-keys": "1" } });
   const text = await response.text();
-  if (!response.ok) throw new Error(`S3 测试失败：${response.status} ${text.slice(0, 500)}`);
+  if (!response.ok) throw new Error(`S3 test failed: ${response.status} ${text.slice(0, 500)}`);
 }
 
 export async function s3ListBackups(config: S3Config) {
   const prefix = `${s3Prefix()}backup_`;
   const items: Array<{ href: string; displayName: string; size: number; lastModified: string }> = [];
-  // 5-7:ListObjectsV2 单页最多 1000 个对象,按 continuation-token 翻页,长期用户的
-  // 备份列表不再截断。上限 50 页(5 万对象)防畸形响应死循环。
+  // 5-7: paginate ListObjectsV2 via continuation-token (capped at 50 pages / 50k objects).
   let continuationToken: string | undefined;
   for (let page = 0; page < 50; page++) {
     const query: Record<string, string> = { "list-type": "2", prefix };
     if (continuationToken) query["continuation-token"] = continuationToken;
     const response = await s3Request(config, "GET", "", { query });
     const text = await response.text();
-    if (!response.ok) throw new Error(`S3 列表失败：${response.status} ${text.slice(0, 500)}`);
+    if (!response.ok) throw new Error(`S3 list failed: ${response.status} ${text.slice(0, 500)}`);
     collectS3Contents(text, items);
     const truncated = /<IsTruncated>true<\/IsTruncated>/i.test(text);
     const tokenMatch = text.match(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/i);
@@ -396,7 +393,7 @@ export async function s3Backup(config: S3Config, onProgress?: (message: string, 
   const zipPath = join(tmpRoot, fileName);
   try {
     const { size } = createSettingsBackupZipToPath(zipPath, (msg) => onProgress?.(msg));
-    onProgress?.("正在上传...", 0);
+    onProgress?.("Uploading...", 0);
     const file = Bun.file(zipPath);
     let uploaded = 0;
     const progressStream = new ReadableStream<Uint8Array>({
@@ -409,7 +406,7 @@ export async function s3Backup(config: S3Config, onProgress?: (message: string, 
             ctrl.enqueue(value);
             uploaded += value.length;
             const pct = Math.round(uploaded / size * 100);
-            onProgress?.(`正在上传 (${pct}%)`, pct);
+            onProgress?.(`Uploading (${pct}%)`, pct);
           }
           ctrl.close();
         } catch (err) {
@@ -424,7 +421,7 @@ export async function s3Backup(config: S3Config, onProgress?: (message: string, 
       timeoutMs: 0,
     });
     const text = await response.text();
-    if (!response.ok) throw new Error(`S3 备份失败：${response.status} ${text.slice(0, 500)}`);
+    if (!response.ok) throw new Error(`S3 backup failed: ${response.status} ${text.slice(0, 500)}`);
     return { fileName, size };
   } finally {
     try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* best-effort */ }
@@ -433,11 +430,11 @@ export async function s3Backup(config: S3Config, onProgress?: (message: string, 
 
 export async function s3Restore(config: S3Config, fileName: string, onProgress?: (message: string, percent?: number) => void) {
   const key = `${s3Prefix()}${fileName}`;
-  onProgress?.("正在下载...", 0);
+  onProgress?.("Downloading...", 0);
   const response = await s3Request(config, "GET", key, { timeoutMs: 0 });
   if (!response.ok) {
     const text = await response.text();
-    throw new Error(`S3 下载失败：${response.status} ${text.slice(0, 500)}`);
+    throw new Error(`S3 download failed: ${response.status} ${text.slice(0, 500)}`);
   }
   await streamResponseToTempAndRestore(response, fileName, onProgress);
 }
@@ -446,5 +443,5 @@ export async function s3Delete(config: S3Config, fileName: string) {
   const key = `${s3Prefix()}${fileName}`;
   const response = await s3Request(config, "DELETE", key);
   const text = await response.text();
-  if (!response.ok && response.status !== 204) throw new Error(`S3 删除失败：${response.status} ${text.slice(0, 500)}`);
+  if (!response.ok && response.status !== 204) throw new Error(`S3 delete failed: ${response.status} ${text.slice(0, 500)}`);
 }

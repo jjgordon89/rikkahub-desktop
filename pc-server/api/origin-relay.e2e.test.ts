@@ -1,8 +1,8 @@
-// api/origin-relay.e2e.test.ts — 真实 server.ts 子进程的 origin 接力全链路(阶段1验收锁):
-// 预置记录 + --ui-shell 启动 → 三行标记顺序正确 → 旧 origin 出接力页 → POST 收数 →
-// 带凭证落地拿到注入数据块 → 记录写成当前 origin → 凭证重放失效 → 临时监听关闭。
-// 端口一律从 OS 分配端口派生,绝不碰真实默认端口。落地注入的「响应体」断言仅在静态根
-// 存在时执行(CI 的 pc-server 测试不预构建 web-ui;落地判定/记录/一次性不依赖构建产物)。
+// api/origin-relay.e2e.test.ts — Full origin-relay e2e test with real server.ts subprocess (phase 1 lock):
+// Pre-seeded record + --ui-shell -> 3 startup markers in order -> old origin serves relay page -> POST data ->
+// land with ticket & receive injected payload -> record updated to new origin -> replay rejected -> temp listener closed.
+// All ports are OS-assigned, never touching the real default port. Response-body injection assertion runs only
+// when static root exists (CI pc-server tests don't prebuild web-ui; landing/recording/one-time logic doesn't need it).
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,7 +37,7 @@ interface StartupMarkers {
   acc: string;
 }
 
-/** 收集三行启动标记(UI_ORIGIN / UI_ENTRY / PORT,顺序由服务端保证)。 */
+/** Collect 3 startup markers (UI_ORIGIN / UI_ENTRY / PORT, order guaranteed by server). */
 async function waitStartupMarkers(proc: ReturnType<typeof Bun.spawn>, timeoutMs = 20_000): Promise<StartupMarkers> {
   const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
   const decoder = new TextDecoder();
@@ -53,8 +53,8 @@ async function waitStartupMarkers(proc: ReturnType<typeof Bun.spawn>, timeoutMs 
   const port = Number(/RIKKAHUB_PORT:(\d+)/.exec(acc)?.[1]);
   const uiOrigin = /RIKKAHUB_UI_ORIGIN:(\S+)/.exec(acc)?.[1] ?? "";
   const uiEntry = /RIKKAHUB_UI_ENTRY:(\S+)/.exec(acc)?.[1] ?? "";
-  if (!port || !uiOrigin || !uiEntry) throw new Error(`启动标记不完整,输出:\n${acc.slice(0, 2000)}`);
-  // 顺序契约:UI_* 两行都在端口标记之前
+  if (!port || !uiOrigin || !uiEntry) throw new Error(`Incomplete startup markers, output:\n${acc.slice(0, 2000)}`);
+  // Order contract: both UI_* lines precede PORT
   expect(acc.indexOf("RIKKAHUB_UI_ORIGIN:")).toBeLessThan(acc.indexOf("RIKKAHUB_PORT:"));
   expect(acc.indexOf("RIKKAHUB_UI_ENTRY:")).toBeLessThan(acc.indexOf("RIKKAHUB_PORT:"));
   return { uiOrigin, uiEntry, port, acc };
@@ -68,8 +68,8 @@ function presetRecord(dataDir: string, origin: string): void {
   writeFileSync(join(dataDir, "ui-origin.json"), serializeUiOriginRecord(origin, Date.now()), "utf8");
 }
 
-describe("界面 origin 接力(真实服务端)", () => {
-  test("主链路:标记顺序 → 接力页 → POST → 带凭证落地注入 → 记录 → 一次性 → 关闭", async () => {
+describe("UI origin relay (real server)", () => {
+  test("main flow: marker order -> relay page -> POST -> ticket landing injection -> record -> one-time -> shutdown", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rkh-relay-e2e-"));
     const Q = freePort();
     const P = freePort();
@@ -81,7 +81,7 @@ describe("界面 origin 接力(真实服务端)", () => {
       expect(markers.uiEntry).toBe(`http://localhost:${Q}/`);
       expect(markers.acc).toContain("[startup] UI origin relay armed");
 
-      // 旧 origin 上的接力页(视觉即启动屏,含写死的 nonce)
+      // Relay page on old origin (splash screen with embedded nonce)
       const page = await fetch(`http://localhost:${Q}/`, { headers: { "sec-fetch-dest": "document" } });
       expect(page.status).toBe(200);
       const html = await page.text();
@@ -89,7 +89,7 @@ describe("界面 origin 接力(真实服务端)", () => {
       const nonce = /,n="([^"]+)"/.exec(html)?.[1];
       expect(nonce).toBeTruthy();
 
-      // POST:合法 Origin + nonce → 204
+      // POST: valid Origin + nonce -> 204
       const post = await fetch(`http://localhost:${Q}${RELAY_POST_PATH}`, {
         method: "POST",
         headers: { origin: `http://localhost:${Q}`, "content-type": "application/json" },
@@ -97,7 +97,7 @@ describe("界面 origin 接力(真实服务端)", () => {
       });
       expect(post.status).toBe(204);
 
-      // 带凭证落地:一次性注入(CI 无 web-ui 构建时跳过响应体断言,记录/一次性仍锁)
+      // Landing with ticket: one-time injection (skip body assertion if web-ui not built in CI)
       const hasStaticRoot = resolveStaticRoot() !== null;
       const landing = await fetch(`http://localhost:${P}/?${RELAY_QUERY_KEY}=${encodeURIComponent(nonce!)}`, {
         headers: { "sec-fetch-dest": "document" },
@@ -110,13 +110,13 @@ describe("界面 origin 接力(真实服务端)", () => {
       }
       expect(readUiOriginRecord(join(dataDir, "ui-origin.json"))).toBe(`http://localhost:${P}`);
 
-      // 凭证重放:数据一次性,不再注入
+      // Ticket replay: one-time payload, no longer injected
       const replay = await fetch(`http://localhost:${P}/?${RELAY_QUERY_KEY}=${encodeURIComponent(nonce!)}`, {
         headers: { "sec-fetch-dest": "document" },
       });
       expect((await replay.text()).includes("e2e-tabs-state")).toBe(false);
 
-      // 落地 1s 后旧 origin 临时监听关闭
+      // Old origin temp listener closes 1s after landing
       await Bun.sleep(1400);
       expect(await probeClosed(`http://localhost:${Q}/`)).toBe("closed");
     } finally {
@@ -125,7 +125,7 @@ describe("界面 origin 接力(真实服务端)", () => {
     }
   }, 40_000);
 
-  test("无 --ui-shell(无界面消费者)→ 不开临时监听,ENTRY 即最终 origin 根路径", async () => {
+  test("without --ui-shell -> no temp listener, ENTRY is final origin root", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rkh-relay-e2e-"));
     const Q = freePort();
     const P = freePort();
@@ -142,14 +142,14 @@ describe("界面 origin 接力(真实服务端)", () => {
     }
   }, 40_000);
 
-  test("旧端口被他人占用 → 接力放弃,ENTRY = 最终 origin,服务正常", async () => {
+  test("old port already occupied -> relay skipped, ENTRY = final origin, server healthy", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rkh-relay-e2e-"));
     const Q = freePort();
     const P = freePort();
     presetRecord(dataDir, `http://localhost:${Q}`);
     const squatter = Bun.listen({ hostname: "127.0.0.1", port: Q, socket: { data() {} } });
     const proc = spawnServer(["--port", String(P), "--ui-shell"], dataDir);
-    // 「origin relay skipped」走 console.warn(stderr),后台汇集以便断言
+    // "origin relay skipped" logs to console.warn (stderr); collect in background for assertion
     let stderrAcc = "";
     void (async () => {
       const reader = (proc.stderr as ReadableStream<Uint8Array>).getReader();
@@ -160,17 +160,17 @@ describe("界面 origin 接力(真实服务端)", () => {
         stderrAcc += decoder.decode(value, { stream: true });
       }
     })().catch(() => {
-      // proc.kill() 截断流属正常收尾,汇集到哪算哪。
+      // proc.kill() truncating the stream is normal teardown.
     });
     try {
       const markers = await waitStartupMarkers(proc);
       expect(markers.uiEntry).toBe(`http://localhost:${P}/`);
       await Bun.sleep(150);
       expect(stderrAcc).toContain("origin relay skipped");
-      // 主服务照常
+      // Main server works normally
       const status = await fetch(`http://localhost:${P}/api/startup/status`);
       expect(status.status).toBe(200);
-      // 记录未动(没落地):仍是旧值,下次启动还会重试接力
+      // Record unchanged (did not land): still old value, will retry relay on next startup
       expect(readUiOriginRecord(join(dataDir, "ui-origin.json"))).toBe(`http://localhost:${Q}`);
     } finally {
       proc.kill();

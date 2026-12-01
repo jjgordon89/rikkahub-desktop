@@ -1,5 +1,4 @@
-// conversations/stats.ts — 使用统计聚合（每日消息量/token/模型分布）
-// 纪律：纯搬迁自 server.ts（阶段 5.3h），行为不变。
+// conversations/stats.ts — Usage statistics aggregation (daily messages, tokens, model breakdown)
 
 import type { DailyStat } from "../foundation/types";
 import { dateKey, textFromParts } from "../foundation/utils";
@@ -7,9 +6,7 @@ import { state } from "../persistence/json-store";
 import { flushConvDirtyNow, getConversationsDb, loadConversationNodesFromDb } from "./index";
 import { listAllConversationMetas } from "./read-queries";
 
-// 2-4:此前同步遍历全部会话×全部节点(JSON.parse 每行),5k 会话级别的库单次请求
-// 阻塞事件循环数秒,期间所有流式冻结。改 async 分片:每 50 个会话 await 让出一次,
-// 统计口径不变(SQL 侧聚合需在 SQL 里复刻 textFromParts 的 parts 解析,脆弱不取)。
+// 2-4: Yield every 50 conversations during async aggregation so large DBs do not block streams.
 export async function computeStats() {
   const daily = new Map<string, DailyStat>();
   let userMessages = 0;
@@ -18,8 +15,7 @@ export async function computeStats() {
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedTokens = 0;
-  // 命中率分母:只计厂商真实回报的输入量。本地估算的 usage(estimated:true)
-  // cached 恒为 0,计入分母会稀释全局命中率。
+  // Exclude locally estimated usage from cache-hit denominator so it does not dilute hit rate.
   let reportedInputTokens = 0;
   const models = new Map<string, { id: string; name: string; providerName: string; count: number }>();
   const requestGroups = new Map<string, { ok: number; failed: number }>();
@@ -34,8 +30,7 @@ export async function computeStats() {
     }
   }
 
-  // DB-first 批1:统计全走活库(先 flush 对齐脏数据,静息态与旧内存版逐字等价;
-  // 流式期间仅"最后 200ms 内的增量"可能未计入,统计场景不可感知)。逐会话瞬时读,不驻留。
+  // Flush dirty nodes then stream-read from live DB per conversation without retaining in memory.
   flushConvDirtyNow();
   const statsDb = getConversationsDb();
   const statsMetas = statsDb ? listAllConversationMetas(statsDb) : [];
@@ -77,7 +72,7 @@ export async function computeStats() {
     }
   }
 
-  // 请求统计来自持久化累加器 state.stats(logs 已改内存态,不再遍历)。
+  // Request counts come from persisted state.stats accumulator.
   for (const [name, value] of Object.entries(state.stats.byProvider)) providers.set(name, { ...value });
   for (const [name, value] of Object.entries(state.stats.byGroup)) requestGroups.set(name, { ...value });
 

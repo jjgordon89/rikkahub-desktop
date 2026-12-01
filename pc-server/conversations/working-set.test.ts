@@ -1,4 +1,4 @@
-// working-set 单测（DB-first 批2a）：单实例保证 / 引用计数 / sweep 四条件 / 注册与作废语义。
+// working-set unit tests (DB-first batch 2a): single-instance guarantee, refcounting, 4 sweep conditions, register/invalidate.
 import { beforeEach, describe, expect, test } from "bun:test";
 
 import {
@@ -21,7 +21,7 @@ function conv(id: string): Conversation {
   };
 }
 
-// 可变判据，各测试按需拨动
+// Mutable predicates toggled per test
 const flags = {
   generating: new Set<string>(),
   sse: new Set<string>(),
@@ -49,10 +49,10 @@ beforeEach(() => {
   });
 });
 
-const FUTURE = () => Date.now() + 120_000; // lastAccess 为 Date.now(),用未来时间戳判定闲置
+const FUTURE = () => Date.now() + 120_000; // lastAccess is Date.now(); use future timestamp to simulate idle
 
-describe("单实例保证", () => {
-  test("并发 checkout 返回同一实例，仅加载一次", () => {
+describe("single-instance guarantee", () => {
+  test("concurrent checkout returns same instance and loads once", () => {
     flags.store.set("c1", conv("c1"));
     const a = checkoutConversation("c1");
     const b = checkoutConversation("c1");
@@ -60,12 +60,12 @@ describe("单实例保证", () => {
     expect(flags.loads).toBe(1);
   });
 
-  test("不存在的会话返回 undefined 且不入注册表", () => {
+  test("missing conversation returns undefined and is not registered", () => {
     expect(checkoutConversation("nope")).toBeUndefined();
     expect(workingSetSize()).toBe(0);
   });
 
-  test("register 后 checkout 命中注册实例，不触发加载", () => {
+  test("checkout after register returns registered instance without loading", () => {
     const c = conv("new1");
     registerConversation(c);
     expect(checkoutConversation("new1")).toBe(c);
@@ -73,51 +73,51 @@ describe("单实例保证", () => {
   });
 });
 
-describe("sweep 四条件", () => {
+describe("four sweep conditions", () => {
   function residentIdle(id: string) {
     flags.store.set(id, conv(id));
     checkoutConversation(id);
     releaseConversation(id);
   }
 
-  test("refs>0 永不清（长 await 手术窗）", () => {
+  test("never sweeps when refs > 0 (long await window)", () => {
     flags.store.set("c1", conv("c1"));
-    checkoutConversation("c1"); // 不 release
+    checkoutConversation("c1"); // intentionally not released
     expect(sweepWorkingSet(FUTURE())).toBe(0);
     expect(peekConversation("c1")).toBeDefined();
   });
 
-  test("生成中不清", () => {
+  test("does not sweep while generating", () => {
     residentIdle("c1");
     flags.generating.add("c1");
     expect(sweepWorkingSet(FUTURE())).toBe(0);
   });
 
-  test("有 SSE 客户端不清", () => {
+  test("does not sweep with active SSE clients", () => {
     residentIdle("c1");
     flags.sse.add("c1");
     expect(sweepWorkingSet(FUTURE())).toBe(0);
   });
 
-  test("有脏标记不清", () => {
+  test("does not sweep when dirty", () => {
     residentIdle("c1");
     flags.dirty.add("c1");
     expect(sweepWorkingSet(FUTURE())).toBe(0);
   });
 
-  test("闲置期内不清，过期且四条件满足才清", () => {
+  test("does not sweep within idle grace; sweeps once expired and all 4 conditions hold", () => {
     residentIdle("c1");
-    expect(sweepWorkingSet(Date.now())).toBe(0); // 60s 宽限内
+    expect(sweepWorkingSet(Date.now())).toBe(0); // within 60s grace period
     expect(sweepWorkingSet(FUTURE())).toBe(1);
     expect(peekConversation("c1")).toBeUndefined();
-    // 清出后再 checkout 重新加载
+    // Reloads on checkout after eviction
     expect(checkoutConversation("c1")).toBeDefined();
     expect(flags.loads).toBe(2);
   });
 });
 
-describe("注册与作废", () => {
-  test("同 id 重复注册替换实例内容（导入覆盖场景）", () => {
+describe("register and invalidate", () => {
+  test("re-registering same id replaces instance (import overwrite)", () => {
     const oldC = conv("c1");
     registerConversation(oldC);
     const newC = { ...conv("c1"), title: "imported" };
@@ -135,12 +135,12 @@ describe("注册与作废", () => {
     expect(workingSetSize()).toBe(0);
   });
 
-  test("release 未注册 id 不抛错；refs 不为负", () => {
+  test("release on unregistered id does not throw; refs never negative", () => {
     releaseConversation("ghost");
     flags.store.set("c1", conv("c1"));
     checkoutConversation("c1");
     releaseConversation("c1");
-    releaseConversation("c1"); // 多余 release
-    expect(sweepWorkingSet(FUTURE())).toBe(1); // refs 停在 0，可清
+    releaseConversation("c1"); // extra release
+    expect(sweepWorkingSet(FUTURE())).toBe(1); // refs stays at 0, eligible for sweep
   });
 });

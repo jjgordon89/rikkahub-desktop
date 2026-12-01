@@ -1,6 +1,6 @@
-// assistants/index.ts — 助手配置与提示词注入
-// 纪律：负责 defaultAssistant、findAssistant、模板变量、正则变换、Lorebook/Mode 注入。
-// 不直接读写 state；调用方传入 assistants / lorebooks / modeInjections 等集合。
+// assistants/index.ts — Assistant configuration and prompt injection.
+// Discipline: handles defaultAssistant, findAssistant, template variables, regex transforms, Lorebook/Mode injection.
+// Does not read/write state directly; callers pass assistants / lorebooks / modeInjections collections.
 
 import type { Assistant, JsonValue, Message, MessagePart, Model, TextPart } from "../foundation/types";
 import {
@@ -65,10 +65,9 @@ export function templateVariables(
   assistant: Assistant,
   modelItem: Model,
   userNickname: string,
-  // 专题11-P1-1:历史消息的时间类变量按消息自身 createdAt 渲染(调用方传 at),而不是
-  // 每次请求都用“此刻”——否则含 {{time}} 等字面量的历史消息内容随请求时刻漂移:
-  // 语义错误(昨天的消息声称今天的时间)且从该消息起前缀缓存全部失效。
-  // 不传 at(系统提示词/辅助调用)保持“此刻”。
+  // Topic 11-P1-1: render time variables in historical messages using the message's own createdAt (caller passes at)
+  // instead of 'now' — otherwise historical messages with {{time}} drift on every request, causing semantic errors
+  // and invalidating prefix caches. When at is omitted (system prompt / auxiliary calls), use 'now'.
   at?: Date,
 ): Record<string, string> {
   const now = at ?? new Date();
@@ -242,8 +241,8 @@ function contextForMatchingMessages(messages: Message[], scanDepth: number) {
     .join("\n");
 }
 
-/** 专题9:会话级注入绑定(对齐安卓 collectInjections 的 effective ids)。助手开启
- *  allowConversationPromptInjection 时,生效 id 集来自会话(完全取代助手级,包括空集)。 */
+/** Topic 9: conversation-level injection bindings (matches Android collectInjections effective ids).
+ *  When allowConversationPromptInjection is enabled, effective ids come from the conversation (replacing assistant-level, including empty). */
 export interface ConversationInjectionOverride {
   modeInjectionIds: string[];
   lorebookIds: string[];
@@ -278,8 +277,8 @@ export function activePromptInjections(
     .sort((left, right) => Number(right.priority ?? 0) - Number(left.priority ?? 0));
 }
 
-// 系统位注入拼接(before/after_system_prompt)已归 message-enrichment 富化管线
-// (EnrichResult.systemInjectionBefore/After,P8);本层只剩聊天位插队。
+// System-position injections (before/after_system_prompt) moved to message-enrichment pipeline
+// (EnrichResult.systemInjectionBefore/After, P8); this layer only handles chat-position injections.
 
 function mergedInjectionMessages(injections: Array<Record<string, JsonValue>>): Message[] {
   const grouped = new Map<string, string[]>();
@@ -316,10 +315,9 @@ function insertInjectionMessages(items: Message[], targetIndex: number, injectio
   items.splice(insertIndex, 0, ...messages);
 }
 
-/** 聊天位注入插队(P9 收窄后唯一职责):top_of_chat/bottom_of_chat/at_depth 三种
- *  位置的注入按序插进消息序列。系统位注入(before/after_system_prompt)已归
- *  message-enrichment 的富化管线(EnrichResult.systemInjectionBefore/After)——
- *  本函数不再碰 SYSTEM 行。 */
+/** Insert chat-position injections (top_of_chat / bottom_of_chat / at_depth) in order into the message list.
+ *  System-position injections live in message-enrichment (EnrichResult.systemInjectionBefore/After);
+ *  this function never touches SYSTEM entries. */
 export function applyPromptInjectionsToMessages(
   messages: Message[],
   injections: Array<Record<string, JsonValue>>,

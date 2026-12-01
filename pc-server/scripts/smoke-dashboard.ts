@@ -1,12 +1,12 @@
-// 遥测看板冒烟:用 bun:sqlite 模拟 D1,端到端调用 functions/ 下三个端点。
-//   bun run scripts/smoke-dashboard.ts   (在 pc-server 目录下)
+// Telemetry dashboard smoke test: emulates D1 with bun:sqlite and calls the three functions/ endpoints.
+//   bun run scripts/smoke-dashboard.ts   (from pc-server/)
 //
-// 覆盖:
-//   - ping:参数校验、日期钳制 ±1 天、无变化心跳只花 1 次读、version_dist 条件重建
-//   - rebuild:405(GET)、first_seen 全量矫正、缓存表重建
-//   - stats:鉴权(token/cookie)、补零趋势、增长会计/PowerCurve/粘性/新用户质量、
-//            筛选组合的 bind 对齐、days 钳制
-//   - dashboard:302 下发 cookie、CSP/nonce、内嵌 JS 语法(new Function 编译)
+// Covers:
+//   - ping: param validation, +/-1 day date clamp, unchanged ping costs 1 read, conditional version_dist rebuild
+//   - rebuild: 405 on GET, full first_seen fix, cache table rebuild
+//   - stats: auth (token/cookie), zero-filled trends, growth accounting/PowerCurve/stickiness/cohort quality,
+//            filter bind alignment, days clamp
+//   - dashboard: 302 sets cookie, CSP/nonce, inline JS syntax check
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,7 +53,7 @@ function ctx(url: string, init?: RequestInit & { cookie?: string; country?: stri
   const headers = new Headers(init?.headers);
   if (init?.cookie) headers.set("Cookie", init.cookie);
   const request = new Request(url, { ...init, headers });
-  // workerd 的 Request 自带 cf 对象,测试里手工挂一个等价物
+  // workerd Request has a cf object; attach an equivalent for testing
   if (init?.country) (request as unknown as { cf: { country: string } }).cf = { country: init.country };
   return {
     env: { DB, AUTH_TOKEN: TOKEN },
@@ -70,8 +70,8 @@ function addDays(s: string, n: number) {
   return d.toISOString().slice(0, 10);
 }
 
-// ── 种子数据:60 天、多种生命周期形态(直接写库,first_seen 之后由 rebuild 矫正)──
-// hb/err/feat/country 给核心设备一些非零值,让质量/功能/地区查询有数据可断言。
+// ── Seed data: 60 days, varied lifecycles (written directly; rebuild fixes first_seen) ──
+// Non-zero hb/err/feat/country on core devices for quality/feature/geo assertions.
 const ins = db.query(
   "INSERT OR REPLACE INTO pings (device_id, date, version, os, msg_count, first_seen, country, hb_count, err_count, feat_search, feat_tts, feat_mcp, feat_img) " +
   "VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?, 0)"
@@ -82,16 +82,16 @@ const oses = ["win", "linux", "mac"];
 for (let i = 59; i >= 0; i--) {
   const date = addDays(utcToday, -i);
   const ver = i > 20 ? "1.4.0" : "1.4.1";
-  // 全勤重度用户带完整新遥测:国家码、心跳 30 跳(≈300 分钟)、少量失败、搜索/MCP 使用
+  // Heavy daily user with full telemetry: country, 30 heartbeats (~300 min), errors, search/MCP
   for (let c = 0; c < 6; c++) seed("core-device-" + c + "-aaaaaaaaaaaa", date, ver, oses[c % 3], 25, { cc: c % 2 ? "US" : "CN", hb: 30, er: c === 0 ? 1 : 0, fs: 2, fm: c % 3 === 0 ? 1 : 0 });
-  if (i > 30) for (let c = 0; c < 8; c++) seed("churned-device-" + c + "-bbbbbbbb", date, "1.4.0", oses[c % 3], 4); // 30 天前流失(旧客户端,无新遥测)
+  if (i > 30) for (let c = 0; c < 8; c++) seed("churned-device-" + c + "-bbbbbbbb", date, "1.4.0", oses[c % 3], 4); // churned 30 days ago (legacy client, no new telemetry)
   for (let n = 0; n < 2; n++) {
     const id = "newdev-" + date + "-" + n + "-cccccccc";
-    seed(id, date, ver, oses[n % 3], n === 0 ? 3 : 0);                       // 每天 2 个新设备
-    if (n === 0) for (const off of [1, 3, 7]) { const back = addDays(date, off); if (back <= utcToday) seed(id, back, ver, oses[0], 2); } // 其一按 D+1/3/7 回访
+    seed(id, date, ver, oses[n % 3], n === 0 ? 3 : 0);                       // 2 new devices per day
+    if (n === 0) for (const off of [1, 3, 7]) { const back = addDays(date, off); if (back <= utcToday) seed(id, back, ver, oses[0], 2); } // one returns on D+1/3/7
   }
 }
-// 一批复活设备:45 天前活跃过、近 3 天回来
+// Resurrected devices: active 45 days ago, returned in last 3 days
 for (let c = 0; c < 3; c++) {
   seed("resur-device-" + c + "-dddddddddddd", addDays(utcToday, -45), "1.4.0", "win", 2);
   seed("resur-device-" + c + "-dddddddddddd", addDays(utcToday, -1), "1.4.1", "win", 5);
@@ -101,211 +101,206 @@ for (let c = 0; c < 3; c++) {
 console.log("[rebuild]");
 {
   const resGet = await rebuildHandler(ctx(BASE + "/api/admin/rebuild?token=" + TOKEN, { method: "GET" }));
-  check("GET 被拒 405", resGet.status === 405);
+  check("GET rejected 405", resGet.status === 405);
   const res401 = await rebuildHandler(ctx(BASE + "/api/admin/rebuild?token=wrong", { method: "POST" }));
-  check("坏 token 401", res401.status === 401);
+  check("bad token 401", res401.status === 401);
   const res = await rebuildHandler(ctx(BASE + "/api/admin/rebuild?token=" + TOKEN, { method: "POST" }));
   const body = await res.json();
-  check("POST 重建成功", res.status === 200 && body.ok === true, body);
+  check("POST rebuild ok", res.status === 200 && body.ok === true, body);
   const bad = db.query("SELECT device_id FROM pings GROUP BY device_id HAVING SUM(first_seen) != 1").all();
-  check("每设备恰好一行 first_seen=1", bad.length === 0, bad.slice(0, 3));
+  check("exactly one first_seen=1 row per device", bad.length === 0, bad.slice(0, 3));
   const days = db.query("SELECT COUNT(*) AS c FROM daily_summary").get() as { c: number };
-  check("daily_summary 已重建", days.c >= 59, days);
+  check("daily_summary rebuilt", days.c >= 59, days);
 }
 
 // ── ping ──
 console.log("[ping]");
 {
   let res = await pingHandler(ctx(BASE + "/ping?id=zz&d=" + utcToday));
-  check("坏 id 400", res.status === 400);
+  check("bad id 400", res.status === 400);
   res = await pingHandler(ctx(BASE + "/ping?id=abcdef0123456789abcdef01&d=2020-01-01"));
-  check("历史日期被钳制 400", res.status === 400);
+  check("past date clamped 400", res.status === 400);
   res = await pingHandler(ctx(BASE + "/ping?id=abcdef0123456789abcdef01&d=" + addDays(utcToday, 5)));
-  check("未来日期被钳制 400", res.status === 400);
+  check("future date clamped 400", res.status === 400);
   res = await pingHandler(ctx(BASE + "/ping?id=abcdef0123456789abcdef01&d=2026-13-45"));
-  check("非法日历日期 400", res.status === 400);
+  check("invalid calendar date 400", res.status === 400);
 
   const pingUrl = BASE + "/ping?id=abcdef0123456789abcdef01&d=" + utcToday + "&v=9.9.9&os=win&mc=5";
   res = await pingHandler(ctx(pingUrl));
   await flushWaits();
-  check("新设备 ping 落库", res.status === 200 && (await res.json()).ok === true);
+  check("new device ping persisted", res.status === 200 && (await res.json()).ok === true);
   const row = db.query("SELECT * FROM pings WHERE device_id = 'abcdef0123456789abcdef01'").get() as Record<string, unknown>;
   check("first_seen=1 / mc=5", row?.first_seen === 1 && row?.msg_count === 5, row);
-  check("version_dist 含新版本", (db.query("SELECT count FROM version_dist WHERE date = ? AND version = '9.9.9'").get(utcToday) as { count: number })?.count === 1);
+  check("version_dist includes new version", (db.query("SELECT count FROM version_dist WHERE date = ? AND version = '9.9.9'").get(utcToday) as { count: number })?.count === 1);
 
   sqlLog.length = 0;
-  res = await pingHandler(ctx(pingUrl)); // 完全相同的心跳
+  res = await pingHandler(ctx(pingUrl)); // identical heartbeat
   await flushWaits();
-  check("无变化心跳只花 1 次读", res.status === 200 && sqlLog.length === 1, sqlLog);
+  check("unchanged ping costs only 1 read", res.status === 200 && sqlLog.length === 1, sqlLog);
 
   sqlLog.length = 0;
-  res = await pingHandler(ctx(pingUrl.replace("mc=5", "mc=9"))); // 只有 mc 变
+  res = await pingHandler(ctx(pingUrl.replace("mc=5", "mc=9"))); // only mc changed
   await flushWaits();
   const hasVdRebuild = sqlLog.some((s) => s.includes("DELETE FROM version_dist"));
-  check("mc 增长触发汇总但跳过 version_dist", res.status === 200 && !hasVdRebuild && sqlLog.length >= 3, sqlLog);
-  res = await pingHandler(ctx(pingUrl.replace("mc=5", "mc=2"))); // mc 回落:MAX 语义,不算变化
+  check("mc increase updates summary but skips version_dist", res.status === 200 && !hasVdRebuild && sqlLog.length >= 3, sqlLog);
+  res = await pingHandler(ctx(pingUrl.replace("mc=5", "mc=2"))); // mc decrease: MAX semantics, no-op
   await flushWaits();
   const mcRow = db.query("SELECT msg_count FROM pings WHERE device_id = 'abcdef0123456789abcdef01'").get() as { msg_count: number };
-  check("mc 回落不覆盖(保持 9)", mcRow.msg_count === 9, mcRow);
+  check("mc decrease does not overwrite (stays 9)", mcRow.msg_count === 9, mcRow);
 
-  // 扩展遥测:hb/er/功能计数 + CF 国家码
+  // Extended telemetry: hb/er/feature counts + CF country
   const extUrl = pingUrl.replace("mc=5", "mc=9") + "&hb=3&er=1&fs=2&ft=1&fm=4&fi=1";
   sqlLog.length = 0;
   res = await pingHandler(ctx(extUrl, { country: "JP" }));
   await flushWaits();
   const extRow = db.query("SELECT country, hb_count, err_count, feat_search, feat_tts, feat_mcp, feat_img FROM pings WHERE device_id = 'abcdef0123456789abcdef01'").get() as Record<string, unknown>;
-  check("扩展遥测落库", extRow.country === "JP" && extRow.hb_count === 3 && extRow.err_count === 1 && extRow.feat_search === 2 && extRow.feat_tts === 1 && extRow.feat_mcp === 4 && extRow.feat_img === 1, extRow);
-  check("hb/feat 变化不触发汇总刷新", !sqlLog.some((s) => s.includes("daily_summary")) && !sqlLog.some((s) => s.includes("version_dist")), sqlLog);
+  check("extended telemetry persisted", extRow.country === "JP" && extRow.hb_count === 3 && extRow.err_count === 1 && extRow.feat_search === 2 && extRow.feat_tts === 1 && extRow.feat_mcp === 4 && extRow.feat_img === 1, extRow);
+  check("hb/feat changes do not trigger summary rebuild", !sqlLog.some((s) => s.includes("daily_summary")) && !sqlLog.some((s) => s.includes("version_dist")), sqlLog);
 
   sqlLog.length = 0;
-  res = await pingHandler(ctx(extUrl.replace("hb=3", "hb=4"), { country: "JP" })); // 纯心跳 +1
+  res = await pingHandler(ctx(extUrl.replace("hb=3", "hb=4"), { country: "JP" })); // heartbeat-only +1
   await flushWaits();
-  check("纯心跳只花 1 读 + 1 写", sqlLog.length === 2, sqlLog);
+  check("heartbeat-only costs 1 read + 1 write", sqlLog.length === 2, sqlLog);
 
-  // 分钟级时长 am(专题6 / 迁移 0003):落库、MAX 防回落、1440 钳顶、口径优先级
+  // Active minutes (am): persist, MAX monotonic, 1440 cap, priority over hb*10
   const amDev = "SELECT active_minutes, hb_count FROM pings WHERE device_id = 'abcdef0123456789abcdef01'";
   res = await pingHandler(ctx(extUrl.replace("hb=3", "hb=4") + "&am=25", { country: "JP" }));
   await flushWaits();
   let amRow = db.query(amDev).get() as Record<string, number>;
-  check("am 落库", amRow.active_minutes === 25, amRow);
+  check("am persisted", amRow.active_minutes === 25, amRow);
   res = await pingHandler(ctx(extUrl.replace("hb=3", "hb=4") + "&am=20", { country: "JP" }));
   await flushWaits();
   amRow = db.query(amDev).get() as Record<string, number>;
-  check("am 回落不覆盖(保持 25)", amRow.active_minutes === 25, amRow);
+  check("am decrease does not overwrite (stays 25)", amRow.active_minutes === 25, amRow);
   res = await pingHandler(ctx(extUrl.replace("hb=3", "hb=4") + "&am=99999", { country: "JP" }));
   await flushWaits();
   amRow = db.query(amDev).get() as Record<string, number>;
-  check("am 钳制 1440", amRow.active_minutes === 1440, amRow);
-  // stats 的时长 CASE:该设备 am=1440 且 hb=4,若 am 未被优先则得 40。
+  check("am clamped to 1440", amRow.active_minutes === 1440, amRow);
+  // Duration CASE in stats: am=1440 & hb=4 must resolve to 1440 (not 40).
   const prio = db.query(
     "SELECT ROUND(AVG(CASE WHEN active_minutes > 0 THEN active_minutes * 1.0 WHEN hb_count > 0 THEN hb_count * 10.0 END), 0) AS m " +
     "FROM pings WHERE device_id = 'abcdef0123456789abcdef01'"
   ).get() as { m: number };
-  check("时长口径:am 优先于 hb×10", prio.m === 1440, prio);
+  check("duration prefers am over hb*10", prio.m === 1440, prio);
 }
 
 // ── stats ──
 console.log("[stats]");
 {
   let res = await statsHandler(ctx(BASE + "/api/stats?days=30"));
-  check("无凭证 401", res.status === 401);
+  check("unauthenticated 401", res.status === 401);
   res = await statsHandler(ctx(BASE + "/api/stats?days=30", { cookie: "dash_auth=" + TOKEN }));
-  check("cookie 鉴权通过", res.status === 200);
+  check("cookie auth succeeds", res.status === 200);
   const d = await res.json();
 
   const t = d.trends ?? [];
-  check("trends 30 天补零连续", t.length === 30 && t.every((r: { date: string }, i: number) => i === 0 || r.date === addDays(t[i - 1].date, 1)), t.length);
-  check("KPI 数值健全", d.wau > 0 && d.mau >= d.wau && d.totalUsers > 0, { wau: d.wau, mau: d.mau, total: d.totalUsers });
+  check("trends 30-day contiguous zero-filled", t.length === 30 && t.every((r: { date: string }, i: number) => i === 0 || r.date === addDays(t[i - 1].date, 1)), t.length);
+  check("KPI sanity", d.wau > 0 && d.mau >= d.wau && d.totalUsers > 0, { wau: d.wau, mau: d.mau, total: d.totalUsers });
   const osSum = d.osDist.win + d.osDist.mac + d.osDist.linux + d.osDist.other;
   const verSum = d.versions.reduce((s: number, v: { count: number }) => s + v.count, 0);
-  check("osDist/versions 与累计用户一致", osSum === d.totalUsers && verSum === d.totalUsers, { osSum, verSum, total: d.totalUsers });
-  check("留存 cohort 非空且 D+1 有值", d.retention.cohorts.length > 0 && d.retention.cohorts.some((c: { retention: Record<string, number> }) => c.retention[1] != null));
-  check("加权留存曲线有值", d.avgRetention.d1 != null && d.avgRetention.d7 != null, d.avgRetention);
+  check("osDist/versions sum matches totalUsers", osSum === d.totalUsers && verSum === d.totalUsers, { osSum, verSum, total: d.totalUsers });
+  check("retention cohorts non-empty with D+1", d.retention.cohorts.length > 0 && d.retention.cohorts.some((c: { retention: Record<string, number> }) => c.retention[1] != null));
+  check("weighted retention curve populated", d.avgRetention.d1 != null && d.avgRetention.d7 != null, d.avgRetention);
 
   const ga = d.growthAccounting ?? [];
-  check("增长会计非空、字段完整", ga.length >= 4 && ga.every((w: Record<string, number>) => w.newUsers >= 0 && w.churned >= 0 && w.retained >= 0), ga.length);
-  check("增长会计能看到复活", ga.some((w: { resurrected: number }) => w.resurrected > 0), ga.map((w: { resurrected: number }) => w.resurrected));
+  check("growth accounting non-empty with valid fields", ga.length >= 4 && ga.every((w: Record<string, number>) => w.newUsers >= 0 && w.churned >= 0 && w.retained >= 0), ga.length);
+  check("growth accounting detects resurrected users", ga.some((w: { resurrected: number }) => w.resurrected > 0), ga.map((w: { resurrected: number }) => w.resurrected));
   const pc = d.powerCurve ?? [];
   const pcSum = pc.reduce((s: number, r: { devices: number }) => s + r.devices, 0);
   const distinct30 = (db.query("SELECT COUNT(DISTINCT device_id) AS c FROM pings WHERE date BETWEEN ? AND ?").get(addDays(utcToday, -29), utcToday) as { c: number }).c;
-  check("PowerCurve 设备数对账", pcSum === distinct30, { pcSum, distinct30 });
+  check("PowerCurve device count reconciles", pcSum === distinct30, { pcSum, distinct30 });
   const st = d.stickinessTrend ?? [];
-  check("粘性趋势有值且 ≤100", st.length > 0 && st.every((r: { dauMau: number; dauWau: number }) => r.dauMau <= 100 && r.dauWau <= 100), st.length);
-  check("粘性趋势带 DAU/MAU 规模字段", st.every((r: { dau: number; mau: number }) => r.dau > 0 && r.mau >= r.dau), st[0]);
+  check("stickiness trend populated and <=100", st.length > 0 && st.every((r: { dauMau: number; dauWau: number }) => r.dauMau <= 100 && r.dauWau <= 100), st.length);
+  check("stickiness includes DAU/MAU counts", st.every((r: { dau: number; mau: number }) => r.dau > 0 && r.mau >= r.dau), st[0]);
   const cq = d.cohortQuality ?? [];
-  check("新用户质量仅含满龄周", cq.length > 0 && cq.every((r: { week: string }) => addDays(r.week, 12) <= d.filter.asOf), cq);
+  check("cohort quality includes only matured weeks", cq.length > 0 && cq.every((r: { week: string }) => addDays(r.week, 12) <= d.filter.asOf), cq);
 
-  // 新遥测聚合
+  // New telemetry aggregations
   const fu = d.featureUse ?? {};
-  check("功能使用度:搜索/MCP 有设备、base 合理", fu.base > 0 && fu.search >= 6 && fu.mcp >= 1 && fu.chat > 0, fu);
+  check("feature usage: search/MCP devices and valid base", fu.base > 0 && fu.search >= 6 && fu.mcp >= 1 && fu.chat > 0, fu);
   const qt = d.qualityTrend ?? [];
-  check("质量趋势:有失败数与时长估算", qt.length > 0 && qt.some((r: { errs: number }) => r.errs > 0) && qt.some((r: { avg_minutes: number }) => r.avg_minutes === 300), qt.slice(-2));
+  check("quality trend: errors and duration estimate", qt.length > 0 && qt.some((r: { errs: number }) => r.errs > 0) && qt.some((r: { avg_minutes: number }) => r.avg_minutes === 300), qt.slice(-2));
   const cdist = d.countryDist ?? [];
   const cn = cdist.find((r: { country: string }) => r.country === "CN");
   const us = cdist.find((r: { country: string }) => r.country === "US");
-  check("地区分布:CN/US 各 3 台核心设备", cn?.count === 3 && us?.count === 3, cdist);
+  check("geo distribution: 3 core devices each for CN/US", cn?.count === 3 && us?.count === 3, cdist);
   const pt = d.prevTrends ?? [];
-  check("期间对比:上一窗口等长且日期紧邻", pt.length === t.length && addDays(pt[pt.length-1].date, 1) === t[0].date, { prev: pt.length, cur: t.length });
+  check("period comparison: previous window equal length and adjacent", pt.length === t.length && addDays(pt[pt.length-1].date, 1) === t[0].date, { prev: pt.length, cur: t.length });
 
-  // 筛选组合(bind 对齐回归)
+  // Filter combinations (bind alignment regression)
   for (const q of ["os=win", "version=1.4.1", "segment=new", "os=linux&version=1.4.1&segment=returning", "days=-5", "days=abc", "start=" + addDays(utcToday, -10) + "&end=" + utcToday]) {
     const r = await statsHandler(ctx(BASE + "/api/stats?" + q, { cookie: "dash_auth=" + TOKEN }));
-    check("筛选 " + q + " → 200", r.status === 200, r.status);
+    check("filter " + q + " -> 200", r.status === 200, r.status);
   }
 }
 
-// ── purge(假新用户清理)──
-// 两条口径:①开发版本号(0.1.0-beta / 1.6.0,从未正式发布过,版本即铁证)
-// ②一日游零活动设备(只出现过一天 + msg/hb/am 全 0),默认不设年龄门槛。
-// 重点验证:零活动门槛是唯一的误删防线(发过消息的一日游必须活着);而"今天刚装、
-// 还没聊过天"的设备**按用户决策就该被删**(他回来会重新落库),这里正向锁死这个行为,
-// 免得日后有人以"保护新用户"为名把年龄门槛偷偷加回默认值。
+// ── purge (fake new-user cleanup) ──
+// Two criteria: (1) dev versions (0.1.0-beta / 1.6.0), (2) single-day zero-activity devices (minAgeDays=0 by default).
 console.log("[purge]");
 {
   const old20 = addDays(utcToday, -20);
-  // 假 A:0.1.0-beta,今天,零活动 → 版本口径命中
+  // Fake A: 0.1.0-beta, today, zero activity -> matched by version
   ins.run("fake-dev-a-0001-aaaaaaaaaaaa", utcToday, "0.1.0-beta", "win", 0, "", 0, 0, 0, 0);
-  // 假 B:1.6.0(用户第二个已定位的开发版本号),今天且发过消息 → 版本口径照样命中
+  // Fake B: 1.6.0, today with messages -> matched by version
   ins.run("fake-dev-b-0002-aaaaaaaaaaaa", utcToday, "1.6.0", "win", 3, "", 0, 0, 0, 0);
-  // 假 C:正常版本号,20 天前只来过一次且零活动 → 一日游口径命中
+  // Fake C: normal version, 20 days ago, single-day zero activity -> matched by heuristic
   ins.run("fake-dev-c-0003-aaaaaaaaaaaa", old20, "1.4.1", "win", 0, "", 0, 0, 0, 0);
-  // 假 D:今天首见的一日游零活动设备 → 无年龄门槛,同样命中(用户决策:宁多错杀)
+  // Fake D: today's single-day zero-activity device -> matched (minAgeDays=0)
   ins.run("fake-dev-d-0004-aaaaaaaaaaaa", utcToday, "1.4.1", "win", 0, "", 0, 0, 0, 0);
-  // 留 E:20 天前的一日游,但发过消息 → 零活动门槛保护(试用一次即流失的真人)
+  // Keep E: 20 days ago, single-day but sent messages -> protected
   ins.run("real-dev-e-0005-aaaaaaaaaaaa", old20, "1.4.1", "win", 7, "", 2, 0, 1, 0);
-  // 留 F:今天首见的一日游,发过消息 → 同上,零活动门槛保护
+  // Keep F: today, single-day but sent messages -> protected
   ins.run("real-dev-f-0006-aaaaaaaaaaaa", utcToday, "1.4.1", "win", 5, "", 1, 0, 0, 0);
 
   const alive = (id: string) => (db.query("SELECT COUNT(*) AS c FROM pings WHERE device_id = ?").get(id) as { c: number }).c;
   const base = BASE + "/api/admin/purge?token=" + TOKEN;
   let res = await purgeHandler(ctx(base, { method: "GET" }));
-  check("purge GET 被拒 405", res.status === 405);
+  check("purge GET rejected 405", res.status === 405);
   res = await purgeHandler(ctx(BASE + "/api/admin/purge?token=wrong", { method: "POST" }));
-  check("purge 坏 token 401", res.status === 401);
+  check("purge bad token 401", res.status === 401);
   res = await purgeHandler(ctx(base + "&versions=&heuristic=0", { method: "POST" }));
-  check("两条口径全关 → 400", res.status === 400);
+  check("both criteria disabled -> 400", res.status === 400);
 
-  // dry-run:不动库。注意宁多错杀——seed 里那批 newdev-*-1(mc=0,只来一天)同样命中
-  // 一日游口径,属预期内误删,故 matched 远大于 4。
+  // dry-run: read-only; seeded newdev-*-1 (mc=0, single-day) also match heuristic.
   res = await purgeHandler(ctx(base, { method: "POST" }));
   const dry = await res.json();
-  check("purge dry-run 默认版本列表含两个开发版本号", dry.criteria?.versions?.join(",") === "0.1.0-beta,1.6.0", dry.criteria);
-  check("purge 默认不设年龄门槛", dry.criteria?.minAgeDays === 0 && dry.criteria?.cutoff === utcToday, dry.criteria);
-  check("purge dry-run 两条口径都出数", dry.dryRun === true && dry.byCriteria?.version === 2 && dry.byCriteria?.oneDayOld >= 2, dry.byCriteria);
-  check("purge dry-run 不动库", alive("fake-dev-a-0001-aaaaaaaaaaaa") === 1 && alive("fake-dev-d-0004-aaaaaaaaaaaa") === 1);
+  check("purge dry-run default versions include both dev versions", dry.criteria?.versions?.join(",") === "0.1.0-beta,1.6.0", dry.criteria);
+  check("purge defaults to minAgeDays=0", dry.criteria?.minAgeDays === 0 && dry.criteria?.cutoff === utcToday, dry.criteria);
+  check("purge dry-run reports counts for both criteria", dry.dryRun === true && dry.byCriteria?.version === 2 && dry.byCriteria?.oneDayOld >= 2, dry.byCriteria);
+  check("purge dry-run does not modify DB", alive("fake-dev-a-0001-aaaaaaaaaaaa") === 1 && alive("fake-dev-d-0004-aaaaaaaaaaaa") === 1);
   const sampleSet = new Set(dry.sample ?? []);
-  check("purge dry-run 回报样本便于人工核对", (dry.sample ?? []).length > 0 && sampleSet.size === (dry.sample ?? []).length, dry.sample?.length);
-  check("purge dry-run 报出关掉零活动会多删多少", dry.extraIfNoIdle >= 2, dry.extraIfNoIdle);
+  check("purge dry-run returns unique sample", (dry.sample ?? []).length > 0 && sampleSet.size === (dry.sample ?? []).length, dry.sample?.length);
+  check("purge dry-run reports extraIfNoIdle", dry.extraIfNoIdle >= 2, dry.extraIfNoIdle);
 
-  // commit:真删 + 重建。4 台假设备必被删,两台发过消息的对照必须活着。
+  // commit: delete + rebuild; 4 fake devices deleted, 2 active controls kept.
   res = await purgeHandler(ctx(base + "&commit=1", { method: "POST" }));
   const done = await res.json();
-  check("purge commit 删除数与 dry-run 一致", done.dryRun === false && done.purgedDevices === dry.matchedDevices, { done: done.purgedDevices, dry: dry.matchedDevices });
-  check("purge 后四台假设备已清",
+  check("purge commit count matches dry-run", done.dryRun === false && done.purgedDevices === dry.matchedDevices, { done: done.purgedDevices, dry: dry.matchedDevices });
+  check("all 4 fake devices deleted after purge",
     alive("fake-dev-a-0001-aaaaaaaaaaaa") === 0 && alive("fake-dev-b-0002-aaaaaaaaaaaa") === 0
     && alive("fake-dev-c-0003-aaaaaaaaaaaa") === 0 && alive("fake-dev-d-0004-aaaaaaaaaaaa") === 0);
-  check("零活动门槛保住发过消息的一日游老设备", alive("real-dev-e-0005-aaaaaaaaaaaa") === 1);
-  check("零活动门槛保住今天发过消息的一日游设备", alive("real-dev-f-0006-aaaaaaaaaaaa") === 1);
-  check("全勤重度用户毫发无损", alive("core-device-0-aaaaaaaaaaaa") === 60, alive("core-device-0-aaaaaaaaaaaa"));
+  check("idle guard keeps older single-day device with messages", alive("real-dev-e-0005-aaaaaaaaaaaa") === 1);
+  check("idle guard keeps today single-day device with messages", alive("real-dev-f-0006-aaaaaaaaaaaa") === 1);
+  check("core daily user untouched", alive("core-device-0-aaaaaaaaaaaa") === 60, alive("core-device-0-aaaaaaaaaaaa"));
 
-  // minAgeDays 仍可显式开启:传 10 时今天首见的零活动设备被保住
+  // minAgeDays=10 protects today's zero-activity device
   ins.run("fake-dev-g-0007-aaaaaaaaaaaa", utcToday, "1.4.1", "win", 0, "", 0, 0, 0, 0);
   res = await purgeHandler(ctx(base + "&versions=&minAgeDays=10&commit=1", { method: "POST" }));
   const done2 = await res.json();
-  check("minAgeDays=10 时今天首见的零活动设备被保住", done2.criteria?.minAgeDays === 10 && alive("fake-dev-g-0007-aaaaaaaaaaaa") === 1, done2.criteria);
+  check("minAgeDays=10 keeps today zero-activity device", done2.criteria?.minAgeDays === 10 && alive("fake-dev-g-0007-aaaaaaaaaaaa") === 1, done2.criteria);
 
-  // heuristic=0 只按版本删:1.6.0 命中,一日游零活动设备保留
+  // heuristic=0 deletes by version only
   ins.run("fake-dev-h-0008-aaaaaaaaaaaa", utcToday, "1.6.0", "win", 0, "", 0, 0, 0, 0);
   res = await purgeHandler(ctx(base + "&heuristic=0&commit=1", { method: "POST" }));
   const done3 = await res.json();
-  check("purge heuristic=0 只按版本删", done3.purgedDevices === 1 && alive("fake-dev-g-0007-aaaaaaaaaaaa") === 1, done3);
+  check("purge heuristic=0 deletes by version only", done3.purgedDevices === 1 && alive("fake-dev-g-0007-aaaaaaaaaaaa") === 1, done3);
 
-  // versions= 空 + 一日游口径(默认无年龄门槛):上一步留下的 g 被清
+  // empty versions + heuristic deletes remaining g
   res = await purgeHandler(ctx(base + "&versions=&commit=1", { method: "POST" }));
   const done4 = await res.json();
-  check("versions= 空时只按一日游口径删", done4.byCriteria?.version === 0 && alive("fake-dev-g-0007-aaaaaaaaaaaa") === 0, done4.byCriteria);
+  check("empty versions deletes by heuristic only", done4.byCriteria?.version === 0 && alive("fake-dev-g-0007-aaaaaaaaaaaa") === 0, done4.byCriteria);
 
-  // 清理残留,避免影响后续章节
+  // Clean up leftovers
   db.query("DELETE FROM pings WHERE device_id LIKE 'fake-dev-%' OR device_id LIKE 'real-dev-%'").run();
 }
 
@@ -313,25 +308,25 @@ console.log("[purge]");
 console.log("[dashboard]");
 {
   let res = await dashHandler(ctx(BASE + "/dashboard"));
-  check("无凭证 401", res.status === 401);
+  check("unauthenticated 401", res.status === 401);
   res = await dashHandler(ctx(BASE + "/dashboard?token=" + TOKEN));
   const setCookie = res.headers.get("Set-Cookie") ?? "";
-  check("token 换 302 + HttpOnly cookie", res.status === 302 && setCookie.includes("HttpOnly") && !(res.headers.get("Location") ?? "").includes("token"), { loc: res.headers.get("Location"), setCookie });
+  check("token exchanges for 302 + HttpOnly cookie", res.status === 302 && setCookie.includes("HttpOnly") && !(res.headers.get("Location") ?? "").includes("token"), { loc: res.headers.get("Location"), setCookie });
   res = await dashHandler(ctx(BASE + "/dashboard", { cookie: "dash_auth=" + TOKEN }));
-  check("cookie 载入页面", res.status === 200);
+  check("cookie loads dashboard page", res.status === 200);
   const html = await res.text();
-  check("CSP 头存在且含 nonce", (res.headers.get("Content-Security-Policy") ?? "").includes("'nonce-"));
-  check("nonce 已注入模板", !html.includes("__NONCE__") && /<script nonce="[a-f0-9]{32}">/.test(html));
-  check("chart.js 带 SRI", html.includes('integrity="sha384-'));
+  check("CSP header present with nonce", (res.headers.get("Content-Security-Policy") ?? "").includes("'nonce-"));
+  check("nonce injected into template", !html.includes("__NONCE__") && /<script nonce="[a-f0-9]{32}">/.test(html));
+  check("chart.js has SRI", html.includes('integrity="sha384-'));
 
-  check("新章节与新图表已挂到页面", html.includes("功能与质量") && html.includes("renderQuality") && html.includes("cmp-toggle") && html.includes("geo-pie") && html.includes("user-pager"), null);
-  check("今日档已移除", !html.includes('data-d="1"'));
+  check("new sections and charts mounted", html.includes("功能与质量") && html.includes("renderQuality") && html.includes("cmp-toggle") && html.includes("geo-pie") && html.includes("user-pager"), null);
+  check("today bucket removed", !html.includes('data-d="1"'));
 
   const m = html.match(/<script nonce="[a-f0-9]{32}">([\s\S]*?)<\/script>/);
-  check("提取到内嵌脚本", !!m);
+  check("extracted inline script", !!m);
   if (m) {
-    try { new Function(m[1]); check("内嵌 JS 语法编译通过", true); }
-    catch (e) { check("内嵌 JS 语法编译通过", false, String(e)); }
+    try { new Function(m[1]); check("inline JS compiles cleanly", true); }
+    catch (e) { check("inline JS compiles cleanly", false, String(e)); }
   }
 }
 

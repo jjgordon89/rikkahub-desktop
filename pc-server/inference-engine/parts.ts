@@ -1,6 +1,5 @@
-// inference-engine/parts.ts — 流式消息 part 操作辅助
-// 纪律：只负责单个 Message 的 part 增删/改写，不直接写 state.json、不广播 SSE。
-// 调用方通过 hooks.sink 把事件交给协调器处理。
+// inference-engine/parts.ts — Streaming message part mutation helpers.
+// Purely mutates a single Message's parts without persisting state or broadcasting SSE.
 
 import type { JsonValue, Message, ReasoningPart, ToolPart } from "../foundation/types";
 import { isRecord } from "../foundation/utils";
@@ -10,8 +9,7 @@ export function setMessageLoading(msg: Message, label = "正在生成回复") {
   msg.parts = [{ type: "loading", label }];
 }
 
-/** 摘除 loading 占位(setMessageLoading 的逆操作)。生成终局与 stop 端点共用:占位的
- *  渲染不依赖 isGenerating,不摘就会在已完结消息上永久残留打字点。幂等。 */
+/** Remove loading placeholder (inverse of setMessageLoading). Idempotent. */
 export function stripLoadingPlaceholder(msg: Message) {
   if (!msg.parts.some((part) => isRecord(part) && part.type === "loading")) return;
   msg.parts = msg.parts.filter((part) => !(isRecord(part) && part.type === "loading"));
@@ -33,11 +31,7 @@ export function hasOpenReasoningPart(msg: Message) {
   );
 }
 
-/** 工具卡终局收口(finishReasoningParts 的对称物,#59 补完):已有输出而未落终点戳的
- *  工具卡在此补 metadata.toolFinishedAt。覆盖"终局时刻已知、戳却缺失"的窗口——用户
- *  点停止/发新消息打断待审批/审批恢复直写 output——有 output 即该工具已执行完毕,
- *  此刻就是终点的最近真值。只补不覆盖(已有戳=更早的真实终点);pending 待审批卡
- *  跳过(等待期间秒数照走是 #59 的刻意语义)。 */
+/** Finalize tool cards (#59): backfill metadata.toolFinishedAt for completed tools missing it; skips pending cards. */
 export function finishToolParts(msg: Message) {
   const now = new Date().toISOString();
   msg.parts = msg.parts.map((part) => {
@@ -49,7 +43,7 @@ export function finishToolParts(msg: Message) {
   });
 }
 
-/** 把 loading / 占位 reasoning 替换成工具 part（协调器应用 tool_call_created 事件时调用）。 */
+/** Replace loading / placeholder reasoning with a tool part (called on tool_call_created). */
 export function replaceLoadingReasoningWithTool(msg: Message, toolPart: ToolPart) {
   markStreamFirstContent(msg);
   msg.parts = msg.parts.filter((part) => !(

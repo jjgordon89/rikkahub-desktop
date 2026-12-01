@@ -1,6 +1,6 @@
-// tools/mcp.ts — MCP 客户端实现
-// 纪律：负责 MCP SSE/streamable_http 会话、tools/list 同步、tools/call 调用；
-//       不直接读写 state，日志与 mcpServers 通过参数注入。
+// tools/mcp.ts — MCP client implementation
+// Rule: handles MCP SSE/streamable_http sessions, tools/list sync, and tools/call;
+//       never reads/writes state directly; logs and mcpServers are injected.
 
 import { id, isRecord } from "../foundation/utils";
 import { oauthStateOf } from "./mcp-oauth";
@@ -19,8 +19,7 @@ function headersFromMcpServer(server: Record<string, JsonValue>) {
     const key = header.name.trim();
     if (key) headers[key] = header.value;
   }
-  // 专题9 MCP OAuth 2.1:已授权的服务器注入 Bearer 令牌(对齐安卓 transport requestBuilder)。
-  // 用户手配的 Authorization 头优先——不覆盖显式配置。
+  // Topic 9 MCP OAuth 2.1: inject Bearer token for authorized servers unless user set Authorization.
   const oauth = oauthStateOf(server);
   if (oauth?.enabled === true && oauth.accessToken && !Object.keys(headers).some((k) => k.toLowerCase() === "authorization")) {
     headers.Authorization = `Bearer ${oauth.accessToken}`;
@@ -57,15 +56,11 @@ function resolveMcpSseEndpoint(baseUrl: string, endpoint: string) {
 }
 
 const mcpSessionCache = new Map<string, { sessionId: string; protocolVersion?: string }>();
-// R3-3:SSE 型 MCP 的 POST endpoint 是运行时会话产物(常带 sessionId),不应持久化进
-// settings——服务器重启后旧 endpoint 失效,持久化会让重启 PC 也救不回来。改为与
-// mcpSessionCache 同级的内存 Map,与 session 同生命周期(清 session 时一并清)。
+// R3-3: SSE MCP POST endpoints are runtime session artifacts; keep in-memory alongside mcpSessionCache.
 const mcpSsePostEndpointCache = new Map<string, string>();
 const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-// R3-10:tools/call 是唯一还卡在 30s 的慢任务通道(本地生图 300s、ASR/TTS 120s、辅助流
-// 600s 都已放宽)。生成/爬取型 MCP 工具常 >30s,超时后模型反复重试烧轮次。tools/call 放宽
-// 到 300s,握手/list 等控制面仍用 30s(它们本应秒级返回,长挂即异常)。
+// R3-10: allow 300s for tools/call (control-plane handshake/list keep 30s default).
 const MCP_DEFAULT_TIMEOUT_MS = 30_000;
 const MCP_TOOL_CALL_TIMEOUT_MS = 300_000;
 
@@ -86,11 +81,7 @@ export async function readMcpSseUntilEndpoint(response: Response, timeoutMs = 15
   const decoder = new TextDecoder();
   let buffer = "";
   const deadline = Date.now() + timeoutMs;
-  // R3-2:握手预算以外层 timeoutMs(15s)为准。原实现把每次 read 包一个 1s reject,服务器
-  // 静默超 1 秒即抛出"endpoint event timeout",15s 预算永远达不到——SSE 型 MCP 冷启动/跨洋
-  // 高延迟时用户配置正确却永远"连接失败"。改为 1s tick 唤醒:定时器只用于周期性复查外层
-  // 预算(resolve 一个哨兵后 continue),不再判失败。关键:必须复用同一个 pending read——
-  // Web Streams 不允许对同一 reader 并发 read(),tick 后重新 read() 会抛"already reading"。
+  // R3-2: enforce outer 15s timeoutMs via 1s ticks while reusing the same pending reader.read().
   let pendingRead: ReturnType<typeof reader.read> | null = null;
   try {
     for (;;) {
@@ -104,8 +95,8 @@ export async function readMcpSseUntilEndpoint(response: Response, timeoutMs = 15
           tick = setTimeout(() => resolve({ kind: "tick" }), Math.min(1000, remaining));
         }),
       ]).finally(() => { if (tick) clearTimeout(tick); });
-      if (raced.kind === "tick") continue; // 醒来复查外层预算,继续等同一个 read
-      pendingRead = null; // 本次 read 已消费,下轮再发起新的
+      if (raced.kind === "tick") continue; // Re-check outer timeout budget on tick
+      pendingRead = null; // Read consumed; start a new one next iteration
       if (raced.r.done) break;
       buffer += decoder.decode(raced.r.value, { stream: true });
       const events = buffer.split(/\n\n+/);
@@ -273,8 +264,7 @@ async function mcpSessionHeaders(server: Record<string, JsonValue>, log?: McpLog
     }
   }
   if (!init) {
-    // R3-3:initialize 全数失败可能是 SSE POST endpoint 已失效(服务器重启)。清掉运行时
-    // 缓存,让下一次调用重新握手拿新 endpoint,而不是永远卡在旧值上。
+    // R3-3: clear cached SSE POST endpoint if initialize fails so next call re-handshakes.
     mcpSsePostEndpointCache.delete(cacheKey);
     throw lastError instanceof Error ? lastError : new Error(String(lastError ?? "MCP initialize failed"));
   }
@@ -296,15 +286,14 @@ export async function mcpJsonRpc(
   log?: McpLogCallback,
 ) {
   const cacheKey = mcpSessionCacheKey(server);
-  // R3-10:tools/call 走放宽后的超时;控制面(list 等)仍用默认。
+  // R3-10: use extended timeout for tools/call; default for control plane.
   const timeoutMs = method === "tools/call" ? MCP_TOOL_CALL_TIMEOUT_MS : MCP_DEFAULT_TIMEOUT_MS;
   const headers = await mcpSessionHeaders(server, log);
   try {
     const response = await postMcpJsonRpc(server, method, params, headers, { timeoutMs }, log);
     return response.result;
   } catch (err) {
-    // R3-3:重试前把 session 与 SSE endpoint 一并作废——服务器重启后二者同时失效,只换
-    // session 不换 endpoint 救不回来。两个缓存任一命中即说明此前握手过,值得重握手一次。
+    // R3-3: invalidate both session and SSE endpoint before retrying handshake.
     const hadCache = mcpSessionCache.has(cacheKey) || mcpSsePostEndpointCache.has(cacheKey);
     if (!hadCache) throw err;
     mcpSessionCache.delete(cacheKey);
@@ -325,9 +314,7 @@ export async function fetchMcpTools(server: Record<string, JsonValue>, log?: Mcp
     inputSchema: tool.inputSchema ?? tool.input_schema ?? { type: "object", properties: {} },
     needsApproval: tool.needsApproval === true,
   })).filter((tool) => tool.name)
-    // 专题11-P3:按名字序排序后再入库。部分 MCP 服务器 tools/list 返回顺序不稳定,
-    // 同步后工具在请求体里的顺序跳动会让工具定义段之后的前缀缓存失效;
-    // 用码点比较而非 localeCompare,保证跨机器/跨语言环境稳定。
+    // Topic 11-P3: sort tools by code-point order for deterministic prompt prefix caching.
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
@@ -372,9 +359,7 @@ export async function syncMcpServerTools(server: Record<string, JsonValue>, log?
   }
 }
 
-/** 解析工具名归属的服务器与原始工具名。D13(复查):调用前只补新目标服务器的令牌,
- *  需要先知道目标是谁;与 callMcpTool 共用同一筛选口径(助手选中/服务器启用/工具级
- *  开关放行),两处判定永不漂移。 */
+/** Resolve which MCP server owns a tool name and its raw name (shared filter with callMcpTool). */
 export function resolveMcpToolServer(
   assistant: Assistant,
   toolName: string,

@@ -1,9 +1,5 @@
-// persistence/instance-lock.ts — dataDir 单实例互斥锁(全面审查 1-5)
-// Tauri 形态有 single-instance 插件,但 Linux 裸二进制/Docker/CLI 误双开时,第二实例
-// 端口自动顺延成功启动,两进程共写同一 dataDir:state.json last-writer-wins 互相覆盖
-// (A 实例改的设置被 B 实例的旧内存整包冲掉)。启动时写 pid lockfile:持有者存活则
-// 拒绝启动;进程已死/文件损坏视为陈旧锁,直接接管。pid 复用误判(极小概率)接受——
-// 审查建议的存活检查级别,不引入进程启动时间比对的复杂度。
+// persistence/instance-lock.ts — Single-instance PID lockfile for dataDir (Audit 1-5).
+// Prevents two server processes from concurrently overwriting state.json in the same dataDir.
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,14 +13,14 @@ export class DataDirLockedError extends Error {
     readonly lockPath: string,
   ) {
     super(
-      `数据目录正被另一个 RikkaHub 实例(PID ${holderPid})使用。` +
-        `若确认没有运行中的实例,删除 ${lockPath} 后重试。`,
+      `Data directory is in use by another RikkaHub instance (PID ${holderPid}). ` +
+        `If no instance is running, delete ${lockPath} and retry.`,
     );
     this.name = "DataDirLockedError";
   }
 }
 
-/** kill(pid, 0) 不发信号只探存活;EPERM 表示进程存在但无权限,同样算活着。 */
+/** Liveness probe via kill(pid, 0); EPERM also means the process is alive. */
 function defaultIsPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -42,7 +38,7 @@ export function acquireDataDirLockIn(dir: string, isPidAlive: (pid: number) => b
     try {
       const parsed = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: number };
       holderPid = Number(parsed.pid) || 0;
-    } catch { /* 损坏 → 陈旧锁,接管 */ }
+    } catch { /* corrupt -> stale lock, take over */ }
     if (holderPid > 0 && holderPid !== process.pid && isPidAlive(holderPid)) {
       throw new DataDirLockedError(holderPid, lockPath);
     }
@@ -51,13 +47,13 @@ export function acquireDataDirLockIn(dir: string, isPidAlive: (pid: number) => b
   return lockPath;
 }
 
-/** 只释放自己持有的锁(pid 匹配才删),避免误删接管者刚写下的锁。 */
+/** Release lock only if owned by current PID. */
 export function releaseDataDirLockIn(dir: string): void {
   const lockPath = join(dir, LOCK_FILENAME);
   try {
     const parsed = JSON.parse(readFileSync(lockPath, "utf8")) as { pid?: number };
     if (Number(parsed.pid) === process.pid) rmSync(lockPath);
-  } catch { /* 不存在/损坏 → 无需释放 */ }
+  } catch { /* missing/corrupt -> nothing to release */ }
 }
 
 export function acquireDataDirLock(): string {

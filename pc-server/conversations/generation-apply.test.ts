@@ -1,9 +1,9 @@
-// conversations/generation-apply — issue #59 每工具计时戳行为锁。
-// 工具卡此前用消息级 createdAt/finishedAt 计时:工具完成后(徽章已切"用时")秒数仍随
-// 整条消息的流式墙钟涨,"加载技能用时X秒一直增加"。锁定新契约:
-// - 建卡事件落 metadata.toolStartedAt;
-// - 终局 tool_result(final 缺省/true)落 metadata.toolFinishedAt,只补不覆盖;
-// - partial(final:false)与 pending 哨兵只刷 output,不落终点戳(秒数继续走表)。
+// conversations/generation-apply — issue #59 per-tool timestamp lock.
+// Previously tool cards used message-level createdAt/finishedAt so elapsed time kept ticking
+// after tool completion. Locks the new contract:
+// - tool card creation sets metadata.toolStartedAt;
+// - final tool_result (final omitted/true) sets metadata.toolFinishedAt once (never overwrites);
+// - partial (final:false) and pending sentinels update output without setting toolFinishedAt.
 import { describe, expect, test } from "bun:test";
 
 import type { Conversation, Message, MessageNode } from "../foundation/types";
@@ -42,8 +42,8 @@ function toolPartOf(message: Message) {
   return part;
 }
 
-describe("generation-apply:每工具计时戳(issue #59)", () => {
-  test("建卡落 toolStartedAt;终局 tool_result 落 toolFinishedAt", () => {
+describe("generation-apply: per-tool timestamps (issue #59)", () => {
+  test("sets toolStartedAt on creation and toolFinishedAt on final tool_result", () => {
     const target = makeTarget();
     const apply = createGenerationEventApplier(target);
     apply({ kind: "tool_call_created", toolCallId: "c1", toolName: "use_skill", input: "{}", approvalState: { type: "auto" } });
@@ -53,11 +53,11 @@ describe("generation-apply:每工具计时戳(issue #59)", () => {
     apply({ kind: "tool_result", toolCallId: "c1", output: [{ type: "text", text: "ok" }] });
     const meta = toolPartOf(target.message).metadata as Record<string, unknown>;
     expect(typeof meta.toolFinishedAt).toBe("string");
-    // 起点不因终局帧漂移
+    // Start timestamp must not drift on final frame
     expect(meta.toolStartedAt).toBe(startedAt);
   });
 
-  test("partial(final:false)只刷 output,不落 toolFinishedAt", () => {
+  test("partial (final:false) updates output without setting toolFinishedAt", () => {
     const target = makeTarget();
     const apply = createGenerationEventApplier(target);
     apply({ kind: "tool_call_created", toolCallId: "c2", toolName: "bash", input: "{}", approvalState: { type: "auto" } });
@@ -67,19 +67,19 @@ describe("generation-apply:每工具计时戳(issue #59)", () => {
     expect(part.output).toEqual([{ type: "text", text: "partial" }]);
   });
 
-  test("pending 哨兵(ask_user)不落 toolFinishedAt,秒数继续走表", () => {
+  test("pending sentinel (ask_user) does not set toolFinishedAt", () => {
     const target = makeTarget();
     const apply = createGenerationEventApplier(target);
     apply({ kind: "tool_call_created", toolCallId: "c3", toolName: "ask_user", input: "{}", approvalState: { type: "auto" } });
     apply({ kind: "tool_result", toolCallId: "c3", output: [{ pending: true }] });
     const part = toolPartOf(target.message);
     expect(part.metadata?.toolFinishedAt).toBeUndefined();
-    // 终局答复(经 tool_result 无 final)之后才定格(map 替换 part,重取新引用)
+    // Frozen only after final tool_result (map replaces part, re-fetch reference)
     apply({ kind: "tool_result", toolCallId: "c3", output: [{ type: "text", text: '{"answers":{}}' }] });
     expect(typeof toolPartOf(target.message).metadata?.toolFinishedAt).toBe("string");
   });
 
-  test("终局戳只补不覆盖:同 id 重发终局帧保首次定格", () => {
+  test("toolFinishedAt is write-once: repeated final frame preserves first timestamp", () => {
     const target = makeTarget();
     const apply = createGenerationEventApplier(target);
     apply({ kind: "tool_call_created", toolCallId: "c4", toolName: "read", input: "{}", approvalState: { type: "auto" } });
@@ -88,14 +88,14 @@ describe("generation-apply:每工具计时戳(issue #59)", () => {
     apply({ kind: "tool_result", toolCallId: "c4", output: [{ type: "text", text: "v2" }] });
     const part = toolPartOf(target.message);
     expect(part.metadata?.toolFinishedAt).toBe(first);
-    expect(part.output).toEqual([{ type: "text", text: "v2" }]); // output 仍随后帧刷新
+    expect(part.output).toEqual([{ type: "text", text: "v2" }]); // output still updates on subsequent frame
   });
 });
 
-describe("generation-apply:落点是活视图(steer 边界换绑)", () => {
-  test("换绑后事件落进新消息,旧消息一个字节不变", () => {
-    // 事故形态(2026-09-20 用户实测 2-1/2-2):应用器创建时解构缓存了落点,steer 分裂
-    // 换绑后第二轮正文继续写进已定格的 ai_1,ai_2 空到收尾才被整段回填。锁定:每事件现读。
+describe("generation-apply: live target view (steer boundary rebinding)", () => {
+  test("events after rebind write to new message without mutating old message", () => {
+    // Regression (2026-09-20): caching target at creation caused post-steer deltas to write into ai_1
+    // instead of ai_2. Lock: resolve target dynamically on every event.
     const first = makeTarget();
     const second = makeTarget();
     second.message.id = "msg-2";
@@ -111,16 +111,16 @@ describe("generation-apply:落点是活视图(steer 边界换绑)", () => {
       },
     });
 
-    apply({ kind: "text_delta", text: "第一段" });
+    apply({ kind: "text_delta", text: "First segment" });
     current = { node: second.node, message: second.message };
-    apply({ kind: "text_delta", text: "第二段" });
+    apply({ kind: "text_delta", text: "Second segment" });
     apply({ kind: "tool_call_created", toolCallId: "t-after", toolName: "read", input: "{}", approvalState: { type: "auto" } });
     apply({ kind: "usage", usage: { promptTokens: 1, completionTokens: 2, totalTokens: 3 } });
 
-    expect(first.message.parts).toEqual([{ type: "text", text: "第一段" }]);
+    expect(first.message.parts).toEqual([{ type: "text", text: "First segment" }]);
     expect(first.message.usage).toBeNull();
     expect(second.message.parts.map((p) => p.type)).toEqual(["text", "tool"]);
-    expect(second.message.parts[0]).toEqual({ type: "text", text: "第二段" });
+    expect(second.message.parts[0]).toEqual({ type: "text", text: "Second segment" });
     expect((second.message.usage as { totalTokens?: number } | null)?.totalTokens).toBe(3);
   });
 });

@@ -1,33 +1,24 @@
-// files/index.ts — 文件上传、OCR、文档解析
-// 纪律：负责文档解析与文件元数据读取，不直接修改业务状态。
+// files/index.ts — File upload, OCR, and document parsing
+// Discipline: handles document parsing and file metadata reading without mutating business state.
 
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import type { StoredFile, XmlToken } from "../foundation/types";
 
-// mupdf 模块形状类型放在本文件而非共享类型桶:foundation/types 被 web-ui 的 tsc
-// 跨包引用,而 web-ui 的 CI 作业不装 pc-server 依赖,`typeof import("mupdf")`
-// 在那边直接 TS2307(CI 首跑实证)。运行时专用类型不进共享面。
+// Keep mupdf module type local so web-ui typecheck (which imports foundation/types without pc-server deps) does not fail.
 type MupdfModule = typeof import("mupdf");
 import { dataDir, filesDir } from "../foundation/paths";
 import { ZipFileReader, withZipFile } from "./zip-file";
 
-// mupdf-wasm.wasm 通过 `with { type: "file" }` 让 bun build --compile 把这个 9.6MB 的
-// wasm 二进制嵌进单 exe。运行时通过 readFileSync(mupdfWasmPath) 读出字节,塞进 mupdf 暴露
-// 的全局 `$libmupdf_wasm_Module.wasmBinary`,这样 mupdf 初始化时不会再尝试按文件路径查找
-// wasm —— 而在 compile 后的单 exe 里,那个文件路径根本不存在。
-//
-// 必须用相对路径(而非 "mupdf/dist/mupdf-wasm.wasm" 这种 package 名前缀): Bun 的
-// `with { type: "file" }` 走的是文件路径解析,不走 node module resolution;后者在 compile
-// 后的 exe 内会找不到 package。已在 Windows 隔离目录(无 node_modules)实测验证,dev 和
-// compile 后的 exe 都能正确加载并提取 PDF。
+// Embed mupdf-wasm.wasm into single-file executables via `with { type: "file" }` (must use relative path
+// so Bun resolves it by file path) and pass bytes via `$libmupdf_wasm_Module.wasmBinary`.
 import mupdfWasmPath from "../node_modules/mupdf/dist/mupdf-wasm.wasm" with { type: "file" };
 export let mupdfModule: MupdfModule | null = null;
 export let mupdfLoadingPromise: Promise<MupdfModule> | null = null;
 export async function loadMupdf(): Promise<MupdfModule> {
   if (mupdfModule) return mupdfModule;
-  // 并发的多个 PDF 上传共用同一个 init,避免重复实例化 wasm。
+  // Deduplicate concurrent mupdf wasm initialization.
   if (mupdfLoadingPromise) return mupdfLoadingPromise;
   mupdfLoadingPromise = (async () => {
     const wasmBinary = readFileSync(mupdfWasmPath);
@@ -54,8 +45,7 @@ export function stripXmlText(input: string) {
     .trim();
 }
 
-// 内存态 zip 条目全量解包(每个条目都解压进堆)。仅供 skills-import 的小 zip 使用;
-// 文档解析(DOCX/PPTX/EPUB)已改走 zip-file.ts 的随机访问读取器,大文件路径禁止使用本函数。
+// In-memory full zip extraction for small skill zips only; document parsing uses zip-file.ts random-access reader.
 export function readZipEntries(buffer: Buffer) {
   const entries: Array<{ name: string; data: Buffer }> = [];
   const eocd = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
@@ -90,23 +80,15 @@ export function readZipEntries(buffer: Buffer) {
 
 // --- Document extraction memory discipline -------------------------------------------------
 //
-// 安卓对齐(document 模块):DOCX/PPTX/EPUB 走 zip-file.ts 的中央目录随机访问读取器
-// (对齐 java.util.zip.ZipFile),只解压需要的 XML 条目——单文件内存峰值 = 最大单条目,
-// 与归档总体积无关,【无大小上限】。PDF 自专题4起经 fz_stream 流式打开(extractPdfText),
-// 常驻内存 = 解析工作集而非文件本体,同样【无大小上限】。仍保留两道保险,保护的都不是
-// 载体内存:
-//   - 纯文本:两端最终都是整串进内存(安卓 copyTo 同样如此),100MB 是 JS 堆的 OOM 保险;
-//     这是内存天花板,不是内容截断——上限内全量透传。
-//   - 提取产出:100M 字符(≈2500 万 token)。超过它的全文没有任何模型的上下文窗口装得下,
-//     继续提取只是白写旁车缓存;到点截断并在文末注明停在哪一页。
+// Memory limits: DOCX/PPTX/EPUB use random-access zip reading and PDF uses fz_stream streaming (no input size cap).
+// Two safety caps remain: 100MB for plain-text files (JS heap OOM guard) and 100M chars for extracted output.
 export const MAX_TEXT_EXTRACT_BYTES = 100 * 1024 * 1024;
 export const MAX_EXTRACT_OUTPUT_CHARS = 100 * 1024 * 1024;
 
-/** 按扩展名识别"文本类"文件(mime 缺失/被 OS 污染时的兜底判定;提取分支与 fallback 文案共用)。 */
+/** Identify text-like files by extension when MIME type is missing or unreliable. */
 export const TEXT_LIKE_FILE_RE = /\.(txt|md|markdown|csv|tsv|json|jsonl|yaml|yml|xml|html|htm|css|js|ts|tsx|jsx|py|java|kt|rs|go|c|cpp|h|hpp|cs|php|rb|sh|ps1|sql)$/i;
 
-/** 专题4:是否属于"有全文提取阶段"的文档类型(图片/音视频没有)。上传响应与提取状态
- *  端点据此区分"解析中"与"无需解析",前端进度圆圈只对前者轮询。 */
+/** Whether a file type has a full-text extraction phase (unlike images/audio/video). */
 export function isExtractableDocument(entry: Pick<StoredFile, "fileName" | "mime">): boolean {
   const name = entry.fileName.toLowerCase();
   const mimeValue = entry.mime.toLowerCase();
@@ -119,9 +101,7 @@ export function isExtractableDocument(entry: Pick<StoredFile, "fileName" | "mime
   );
 }
 
-/** R4-3:同步 CPU 重活(MuPDF 逐页/PPTX 逐 slide/EPUB 逐章节)之间让出事件环,
- *  大文档抽取不再冻结其他会话的流式输出与 SSE。setImmediate 无 setTimeout 的最小
- *  时钟粒度,千页文档的累计开销在毫秒级。安卓靠后台线程,PC 单线程用协作式让出对齐。 */
+/** R4-3: Yield to the event loop between heavy synchronous parsing steps so streams/SSE stay responsive. */
 function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
@@ -233,8 +213,7 @@ export function getStoredFileSize(entry: StoredFile): number {
 // 2. Parse OPF → extract manifest + spine (chapter reading order)
 // 3. Follow spine order, parse each XHTML file with structured text extraction
 // Falls back to filename-sorted stripXmlText if container/OPF is missing.
-// 安卓对齐:随机访问只解压 container.xml / OPF / spine 章节;封面图、字体等条目
-// 永不解压(EpubParser.kt 的 ZipFile 语义)。
+// Random-access EPUB parsing: only extract container.xml, OPF, and spine chapters (skip images/fonts).
 export async function extractEpubText(pathValue: string): Promise<string> {
   let zip: ZipFileReader | null = null;
   try {
@@ -377,9 +356,7 @@ export function extractEpubFallback(zip: ZipFileReader): string {
     .join("\n\n");
 }
 
-// 非 PDF 格式的抽取,仅供 extractStoredFileText(上传路径)与 ensureExtractedTextAsync
-// (后台补抽)内部使用;编码热路径只读旁车缓存,不再直接调它(1-7/3-4)。
-// DOCX/PPTX/EPUB 走随机访问 zip 读取器,无大小上限(见上方内存纪律注释)。
+// Non-PDF extraction for upload/background paths; encoding hot path reads sidecar cache only.
 async function extractNonPdfText(entry: StoredFile): Promise<string> {
   const name = entry.fileName.toLowerCase();
   const mimeValue = entry.mime.toLowerCase();
@@ -408,21 +385,19 @@ async function extractNonPdfText(entry: StoredFile): Promise<string> {
   return "";
 }
 
-// ── 1-7:抽取全文旁车缓存(files/<id>.extracted.txt)──────────────
-// 抽取全文此前永久驻留 state.json(state.files[].extractedText):几十个大 PDF 即可把
-// 账本推到几十 MB,而流式期间仍有 200ms 节流全量重写——"100MB state.json 事故"的
-// 结构性残余。现在全文落旁车文件惰性读取,账本零携带;缓存可再生,丢了就重抽。
+// -- 1-7: Extracted text sidecar cache (files/<id>.extracted.txt) --
+// Stored off state.json and read lazily; regenerated on demand if missing.
 
 export function extractedTextPath(fileId: number): string {
   return join(filesDir, `${fileId}.extracted.txt`);
 }
 
-/** 读抽取缓存:旁车文件优先;老内存条目(迁移窗口内)兜底。无缓存返回 ""。 */
+/** Read extracted text cache (sidecar file first, legacy in-memory field fallback); returns "" if uncached. */
 export function readExtractedTextSync(entry: StoredFile): string {
   try {
     const sidecar = extractedTextPath(entry.id);
     if (existsSync(sidecar)) return readFileSync(sidecar, "utf8");
-  } catch { /* 读失败按未缓存处理,走降级/后台补抽 */ }
+  } catch { /* treat read failure as cache miss */ }
   return String(entry.extractedText ?? "");
 }
 
@@ -435,17 +410,14 @@ export function writeExtractedTextSidecar(fileId: number, text: string): void {
     writeFileSync(temp, text);
     renameSync(temp, target);
   } catch (err) {
-    console.warn(`[document] 抽取缓存写入失败(下次发送重抽):${target}`, err);
-    try { unlinkSync(temp); } catch { /* 清理尽力 */ }
+    console.warn(`[document] Failed to write extraction cache (will re-extract on next send): ${target}`, err);
+    try { unlinkSync(temp); } catch { /* best-effort cleanup */ }
   }
 }
 
-// 专题4:后台补抽(ensureExtractedTextAsync)迁至 files/extraction.ts——提取一律在
-// 用完即弃的子进程里跑,主进程不再触碰 mupdf wasm(其堆只涨不缩,提取过一个大 PDF
-// 就永久占用),本文件只保留纯解析器供子进程(worker 模式)调用。
+// Background extraction lives in files/extraction.ts (disposable worker process); this file keeps pure parsers.
 
-// Full extraction dispatch. 专题4起仅由提取子进程(files/extraction.ts worker 模式)与
-// 测试调用;onPdfProgress 逐页回调,worker 把它转成 stdout 进度行供父进程/前端消费。
+// Full extraction dispatch for worker processes and tests; onPdfProgress reports per-page progress.
 export async function extractStoredFileText(
   entry: StoredFile,
   onPdfProgress?: (done: number, total: number) => void,
@@ -480,7 +452,7 @@ export function fallbackDocumentText(part: { fileName: string; url: string; entr
 
   // Size-cap path: tell the model the file is too big to inline so it can ask the user
   // to split / summarize rather than pretend to have read it.
-  // 专题4:PDF 改流式打开后不再有输入上限;仅纯文本(JS 堆保险)保留 100MB 上限。
+  // PDFs stream without input size cap; plain-text files keep the 100MB JS heap safety cap.
   const overCap =
     (mimeValue.startsWith("text/") || TEXT_LIKE_FILE_RE.test(name)) && size > MAX_TEXT_EXTRACT_BYTES;
   if (overCap) {
@@ -504,12 +476,8 @@ export function fallbackDocumentText(part: { fileName: string; url: string; entr
 // Memory: MuPDF maintains its own wasm heap; we MUST destroy() doc/page/stext explicitly
 // because JS GC can't reach into wasm memory. try/finally pairing is non-negotiable.
 //
-// 专题4:改为 fz_stream 流式打开——wasm 侧每次 read/seek 都回调到下面的 handle,
-// readSync(fd, HEAPU8窗口, ...) 直接从磁盘读进 mupdf 请求的堆窗口。PDF 解析天然随机
-// 访问(文件尾 xref 指哪读哪),结构化文本提取不解码图片,所以 3GB 的扫描件常驻内存
-// 也只是"当前页工作集"(MB 级)。这与安卓原生 MuPDF 按路径打开是同一内存模型,
-// 输入大小上限随之取消。⚠️ 不要"简化"回 readFileSync+buffer:那会把整个文件塞进
-// wasm 堆(4GB 硬顶、且只涨不缩),正是本次重构根除的问题。
+// Stream PDF via fz_stream callbacks (readSync directly into wasm heap window) to keep RAM at working-set size.
+// Do not revert to readFileSync+buffer, which loads the entire file into the non-shrinking wasm heap.
 export async function extractPdfText(
   pathValue: string,
   onProgress?: (done: number, total: number) => void,
@@ -521,7 +489,7 @@ export async function extractPdfText(
   const closeFd = () => {
     if (fdClosed) return;
     fdClosed = true;
-    try { closeSync(fd); } catch { /* 已关闭/句柄失效,忽略 */ }
+    try { closeSync(fd); } catch { /* already closed */ }
   };
   const stream = new mupdf.Stream({
     fileSize: () => fileSize,
@@ -535,7 +503,7 @@ export async function extractPdfText(
     const parts: string[] = [];
     let totalChars = 0;
     for (let i = 0; i < pageCount; i++) {
-      // R4-3:页间让出事件环——大书解析期间流式输出/SSE 不再冻结(安卓在后台线程,无此问题)。
+      // R4-3: Yield between pages so streaming/SSE stays responsive.
       if (i > 0) await yieldToEventLoop();
       const page = doc.loadPage(i);
       try {
@@ -553,7 +521,7 @@ export async function extractPdfText(
       }
       onProgress?.(i + 1, pageCount);
       if (totalChars > MAX_EXTRACT_OUTPUT_CHARS) {
-        // 产出保险(见文件顶部纪律注释):没有模型装得下的部分不再白提取。
+        // Output cap guard: stop extracting once output limit is reached.
         parts.push(`[extraction stopped at page ${i + 1} of ${pageCount}: output exceeded ${MAX_EXTRACT_OUTPUT_CHARS} characters]`);
         break;
       }
@@ -562,15 +530,14 @@ export async function extractPdfText(
   } finally {
     doc?.destroy?.();
     stream.destroy?.();
-    // openDocument 抛出等 close 回调没走到的路径,兜底释放 fd。
+    // Fallback fd close if openDocument throws before close callback runs.
     closeFd();
   }
 }
 
 // DOCX parser — mirrors Android's DocxParser.kt:
 // Parse word/document.xml from the ZIP, extract paragraphs with heading/list/table structure.
-// 安卓对齐:只解压 word/document.xml 一个条目(DocxParser.kt 的 ZipInputStream 扫到即停
-// 语义),嵌入图片/字体不进内存——无大小上限,也不再依赖外部 tar.exe/unzip。
+// Extract only word/document.xml via random-access zip reader (skips embedded media/fonts).
 export function extractDocxText(pathValue: string) {
   const docXmlData = withZipFile(pathValue, (zip) => zip.readEntry("word/document.xml"));
   if (!docXmlData) return "";
@@ -668,8 +635,7 @@ export function extractDocxTable(xml: string): string {
 // PPTX parser — mirrors Android's PptxParser.kt:
 // Process <sp> shapes (with bullet/numbering detection) and <graphicFrame> tables.
 // Speaker notes extracted via <ph type="body"> detection (same as Android).
-// 安卓对齐:中央目录列出 slide 条目,只解压 slideN.xml 与对应 notesSlideN.xml
-// (PptxParser.kt 的 ZipFile 语义)——嵌入媒体永不解压,无大小上限。
+// Extract only slideN.xml and notesSlideN.xml via random-access zip reader (skips embedded media).
 export async function extractPptxText(pathValue: string): Promise<string> {
   const zip = new ZipFileReader(pathValue);
   try {

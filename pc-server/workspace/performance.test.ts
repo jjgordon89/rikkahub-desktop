@@ -1,10 +1,6 @@
-// workspace/performance.test.ts — M4-2 性能验收(可在无头环境量化断言的部分)。
-// 前端 fps(5MB 会话流式 ≥45fps)必须真机测,不在此伪造;此处锁住两条决定前端流畅度的
-// 后端不变量,它们是"大会话不卡"的根:
-//   1) 长输出内存有界 + 全量落盘:20MB bash 输出下,进程常驻内存维持在 KB 量级,
-//      完整输出进工作区 tmp/ 文件而非内存;
-//   2) 流式传输 O(N) 而非 O(N²):工具单文本输出逐块增长时,增量协议每帧只发新增字节,
-//      累计传输量恰等于最终长度(线性),远低于"每帧重发整节点"的二次量。
+// workspace/performance.test.ts — Headless backend performance invariants (M4-2):
+//   1) Bounded memory + disk spill for 20MB bash output;
+//   2) O(N) linear streaming delta transmission instead of O(N^2) full-node resends.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,8 +11,8 @@ import { DEFAULT_MAX_BYTES } from "./tools/truncate";
 import { diffFingerprints, fingerprintNode } from "../api/node-delta";
 import type { MessageNode } from "../foundation/types";
 
-describe("长输出内存有界 + 落盘(bash 流式)", () => {
-  test("20MB 输出:显示截断 ≤ 50KB,常驻内存 < 1MB,完整输出落盘", async () => {
+describe("bounded memory + disk spill (bash streaming)", () => {
+  test("20MB output: display <= 50KB, retained memory < 1MB, full output on disk", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rkh-perf-"));
     const acc = new OutputAccumulator({ tempFileDir: dir, tempFilePrefix: "perf" });
 
@@ -28,23 +24,23 @@ describe("长输出内存有界 + 落盘(bash 流式)", () => {
     const snap = acc.snapshot({ persistIfTruncated: true });
     await acc.closeTempFile();
 
-    // 显示快照按 50KB 尾部截断,不把 20MB 塞给前端
+    // Display snapshot is tail-truncated to 50KB
     expect(Buffer.byteLength(snap.content, "utf-8")).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
     expect(snap.truncation.truncated).toBe(true);
     expect(snap.truncation.totalBytes).toBe(totalMb * 1024 * 1024);
 
-    // 完整输出在磁盘,不在内存
+    // Full output lives on disk, not in memory
     expect(snap.fullOutputPath).toBeTruthy();
     expect(statSync(snap.fullOutputPath!).size).toBe(totalMb * 1024 * 1024);
 
-    // 白盒断言常驻内存有界:落盘后 rawChunks 清空,tailText 受 maxRollingBytes 约束
+    // Verify retained memory stays bounded after disk spill
     const priv = acc as unknown as { rawChunks: Buffer[]; tailText: string };
     const retained = priv.rawChunks.reduce((s, b) => s + b.length, 0) + Buffer.byteLength(priv.tailText, "utf-8");
-    expect(retained).toBeLessThan(1024 * 1024); // 20MB 流常驻 < 1MB
+    expect(retained).toBeLessThan(1024 * 1024); // < 1MB retained for 20MB stream
   });
 });
 
-describe("流式传输 O(N)(增量协议 vs 整节点重发)", () => {
+describe("O(N) streaming deltas vs O(N^2) full-node resends", () => {
   function nodeWithToolText(text: string): MessageNode {
     return {
       messages: [
@@ -58,9 +54,9 @@ describe("流式传输 O(N)(增量协议 vs 整节点重发)", () => {
     } as unknown as MessageNode;
   }
 
-  test("工具单文本输出逐块增长:累计增量量 = 最终长度(线性),零关键帧回退", () => {
+  test("growing tool text output: total delta bytes = final length with zero keyframe fallbacks", () => {
     const step = 4096;
-    const steps = 500; // 最终 ~2MB
+    const steps = 500; // ~2MB final
     let acc = "";
     let prev = fingerprintNode(nodeWithToolText(acc))!;
     let totalDeltaBytes = 0;
@@ -78,11 +74,11 @@ describe("流式传输 O(N)(增量协议 vs 整节点重发)", () => {
       prev = cur;
     }
 
-    // 每帧只发新增块,无一次回退整节点关键帧
+    // Each frame sends only the new chunk with zero keyframe fallbacks
     expect(keyframes).toBe(0);
-    // 线性:每个字节恰传一次,累计 = 最终长度
+    // Linear: every byte sent once, total equals final length
     expect(totalDeltaBytes).toBe(step * steps);
-    // 与"每帧重发整节点"的二次量对比,低两个数量级以上
+    // Orders of magnitude smaller than resending full node every frame
     const naiveQuadratic = (step * steps * (steps + 1)) / 2;
     expect(totalDeltaBytes).toBeLessThan(naiveQuadratic / 100);
   });

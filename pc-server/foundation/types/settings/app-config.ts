@@ -6,21 +6,21 @@ export interface AppConfig {
   developerMode: boolean;
   displaySetting: Record<string, JsonValue>;
   preferredPort: number | null;
-  /** PC-only:用户上一次选择的工作区权限档位(新建工作区的默认档位记忆);
-   *  null = 从未选择过,新建取 balanced(默认权限)。 */
+  /** PC-only: last workspace permission tier chosen by the user (default memory for new workspaces);
+   *  null = never chosen, new workspaces default to balanced. */
   workspaceLastPermissionPreset: string | null;
   keybindings: Record<string, JsonValue>;
   webServerJwtEnabled: boolean;
-  /** PC-only:设置页内置访问密码的 HMAC 派生哈希(P1)。undefined/空 = 未设。
-   *  永不存明文、不下发前端(仅经 webPasswordConfigured 布尔暴露);备份导出 to-android 剥离
-   *  (对齐 shellPath 同款,敏感+PC-only),pc-backup 保留以便 PC→PC 跨机恢复带上。 */
+  /** PC-only: HMAC-derived hash of the built-in access password in Settings (P1). undefined/empty = unset.
+   *  Never stored in plaintext or sent to frontend (only exposed via webPasswordConfigured boolean); stripped on to-android export
+   *  (same as shellPath, sensitive + PC-only), kept in pc-backup for PC-to-PC restore. */
   webPasswordHash?: string;
-  /** PC-only:自定义 bash 可执行文件路径(如 C:\cygwin64\bin\bash.exe)。
-   *  空串 = 未指定,getShellConfig 走自动探测(系统 Git Bash → 内嵌兜底)。
-   *  机器级绝对路径,导出备份时剥离(PC→APP/跨机无意义,见 backup/export.ts stripPcOnly)。 */
+  /** PC-only: custom bash executable path (e.g. C:\cygwin64\bin\bash.exe).
+   *  Empty string = unspecified; getShellConfig auto-detects (system Git Bash -> bundled fallback).
+   *  Machine-specific absolute path, stripped on backup export (meaningless for PC->APP / cross-machine, see backup/export.ts stripPcOnly). */
   shellPath?: string;
-  /** PC-only:最近一次云端(WebDAV/S3)恢复的结构化降级报告(B2)。流式恢复路径无导入
-   *  汇总卡,把跳过/降级计数暂存于此,经设置 SSE 推到前端数据页展示。仅记录、不参与导出。 */
+  /** PC-only: structured degradation report from the latest cloud (WebDAV/S3) restore (B2). Streaming restore has no import
+   *  summary card, so skipped/degraded counts are stored here and pushed via settings SSE to the frontend Data page. Recorded only, not exported. */
   lastRestoreReport?: {
     finishedAt: string;
     source: string;

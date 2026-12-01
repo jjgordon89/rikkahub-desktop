@@ -1,4 +1,4 @@
-// 1-4 回归:启动清扫 state.json.*.tmp 残留(每个都是含全部 apiKey 的完整 state 副本)。
+// 1-4 regression: startup sweep of leftover state.json.*.tmp files (each is a full state copy containing all API keys).
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ function writeAged(path: string, ageMs: number): void {
 }
 
 describe("sweepStaleStateTempFilesIn(1-4)", () => {
-  test("清扫三种命名的陈旧 .tmp,保留 state.json 本体与备份", () => {
+  test("sweeps all three stale .tmp naming patterns while preserving state.json and backups", () => {
     const dir = makeDir();
     try {
       const hourOld = 60 * 60 * 1000;
@@ -40,7 +40,7 @@ describe("sweepStaleStateTempFilesIn(1-4)", () => {
     }
   });
 
-  test("年龄护栏:10 分钟内的新 .tmp 不清(可能是并发实例正在写)", () => {
+  test("age guard: keeps recent .tmp files under 10 minutes old (may be written by a concurrent instance)", () => {
     const dir = makeDir();
     try {
       writeAged(join(dir, "state.json.9999.1700000000000.0.tmp"), 1000);
@@ -52,7 +52,7 @@ describe("sweepStaleStateTempFilesIn(1-4)", () => {
     }
   });
 
-  test("目录不存在时静默返回 0", () => {
+  test("silently returns 0 when directory does not exist", () => {
     expect(sweepStaleStateTempFilesIn(join(tmpdir(), "rikka-not-exist-xyz"), "state.json")).toBe(0);
   });
 });

@@ -1,18 +1,17 @@
-// api/auth.ts — Web 访问鉴权（阶段 5.2，解决 N-1 容器/局域网零鉴权）
+// api/auth.ts — Web access authentication (Phase 5.2, for container/LAN deployments)
 //
-// 密码来源(优先级从高到低):
-//   1. 部署者显式注入:--password / RIKKAHUB_PASSWORD(容器/反代场景,明文只在进程内)。
-//   2. 设置页内置设置:state.settings.webPasswordHash(存 HMAC 派生哈希,永不存明文)。
-// 两者皆无 → webAuthEnabled()=false,/api/* 完全旁路,桌面本机形态(127.0.0.1 + Origin
-// 白名单)行为不变。配上密码后,所有 /api/* 请求必须携带有效 token(Authorization: Bearer
-// 或 access_token query——后者供 <img>/<audio>/WebSocket 等无法设 header 的场景使用)。
+// Password sources (highest to lowest priority):
+//   1. Deployer-injected: --password / RIKKAHUB_PASSWORD (plaintext kept in-process only).
+//   2. Built-in settings (state.settings.webPasswordHash (HMAC-derived hash, never plaintext).
+// When neither is set, webAuthEnabled()=false and /api/* is bypassed (local 127.0.0.1 + Origin whitelist).
+// When enabled, all /api/* requests require a valid token (Authorization: Bearer or access_token query).
 //
-// 契约对齐前端既有脚手架(web-ui/app/services/api.ts):
+// Contract aligned with web-ui/app/services/api.ts:
 //   POST /api/auth/token  body {password}  →  200 {token, expiresAt(epoch ms)} / 401 {error, code}
-//   任意 /api/* 返回 401 时前端清 token 并弹出密码闸门(rikkahub:web-auth-required)。
+//   Any 401 on /api/* clears the frontend token and opens the password gate (rikkahub:web-auth-required).
 //
-// token 设计:HMAC-SHA256 无状态签名(v1.<过期毫秒>.<hmac hex>),密钥从密码派生。
-// 无需服务端存储,重启依旧有效;改/清密码即令所有旧 token 失效(密钥随密码变化)。
+// Token design: stateless HMAC-SHA256 (v1.<expiresMs>.<hmac hex>) with key derived from password.
+// Survives restarts without server storage; changing/clearing password invalidates all old tokens.
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { error, json, readJson } from "./request";
@@ -22,11 +21,11 @@ import { isLoopbackHostname } from "../foundation/port-binding";
 import { OAUTH_FLOWS, oauthFlowFor } from "../model-providers/auth/flows";
 import type { OAuthFlowId } from "../foundation/types";
 
-const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 天，前端 localStorage 按 expiresAt 自行过期
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days; frontend localStorage expires by expiresAt
 const TOKEN_PREFIX = "v1";
 
-/** 派生哈希:密码 → HMAC-SHA256(固定应用级盐)。设置页存的与签 token 用的都是它,
- *  明文永不离进程。同一派生即"改密码 → 全部旧 token 失效"的天然来源。 */
+/** Derive HMAC-SHA256 hash from password using a fixed app salt. Stored in settings and used
+ *  to derive token signing keys so changing the password invalidates all prior tokens. */
 function deriveHash(password: string): string {
   return createHmac("sha256", "rikkahub-web-auth-v1").update(password).digest("hex");
 }
@@ -39,11 +38,11 @@ function resolveCliPassword(): string | null {
   return process.env.RIKKAHUB_PASSWORD || null;
 }
 
-// 部署者注入的明文密码(argv/env)。模块加载时解析一次(进程参数运行期不变);
-// 存在则优先于设置页密码,且设置页对其只读(改密码需改部署配置)。
+// Deployer-injected plaintext password (argv/env), parsed once at module load.
+// Takes precedence over settings password and locks the settings UI to read-only.
 const cliPassword = resolveCliPassword();
 
-/** 当前生效的派生哈希(签/验 token 的密钥源)。每次现读,支持设置页运行时改密。 */
+/** Active derived hash used for token signing/verification; read live to support runtime changes. */
 function activeHash(): string | null {
   if (cliPassword != null) return deriveHash(cliPassword);
   const stored = state.settings?.webPasswordHash;
@@ -55,7 +54,7 @@ export function webAuthEnabled(): boolean {
 }
 
 function signingKey(): Buffer {
-  // 密钥直接从 activeHash(已是密码的派生)再派生,不反向暴露设置页存的哈希。
+  // Derive signing key from activeHash so the stored settings hash is never exposed.
   return createHmac("sha256", "rikkahub-web-token-v1").update(activeHash() ?? "").digest();
 }
 
@@ -84,9 +83,8 @@ function verifyToken(token: string): boolean {
   }
 }
 
-// 暴力破解节流：60 秒窗口内 5 次失败后拒绝（429），窗口滑动重置。
-// 全局而非按 IP——本服务常部署在反代/容器后，remote address 不可靠；
-// 全局限速对单用户自用场景无感，对脚本爆破足够致命（约 7,200 次/天）。
+// Brute-force throttle: reject (429) after 5 failures within a sliding 60s window.
+// Global rather than per-IP since remote address is unreliable behind proxies/containers.
 const FAILURE_WINDOW_MS = 60_000;
 const MAX_FAILURES_PER_WINDOW = 5;
 let failureWindowStart = 0;
@@ -106,7 +104,7 @@ function throttled(): boolean {
 }
 
 function constantDelay(): Promise<void> {
-  // 恒定延迟：拉平正确/错误路径的响应时间差，同时给爆破脚本加成本。
+  // Constant delay to equalize timing between valid/invalid passwords and slow brute-force attempts.
   return new Promise((resolve) => setTimeout(resolve, 250));
 }
 
@@ -119,14 +117,14 @@ function safeEqualHex(a: string, b: string): boolean {
   }
 }
 
-/** 校验用户输入的明文密码是否命中当前生效密码(无论来自 argv/env 还是设置页)。 */
+/** Verify a plaintext password against the active password (argv/env or settings). */
 function passwordMatches(given: string): boolean {
   const active = activeHash();
   if (active == null) return false;
   return safeEqualHex(deriveHash(given), active);
 }
 
-/** POST /api/auth/token 处理器。未启用鉴权时也响应（明确告知无需密码），便于前端探测。 */
+/** POST /api/auth/token handler. Responds even when auth is disabled so the frontend can probe. */
 export async function handleAuthTokenRequest(request: Request): Promise<Response> {
   if (!webAuthEnabled()) {
     return error("Web authentication is not enabled on this server", 400);
@@ -144,12 +142,12 @@ export async function handleAuthTokenRequest(request: Request): Promise<Response
   return json(issueToken());
 }
 
-/** /api/* 请求的鉴权检查。未启用时恒 true；auth/token 端点本身放行。 */
+/** Auth check for /api/* requests. Always true when disabled; exempts auth/token itself. */
 export function isWebAuthAuthorized(request: Request, url: URL): boolean {
   if (!webAuthEnabled()) return true;
   if (url.pathname === "/api/auth/token") return true;
-  // 专题9 MCP OAuth:授权回调来自外部浏览器重定向,带不了应用 token。安全面:该路径只
-  // 消费一次性 state(服务端内存校验)+授权码,不暴露任何用户数据。
+  // Topic 9 MCP OAuth: callback comes from external browser redirect without app token;
+  // only consumes one-time server-verified state + auth code and exposes no user data.
   if (url.pathname === "/api/mcp/oauth/callback") return true;
   const authHeader = request.headers.get("authorization");
   if (authHeader?.startsWith("Bearer ") && verifyToken(authHeader.slice(7).trim())) return true;
@@ -158,23 +156,17 @@ export function isWebAuthAuthorized(request: Request, url: URL): boolean {
   return false;
 }
 
-// —— 设置页内置密码(P1,2026-09-19)——
-// 此前密码只能经 --password/RIKKAHHUB_PASSWORD 在启动时注入,Docker 用户不知道要配、配错
-// 也没反馈(唯一提示是容器日志里一条没人看的 warnIfExposedWithoutAuth)。这里把密码纳入
-// 运行时设置:容器/对外部署的用户可在设置页直接设/改/清,无需改 docker run。
+// —— Built-in settings password (P1) ——
+// Allows container/remote users to set, change, or clear the password in Settings at runtime.
 
-/** 设置页密码是否已配置(仅布尔,哈希本身不下发前端)。 */
+/** Whether a settings password is configured (boolean only; hash is never sent to frontend). */
 export function webPasswordConfigured(): boolean {
   return activeHash() != null;
 }
 
-/** 下发前端前剥掉认证敏感字段。webPasswordHash 是认证者(非凭证):泄露它在暴力破解前
- *  即可冒充访问全部数据,代价高于 providers 的 apiKey(那些是凭证,本明文下发——可信本地
- *  UI 模型)。故 settings 的 GET/SSE 两个暴露面统一经此净化;state.json 与备份不受影响
- *  (它们读 state.settings 原值,不经这里)。
- *
- *  订阅供应商(方案 §3):oauth.credential 含长效 refresh token,是「值单向进不出」的凭证
- *  (Cherry/dsh 同款纪律)——剥成 oauthStatus 安全视图,前端只见登录态/账号/过期,不见 token。 */
+/** Strip auth secrets before sending settings to frontend (GET/SSE): removes webPasswordHash
+ *  and replaces oauth.credential with a safe oauthStatus view (never exposing refresh tokens).
+ *  state.json and backups read raw state.settings directly. */
 export function stripAuthSecrets<T>(settings: T): T {
   if (settings == null || typeof settings !== "object") return settings;
   const copy = { ...(settings as Record<string, unknown>) };
@@ -182,12 +174,10 @@ export function stripAuthSecrets<T>(settings: T): T {
   if (Array.isArray(copy.providers)) {
     copy.providers = copy.providers.map((p: any) => {
       if (!p || typeof p !== "object") return p;
-      // oauthStatus 是这里现算的派生视图,不是存储字段——旧版 settings/provider POST 曾把前端
-      // 回传的视图原样落进 state,登出后残留 signedIn:true。无论 state 里有没有,一律丢弃重算。
+      // Always recompute oauthStatus rather than trusting any stored copy from legacy POSTs.
       const { oauth, oauthStatus: _persisted, ...rest } = p;
-      // 订阅供应商(authMode:"oauth"):凭证永不下发。有 oauth 行 → 剥成 oauthStatus 安全视图;
-      // 无 oauth 行(未登录)→ 也发安全视图(signedIn:false):登录卡要在首登前挂「仅工作区/
-      // 合规」提示、聊天选择器要按 chatCapable 过滤,flow 经预置 UUID 反查(查不到给空串)。
+      // Subscription providers (authMode:"oauth"): never expose credentials; always emit oauthStatus
+      // (signedIn:false when logged out) so UI can show capability/compliance notices.
       if (oauth == null) {
         if (p.authMode !== "oauth") return rest;
         const flow = oauthFlowFor(p);
@@ -217,38 +207,34 @@ export function stripAuthSecrets<T>(settings: T): T {
   return copy as T;
 }
 
-/** 密码是否被部署者(argv/env)锁定——锁定时设置页只读,改密码须改部署配置。 */
+/** Whether the password is locked by deployer config (argv/env), making Settings read-only. */
 export function webPasswordLockedByDeployment(): boolean {
   return cliPassword != null;
 }
 
 /**
- * POST /api/settings/web-password 处理器。body { currentPassword?, newPassword }。
- * newPassword 空串 = 清除密码(恢复无鉴权)。
- * 鉴权(防未授权者改/锁死服务):
- *   - 部署者锁定(argv/env) → 拒绝,只能在部署层改;
- *   - 已设密码 → 必须提供正确的 currentPassword;
- *   - 未设密码(容器首设) → 放行 currentPassword(这是设置入口本身)。
- * 改/清都会改 signingKey,旧 token 天然全失效。
+ * POST /api/settings/web-password handler. body: { currentPassword?, newPassword }.
+ * Empty newPassword clears the password. Rejects if locked by deployer; requires
+ * currentPassword when a password is already set. Changing/clearing invalidates old tokens.
  */
 export async function handleSetWebPassword(request: Request): Promise<Response> {
   if (webPasswordLockedByDeployment()) {
-    return error("访问密码由部署配置(--password / RIKKAHUB_PASSWORD)管理,请在部署层修改", 400);
+    return error("Access password is managed by deployment config (--password / RIKKAHUB_PASSWORD); modify it there", 400);
   }
   const body = await readJson<{ currentPassword?: unknown; newPassword?: unknown }>(request).catch(
     () => ({}) as { currentPassword?: unknown; newPassword?: unknown },
   );
   const newPassword = typeof body.newPassword === "string" ? body.newPassword : null;
-  if (newPassword === null) return error("缺少 newPassword 字段", 400);
+  if (newPassword === null) return error("Missing newPassword field", 400);
 
   if (webPasswordConfigured()) {
-    // 已设密码:必须验旧。节流复用登录通道,防爆破旧密码。
+    // Password already set: verify current password using the shared login throttle.
     if (throttled()) return error("Too many failed attempts, try again later", 429);
     const current = typeof body.currentPassword === "string" ? body.currentPassword : "";
     if (!current || !passwordMatches(current)) {
       registerFailure();
       await constantDelay();
-      return error("当前密码不正确", 401);
+      return error("Current password is incorrect", 401);
     }
   }
 
@@ -256,16 +242,13 @@ export async function handleSetWebPassword(request: Request): Promise<Response> 
   updateSettings({
     ...state.settings,
     webPasswordHash: trimmed === "" ? undefined : deriveHash(trimmed),
-    // 口径对齐:webServerJwtEnabled 跟随"密码是否配置"(该字段本是遗留显示位,后端鉴权
-    // 真正消费的是密码存在与否)。设/清密码时同步,前端"web 服务"状态显示不再失真。
+    // Keep legacy webServerJwtEnabled display flag in sync with password presence.
     webServerJwtEnabled: trimmed !== "" || cliPassword != null,
   });
   return json({ status: "ok", configured: trimmed !== "" });
 }
 
-/** GET /api/web-auth/status 处理器:只回布尔,永不回哈希。供横幅与设置页状态卡判定,
- *  避免把敏感字段塞进 settings 广播面(settings 里 apiKey 等本明文下发——可信本地 UI
- *  模型;但密码哈希是认证者,泄露代价高于凭证,故走这个独立的非敏感端点)。 */
+/** GET /api/web-auth/status handler: returns booleans only (never the hash) for banners and settings UI. */
 export function handleWebAuthStatus(): Response {
   return json({
     enabled: webAuthEnabled(),
@@ -274,11 +257,11 @@ export function handleWebAuthStatus(): Response {
   });
 }
 
-/** 启动时提示：绑定了非回环地址却没配密码 → 全部数据对同网络裸奔，必须让用户知道。 */
+/** Startup warning when bound to a non-loopback address without an access password. */
 export function warnIfExposedWithoutAuth(bindHostname: string): void {
   if (isLoopbackHostname(bindHostname) || webAuthEnabled()) return;
   console.warn(
-    "[security] 服务绑定在 " + bindHostname + " 且未设置访问密码：同一网络内任何设备都能读取全部会话与 API Key。" +
-    "可在 设置 → 数据管理 → Web 服务 中设置访问密码,或通过 --password <密码> / 环境变量 RIKKAHUB_PASSWORD 注入。",
+    "[security] Server is bound to " + bindHostname + " with no access password: any device on the network can read all conversations and API keys. " +
+    "Set a password in Settings -> Data Management -> Web Server, or pass --password <password> / RIKKAHUB_PASSWORD.",
   );
 }

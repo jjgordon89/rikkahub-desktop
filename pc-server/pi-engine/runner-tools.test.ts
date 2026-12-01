@@ -1,11 +1,4 @@
-// pi-engine/runner-tools.test.ts — runner × customTools × 审批门的全链路集成(P3)
-//
-// 与 workspace-tools.test.ts(工具 execute 单体生命周期)的分工:本文件跑真 pi 会话
-// 循环——假 OpenAI SSE 回工具调用帧 → pi 执行我们的 customTools → 结果回灌上游 →
-// 终局文本落 sink。核心断言三件事:
-//   1) 工具产出真的进了下一轮上游请求(引擎循环闭合的硬证据);
-//   2) 审批 pending 挂起时循环不散架,放行/拒绝后循环走到终局;
-//   3) 等待审批中用户停止:prompt 正常返回(非 error),等待者零泄漏。
+// pi-engine/runner-tools.test.ts — Integration tests for pi runner x customTools x approval gate.
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -85,7 +78,7 @@ async function scriptedRun(
     conversationId: conversation.id,
     cwd,
     history: [],
-    promptText: "干活",
+    promptText: "run task",
     tools: createPiWorkspaceTools({ conversation: conversation as never, assistant: fakeAssistant, sink }),
     sink,
     ...extras,
@@ -107,25 +100,25 @@ async function waitUntil(cond: () => boolean, timeoutMs = 10_000): Promise<void>
   }
 }
 
-describe("pi runner × customTools 集成", () => {
-  test("免审工具循环:read 产出回灌上游,终局文本落 sink", async () => {
+describe("pi runner x customTools integration", () => {
+  test("auto-approved tool loop feeds read output back upstream and sinks final text", async () => {
     const { workspace, conversation } = bindWorkspaceConversation();
     writeFileSync(join(workspace.root, "hello.txt"), "runner-roundtrip-marker\n");
     const cwd = workspaceRuntimeForConversation(conversation as never)!.cwd;
     const { server, events, run } = await scriptedRun(
       [
         { toolCalls: [{ id: "tc-read-1", name: "read", arguments: JSON.stringify({ path: "hello.txt" }) }] },
-        { content: "读完了", usage: { prompt_tokens: 40, completion_tokens: 6 } },
+        { content: "Read complete", usage: { prompt_tokens: 40, completion_tokens: 6 } },
       ],
       conversation,
       cwd,
     );
     const result = await run;
-    expect(result.text).toBe("读完了");
-    // 工具循环闭合的硬证据:第二轮上游请求必须携带工具产出(文件内容标记)。
+    expect(result.text).toBe("Read complete");
+    // Second upstream request must include tool output.
     expect(server.requests.length).toBe(2);
     expect(JSON.stringify(server.requests[1])).toContain("runner-roundtrip-marker");
-    // 事件面:建卡(免审 auto)→ 工具结果 → 终局文本;全程零审批事件。
+    // Events: auto card -> tool result -> final text; zero approval events.
     const kinds = events.map((event) => event.kind);
     expect(kinds).toContain("tool_call_created");
     expect(kinds).toContain("tool_result");
@@ -136,13 +129,13 @@ describe("pi runner × customTools 集成", () => {
     expect(JSON.stringify(toolResult?.output ?? [])).toContain("runner-roundtrip-marker");
   }, 30_000);
 
-  test("审批放行:pending 挂起循环不散架,放行后落盘并走到终局", async () => {
+  test("approval granted resumes loop, writes file, and finishes", async () => {
     const { workspace, conversation } = bindWorkspaceConversation("confirm_each");
     const cwd = workspaceRuntimeForConversation(conversation as never)!.cwd;
     const { events, run } = await scriptedRun(
       [
         { toolCalls: [{ id: "tc-write-1", name: "write", arguments: JSON.stringify({ path: "made.txt", content: "approved-by-gate" }) }] },
-        { content: "写好了" },
+        { content: "Write complete" },
       ],
       conversation,
       cwd,
@@ -151,59 +144,57 @@ describe("pi runner × customTools 集成", () => {
     expect(pendingToolApprovalCount()).toBe(1);
     expect(resolveToolApproval(conversation.id, "tc-write-1", { approved: true })).toBe(true);
     const result = await run;
-    expect(result.text).toBe("写好了");
+    expect(result.text).toBe("Write complete");
     expect(readFileSync(join(workspace.root, "made.txt"), "utf-8")).toBe("approved-by-gate");
     expect(approvalStates(events).map((state) => state.type)).toEqual(["pending", "approved"]);
     expect(pendingToolApprovalCount()).toBe(0);
   }, 30_000);
 
-  test("审批拒绝:拒绝文案作为工具错误回灌上游,循环继续到终局,文件未落盘", async () => {
+  test("approval denied feeds denial error upstream without writing file", async () => {
     const { workspace, conversation } = bindWorkspaceConversation("confirm_each");
     const cwd = workspaceRuntimeForConversation(conversation as never)!.cwd;
     const { server, events, run } = await scriptedRun(
       [
         { toolCalls: [{ id: "tc-write-2", name: "write", arguments: JSON.stringify({ path: "evil.txt", content: "nope" }) }] },
-        { content: "好的,不写了" },
+        { content: "Okay, skipping write" },
       ],
       conversation,
       cwd,
     );
     await waitUntil(() => approvalStates(events).some((state) => state.type === "pending"));
-    expect(resolveToolApproval(conversation.id, "tc-write-2", { approved: false, reason: "危险" })).toBe(true);
+    expect(resolveToolApproval(conversation.id, "tc-write-2", { approved: false, reason: "unsafe" })).toBe(true);
     const result = await run;
-    expect(result.text).toBe("好的,不写了");
+    expect(result.text).toBe("Okay, skipping write");
     expect(existsSync(join(workspace.root, "evil.txt"))).toBe(false);
-    // 拒绝进入模型视野:第二轮请求携带历史契约拒绝文案,模型据此改道。
+    // Denial message reaches the model in round 2.
     expect(JSON.stringify(server.requests[1])).toContain("Tool execution denied by user");
     expect(approvalStates(events).map((state) => state.type)).toEqual(["pending", "denied"]);
-    // 事件面收到 {error} 裸载荷(与聊天引擎失败工具形状一致)。
+    // Sink receives {error} payload matching chat engine.
     const errorResult = events.find(
       (event) => event.kind === "tool_result" && JSON.stringify((event as { output: unknown }).output).includes("denied"),
     );
     expect(errorResult).toBeDefined();
   }, 30_000);
 
-  test("bash 增量输出全链路:执行中 partial 快照流进 sink,终局带 exitCode metadata", async () => {
+  test("bash streaming output emits partial snapshots and final exitCode metadata", async () => {
     const { mountedWorkspaceToolNames } = await import("../workspace/runtime");
-    if (!mountedWorkspaceToolNames().includes("bash")) return; // K3:无 bash 机器挂载矩阵不含 bash
+    if (!mountedWorkspaceToolNames().includes("bash")) return; // skip when bash is unavailable
     const { conversation } = bindWorkspaceConversation();
     const cwd = workspaceRuntimeForConversation(conversation as never)!.cwd;
     const { events, run } = await scriptedRun(
       [
         { toolCalls: [{ id: "tc-bash-1", name: "bash", arguments: JSON.stringify({ command: "echo first; sleep 0.5; echo second" }) }] },
-        { content: "跑完了" },
+        { content: "Command finished" },
       ],
       conversation,
       cwd,
     );
     const result = await run;
-    expect(result.text).toBe("跑完了");
+    expect(result.text).toBe("Command finished");
     const bashResults = events.filter(
       (event) => event.kind === "tool_result" && (event as { toolCallId: string }).toolCallId === "tc-bash-1",
     ) as Array<{ output: unknown }>;
-    // 增量决策落地证据(P3 条目 3:沿用我们 accumulator,经 pi onUpdate →
-    // tool_execution_update 通道回流):终局之前至少一次 partial 快照,且该快照
-    // 只含前半段输出——证明是执行中回写,不是终局重放。
+    // Verify at least one partial snapshot arrived mid-execution with only the first half of output.
     expect(bashResults.length).toBeGreaterThanOrEqual(2);
     const partialTexts = bashResults.slice(0, -1).map((entry) => JSON.stringify(entry.output));
     expect(partialTexts.some((text) => text.includes("first") && !text.includes("second"))).toBe(true);
@@ -213,7 +204,7 @@ describe("pi runner × customTools 集成", () => {
     expect(final).toContain("\"exitCode\":0");
   }, 30_000);
 
-  test("等待审批中停止生成:prompt 正常返回(非 error 抛出),等待者零泄漏", async () => {
+  test("aborting while awaiting approval returns cleanly with zero leaked waiters", async () => {
     const { workspace, conversation } = bindWorkspaceConversation("confirm_each");
     const cwd = workspaceRuntimeForConversation(conversation as never)!.cwd;
     const controller = new AbortController();
@@ -225,7 +216,7 @@ describe("pi runner × customTools 集成", () => {
     );
     await waitUntil(() => approvalStates(events).some((state) => state.type === "pending"));
     controller.abort();
-    // runner 契约:用户中止不抛(调用方 generateAnswer 按 signal.aborted 走中止收尾)。
+    // Runner contract: user abort returns cleanly without throwing.
     const result = await run;
     expect(typeof result.text).toBe("string");
     expect(existsSync(join(workspace.root, "late.txt"))).toBe(false);

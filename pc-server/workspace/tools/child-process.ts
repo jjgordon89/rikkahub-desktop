@@ -1,6 +1,6 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/utils/child-process.ts(v0.83.0)的 waitForChildProcess,
-// 除本头注外逐字保留(spawnProcess/cross-spawn 包装未被 bash 工具使用,不移植)。
+// Source: waitForChildProcess from packages/coding-agent/src/utils/child-process.ts (v0.83.0),
+// kept verbatim except this header (spawnProcess/cross-spawn wrapper is unused by bash tool, not ported).
 
 import type { ChildProcess } from "node:child_process";
 

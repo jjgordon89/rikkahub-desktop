@@ -1,4 +1,4 @@
-// 1-5 回归:dataDir 单实例互斥锁。
+// 1-5 regression: dataDir single-instance mutex lock.
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,8 +10,8 @@ function makeDir(): string {
   return mkdtempSync(join(tmpdir(), "rikka-lock-"));
 }
 
-describe("dataDir 互斥锁(1-5)", () => {
-  test("无锁时获取成功并写入自己的 pid", () => {
+describe("dataDir mutex lock (1-5)", () => {
+  test("acquires lock when unlocked and writes own PID", () => {
     const dir = makeDir();
     try {
       const lockPath = acquireDataDirLockIn(dir);
@@ -22,7 +22,7 @@ describe("dataDir 互斥锁(1-5)", () => {
     }
   });
 
-  test("持有者存活时拒绝启动,报错含 PID 与锁路径", () => {
+  test("rejects startup when holder is alive, with PID and lock path in error", () => {
     const dir = makeDir();
     try {
       writeFileSync(join(dir, "pc-server.lock"), JSON.stringify({ pid: 99999, startedAt: 1 }));
@@ -38,7 +38,7 @@ describe("dataDir 互斥锁(1-5)", () => {
     }
   });
 
-  test("持有者已死(陈旧锁)→ 接管", () => {
+  test("takes over stale lock when holder is dead", () => {
     const dir = makeDir();
     try {
       writeFileSync(join(dir, "pc-server.lock"), JSON.stringify({ pid: 99999, startedAt: 1 }));
@@ -50,7 +50,7 @@ describe("dataDir 互斥锁(1-5)", () => {
     }
   });
 
-  test("锁文件损坏 → 视为陈旧,接管", () => {
+  test("treats corrupted lock file as stale and takes over", () => {
     const dir = makeDir();
     try {
       writeFileSync(join(dir, "pc-server.lock"), "not-json{{{");
@@ -61,7 +61,7 @@ describe("dataDir 互斥锁(1-5)", () => {
     }
   });
 
-  test("释放只删自己的锁;他人锁不动", () => {
+  test("release only removes own lock and leaves others untouched", () => {
     const dir = makeDir();
     try {
       acquireDataDirLockIn(dir);
@@ -76,7 +76,7 @@ describe("dataDir 互斥锁(1-5)", () => {
     }
   });
 
-  test("同进程重复获取(重启内部逻辑)不自锁", () => {
+  test("re-acquiring in the same process does not self-deadlock", () => {
     const dir = makeDir();
     try {
       acquireDataDirLockIn(dir);

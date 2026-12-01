@@ -1,5 +1,5 @@
-// api/handlers/files.ts — 文件路由（files/upload、content、path、extraction、delete）
-// 纪律：纯搬迁自 server.ts routeApi()。
+// api/handlers/files.ts — File routes (files/upload, content, path, extraction, delete)
+// Rule: pure move from server.ts routeApi().
 
 import type { ExtractionStatusDto, UploadFilesResponseDto, UploadedFileDto } from "../../foundation/types";
 import { existsSync, unlinkSync } from "node:fs";
@@ -22,9 +22,9 @@ export async function handleFileRoutes(request: Request, _url: URL, path: string
         await Bun.write(target, file);
         const entry: StoredFile = { id: fileId, path: target, fileName: file.name, mime: file.type || "application/octet-stream", size: file.size };
         state.files.push(entry);
-        // 专题4:字节落盘即返回,全文提取转后台子进程——上传接口不再被大 PDF 拖住
-        // 几十秒。前端拿 "pending" 后轮询 files/:id/extraction 画进度圆圈;发送时
-        // 提取未完的走既有 fallbackDocumentText 降级(3-4 机制,行为不变)。
+        // Topic 4: return as soon as bytes hit disk; full-text extraction runs in a background subprocess so
+        // large PDFs do not block uploads. Frontend gets "pending" and polls files/:id/extraction for progress;
+        // if extraction is unfinished on send, fallbackDocumentText handles it (3-4 mechanism, unchanged).
         const extractable = isExtractableDocument(entry);
         if (extractable) ensureExtractedTextAsync(entry);
         console.log(`[upload] ${entry.fileName} (${(file.size / 1024).toFixed(1)} KB) stored, extraction=${extractable ? "pending" : "none"}`);
@@ -62,7 +62,7 @@ export async function handleFileRoutes(request: Request, _url: URL, path: string
       },
     });
   }
-  // 专题4:提取状态/进度查询(前端附件 chip 进度圆圈轮询)。终态后前端停轮。
+  // Topic 4: extraction status/progress query (polled by frontend attachment chip until terminal state).
   const fileExtraction = path.match(/^files\/(\d+)\/extraction$/);
   if (fileExtraction && request.method === "GET") {
     const entry = state.files.find((item) => item.id === Number(fileExtraction[1]));
@@ -91,12 +91,12 @@ export async function handleFileRoutes(request: Request, _url: URL, path: string
     const deleteId = Number(fileDelete[1]);
     const target = state.files.find((item) => item.id === deleteId);
     state.files = state.files.filter((item) => item.id !== deleteId);
-    // 5-7:此前只删账本条目,物理字节永久残留(导出会跳过孤儿,纯磁盘泄漏)。
-    // 历史去重条目可能共享同一路径,仅当无其余条目引用时才删字节;抽取旁车一并清。
+    // 5-7: previously only deleted the ledger entry, leaking physical bytes on disk.
+    // Deduplicated legacy entries may share a path; delete bytes only when unreferenced, along with extraction sidecar.
     if (target?.path && !state.files.some((item) => item.path === target.path)) {
-      try { unlinkSync(target.path); } catch { /* 不存在/被锁,忽略 */ }
+      try { unlinkSync(target.path); } catch { /* missing or locked, ignore */ }
     }
-    try { unlinkSync(extractedTextPath(deleteId)); } catch { /* 无旁车 */ }
+    try { unlinkSync(extractedTextPath(deleteId)); } catch { /* no sidecar */ }
     saveState();
     return json({ status: "deleted" });
   }

@@ -1,15 +1,7 @@
-// backup/workspace-android-export.ts — 工作区动作历史的 PC→APP 导出适配层（方案 §9.1B 增强层）。
-// PC 工具层全盘用 pi（read/write/edit/bash + pi 输出形状），安卓端注册的是
-// workspace_read_file/workspace_write_file/workspace_edit_file/workspace_shell 且按
-// 自有 JSON 契约渲染（WorkspaceToolUIs.kt）。本层在导出边界做单向映射，换来安卓原生
-// diff view/终端卡渲染；不改写 PC 内部数据，APP→PC 方向不经此层（PC 渲染器直接认安卓名）。
-//
-// 安卓侧读取口径（已核实源码）：
-// - arguments = Tool.input 的 JSON 解析；content = output 中 Text part 拼接后的 JSON 解析
-// - read:  content.text；write: arguments.text；shell: content.{exitCode,stdout,stderr,timedOut}
-// - edit:  output[0].metadata 平铺 {diff}（DiffMetadata）；未执行时 arguments.{old_text,new_text}
-// 未能映射的形状（错误载荷等）原样保留，交由 wrapToolOutputEntriesForAndroid 兜底成
-// 通用 text part——安卓 fallback 渲染器可看，绝不炸解码。
+// backup/workspace-android-export.ts — PC->Android export adapter for workspace tool history.
+// Maps pi tool parts (read/write/edit/bash) to Android workspace_* tool contracts
+// (WorkspaceToolUIs.kt) at export time without mutating PC internal data.
+// Unmappable shapes (e.g. error payloads) pass through to wrapToolOutputEntriesForAndroid.
 
 import { isRecord } from "../foundation/utils";
 
@@ -30,7 +22,7 @@ function parseInput(value: unknown): Record<string, unknown> {
   }
 }
 
-/** output 中 text 条目拼接（与安卓 ChatMessageTools 的 content 构造同口径）。 */
+/** Concatenate text entries from tool output (matching Android ChatMessageTools). */
 function joinedText(output: unknown[]): string {
   return output
     .filter((entry): entry is { type: "text"; text: string } =>
@@ -46,7 +38,7 @@ function firstErrorText(output: unknown[]): string | null {
   return null;
 }
 
-/** 取 runtime.ts 挂在首个 text 条目上的 metadata.workspace.details。 */
+/** Extract metadata.workspace.details attached by runtime.ts on the first text entry. */
 function workspaceDetails(output: unknown[]): Record<string, unknown> | null {
   for (const entry of output) {
     if (!isRecord(entry) || !isRecord(entry.metadata)) continue;
@@ -60,7 +52,7 @@ function textEntry(json: Record<string, unknown>, metadata?: Record<string, unkn
   return { type: "text", text: JSON.stringify(json), ...(metadata ? { metadata } : {}) };
 }
 
-/** bash 非零退出/超时走 pi 报错文本（无结构化码），从状态行反解，尽量给安卓原生徽标供料。 */
+/** Parse exit code / timeout from pi bash error text for Android native shell badges. */
 function parseBashFailure(message: string): { exitCode?: number; timedOut: boolean } {
   const exitMatch = message.match(/Command exited with code (\d+)\s*$/);
   return {
@@ -69,8 +61,7 @@ function parseBashFailure(message: string): { exitCode?: number; timedOut: boole
   };
 }
 
-/** 工作区工具 part → 安卓 workspace_* 形状。非工作区工具/已是安卓形状的 part 原样返回。
- *  纯函数,只作用于导出产物。output 为空(未执行/待审批)时仅改名——安卓按 arguments 预览。 */
+/** Map a workspace tool part to Android workspace_* shape (pure function; non-workspace parts pass through). */
 export function adaptWorkspaceToolPartForAndroid(part: Record<string, unknown>): Record<string, unknown> {
   const piName = String(part.toolName ?? "");
   const androidName = PI_TO_ANDROID_TOOL_NAME[piName];
@@ -83,7 +74,7 @@ export function adaptWorkspaceToolPartForAndroid(part: Record<string, unknown>):
   const executed = output.length > 0;
 
   if (piName === "read") {
-    // 安卓 ReadFileToolUI: content.text。错误载荷不映射,留给 wrap 兜底(fallback 卡可见)。
+    // Android ReadFileToolUI expects content.text; leave error payloads unmapped for fallback.
     if (executed && error === null) {
       adapted.output = [textEntry({ path: String(args.path ?? ""), text: joinedText(output) })];
     }
@@ -91,7 +82,7 @@ export function adaptWorkspaceToolPartForAndroid(part: Record<string, unknown>):
   }
 
   if (piName === "write") {
-    // 安卓 WriteFileToolUI 只读 arguments.text;pi 的 content 键改名即完成映射。
+    // Android WriteFileToolUI reads arguments.text; rename pi content key.
     const { content, ...rest } = args;
     adapted.input = JSON.stringify({ ...rest, text: String(content ?? "") });
     if (executed && error === null) {
@@ -101,7 +92,7 @@ export function adaptWorkspaceToolPartForAndroid(part: Record<string, unknown>):
   }
 
   if (piName === "edit") {
-    // 未执行的预览 fallback 只认单组 old_text/new_text;多组 edits 不硬凑(留 DefaultToolPreview)。
+    // Unexecuted preview only supports single old_text/new_text; leave multi-edit for DefaultToolPreview.
     const edits = Array.isArray(args.edits) ? args.edits.filter(isRecord) : [];
     const single = edits.length === 1 ? edits[0] : null;
     adapted.input = JSON.stringify({
@@ -120,14 +111,14 @@ export function adaptWorkspaceToolPartForAndroid(part: Record<string, unknown>):
     return adapted;
   }
 
-  // bash → workspace_shell:安卓 ShellToolUI 读 content.{exitCode,stdout,stderr,timedOut}。
+  // bash -> workspace_shell: Android ShellToolUI reads content.{exitCode,stdout,stderr,timedOut}.
   if (executed) {
     if (error === null) {
       const details = workspaceDetails(output);
       const exitCode = typeof details?.exitCode === "number" ? details.exitCode : 0;
       adapted.output = [textEntry({ exitCode, stdout: joinedText(output), stderr: "", timedOut: false })];
     } else {
-      // 失败输出整体在报错文本里(pi 语义),放 stderr;状态行可反解出码/超时。
+      // Put failure output text in stderr and parse exitCode/timedOut from status line.
       const failure = parseBashFailure(error);
       adapted.output = [textEntry({
         ...(failure.exitCode !== undefined ? { exitCode: failure.exitCode } : {}),

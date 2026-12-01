@@ -62,7 +62,7 @@ function requestJson(req: Request) {
   return req.json().catch(() => ({})) as Promise<AnyRecord>;
 }
 
-/** 会话事件流中的 engine-status 帧序列(压缩/重试状态条的服务端广播,事件名带连字符)。 */
+/** engine-status frame sequence in conversation event stream (compaction/retry status broadcast). */
 function eventsToEngineStatusFrames(events: AnyRecord[]): AnyRecord[] {
   return events
     .filter((event) => event.event === "engine-status")
@@ -107,9 +107,9 @@ const mockServer = Bun.serve({
             ]);
           }
           if (promptText.includes("conversation compression assistant") || promptText.includes("<conversation>")) {
-            // 压缩请求走辅助模型;带"保留工具调用结论"指示的请求挂起 2s,给进行中互斥
-            // 冒烟(双发起 409)制造确定性窗口——普通压缩请求保持快返回。
-            if (promptText.includes("保留工具调用结论")) {
+            // Compaction uses auxiliary model; requests with "keep tool call conclusions" sleep 2s
+            // to create a deterministic window for concurrent 409 smoke testing.
+            if (promptText.includes("keep tool call conclusions")) {
               await Bun.sleep(2000);
             }
             return sse([
@@ -118,22 +118,22 @@ const mockServer = Bun.serve({
               "[DONE]",
             ]);
           }
-          if (promptText.includes("慢慢回答")) {
+          if (promptText.includes("answer slowly")) {
             return sse([
-              { choices: [{ delta: { content: "第一段" } }] },
-            { payload: { choices: [{ delta: { content: "第二段" } }] }, delayMs: 500 },
-            { payload: { choices: [{ delta: { content: "第三段" } }] }, delayMs: 500 },
+              { choices: [{ delta: { content: "part-1" } }] },
+            { payload: { choices: [{ delta: { content: "part-2" } }] }, delayMs: 500 },
+            { payload: { choices: [{ delta: { content: "part-3" } }] }, delayMs: 500 },
             "[DONE]",
           ]);
         }
-        if (promptText.includes("并发隔离 A")) {
+        if (promptText.includes("concurrent isolation A")) {
           return sse([
             { choices: [{ delta: { content: "A_ONLY_" } }] },
             { payload: { choices: [{ delta: { content: "REPLY" } }] }, delayMs: 220 },
             "[DONE]",
           ]);
         }
-        if (promptText.includes("并发隔离 B")) {
+        if (promptText.includes("concurrent isolation B")) {
           return sse([
             { choices: [{ delta: { content: "B_ONLY_" } }] },
             { payload: { choices: [{ delta: { content: "REPLY" } }] }, delayMs: 80 },
@@ -147,41 +147,41 @@ const mockServer = Bun.serve({
             .join("\n");
           if (toolText.includes("MCP_IMAGE_RESULT")) {
             return sse([
-              { choices: [{ delta: { content: "MCP 图片工具结果已收到" } }] },
-              { choices: [{ delta: { content: "，继续回复。" } }] },
+              { choices: [{ delta: { content: "MCP image tool result received" } }] },
+              { choices: [{ delta: { content: ", continuing reply." } }] },
               "[DONE]",
             ]);
           }
           if (toolText.includes("MCP_RESULT")) {
             return sse([
-              { choices: [{ delta: { content: "MCP 工具结果已收到" } }] },
-              { choices: [{ delta: { content: "，继续回复。" } }] },
+              { choices: [{ delta: { content: "MCP tool result received" } }] },
+              { choices: [{ delta: { content: ", continuing reply." } }] },
               "[DONE]",
             ]);
           }
           if (toolText.includes("search.example.com") || toolText.includes("SCRAPE_RESULT")) {
             return sse([
-              { choices: [{ delta: { content: "搜索工具结果已收到" } }] },
-              { choices: [{ delta: { content: "，继续回复。" } }] },
+              { choices: [{ delta: { content: "Search tool result received" } }] },
+              { choices: [{ delta: { content: ", continuing reply." } }] },
               "[DONE]",
             ]);
           }
           if (toolText.includes("User likes smoke memory") || toolText.includes("\"result\":\"42\"")) {
             return sse([
-              { choices: [{ delta: { content: "记忆和时间工具结果已收到" } }] },
-              { choices: [{ delta: { content: "，继续回复。" } }] },
+              { choices: [{ delta: { content: "Memory and time tool results received" } }] },
+              { choices: [{ delta: { content: ", continuing reply." } }] },
               "[DONE]",
             ]);
           }
           if (toolText.includes("Invalid tool arguments JSON")) {
             return sse([
-              { choices: [{ delta: { content: "工具参数错误已收到" } }] },
+              { choices: [{ delta: { content: "Tool parameter error received" } }] },
               "[DONE]",
             ]);
           }
           return sse([
-            { choices: [{ delta: { content: "工具结果已收到" } }] },
-            { choices: [{ delta: { content: "，继续回复。" } }], usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 } },
+            { choices: [{ delta: { content: "Tool result received" } }] },
+            { choices: [{ delta: { content: ", continuing reply." } }], usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 } },
             "[DONE]",
           ]);
         }
@@ -204,7 +204,7 @@ const mockServer = Bun.serve({
         }
         if (body.tools?.some((tool: AnyRecord) => tool.function?.name === "mcp__smoke_lookup")) {
           return sse([
-            { choices: [{ delta: { reasoning_content: "准备调用 MCP smoke_lookup。" } }] },
+            { choices: [{ delta: { reasoning_content: "Calling MCP smoke_lookup." } }] },
             {
               choices: [{
                 delta: {
@@ -220,9 +220,9 @@ const mockServer = Bun.serve({
             "[DONE]",
           ]);
         }
-        if (body.tools?.some((tool: AnyRecord) => tool.function?.name === "search_web") && promptText.includes("搜索工具")) {
+        if (body.tools?.some((tool: AnyRecord) => tool.function?.name === "search_web") && promptText.includes("search tool")) {
           return sse([
-            { choices: [{ delta: { reasoning_content: "准备调用联网搜索。" } }] },
+            { choices: [{ delta: { reasoning_content: "Calling web search." } }] },
             {
               choices: [{
                 delta: {
@@ -250,9 +250,9 @@ const mockServer = Bun.serve({
             "[DONE]",
           ]);
         }
-        if (body.tools?.some((tool: AnyRecord) => tool.function?.name === "save_memory") && promptText.includes("记忆和时间工具")) {
+        if (body.tools?.some((tool: AnyRecord) => tool.function?.name === "save_memory") && promptText.includes("memory and time tools")) {
           return sse([
-            { choices: [{ delta: { reasoning_content: "准备写入记忆并读取时间。" } }] },
+            { choices: [{ delta: { reasoning_content: "Saving memory and reading time." } }] },
             {
               choices: [{
                 delta: {
@@ -280,9 +280,9 @@ const mockServer = Bun.serve({
             "[DONE]",
           ]);
         }
-        if (promptText.includes("坏工具参数")) {
+        if (promptText.includes("bad tool arguments")) {
           return sse([
-            { choices: [{ delta: { reasoning_content: "准备测试坏工具参数。" } }] },
+            { choices: [{ delta: { reasoning_content: "Testing bad tool arguments." } }] },
             {
               choices: [{
                 delta: {
@@ -299,7 +299,7 @@ const mockServer = Bun.serve({
           ]);
         }
         return sse([
-          { choices: [{ delta: { reasoning_content: "先检查本地时间工具。" } }] },
+          { choices: [{ delta: { reasoning_content: "Checking local time tool first." } }] },
           {
             choices: [{
               delta: {
@@ -323,8 +323,8 @@ const mockServer = Bun.serve({
             content: hasToolChoice
               ? ""
               : body.messages?.[0]?.content?.includes("<content>")
-              ? "本地回归标题"
-              : "非流式测试通过",
+              ? "Local Regression Title"
+              : "Non-streaming test passed",
             tool_calls: hasToolChoice
               ? [{ id: "test_time_1", type: "function", function: { name: "get_current_time", arguments: "{}" } }]
               : undefined,
@@ -379,18 +379,18 @@ const mockServer = Bun.serve({
               "[DONE]",
             ]);
           }
-          if (promptText.includes("慢慢回答")) {
+          if (promptText.includes("answer slowly")) {
             return sse([
-              { type: "response.output_text.delta", delta: "第一段" },
-            { payload: { type: "response.output_text.delta", delta: "第二段" }, delayMs: 500 },
-            { payload: { type: "response.output_text.delta", delta: "第三段" }, delayMs: 500 },
+              { type: "response.output_text.delta", delta: "part-1" },
+            { payload: { type: "response.output_text.delta", delta: "part-2" }, delayMs: 500 },
+            { payload: { type: "response.output_text.delta", delta: "part-3" }, delayMs: 500 },
             "[DONE]",
           ]);
         }
         if (body.input?.some((item: AnyRecord) => item.type === "function_call_output")) {
           return sse([
-            { type: "response.output_text.delta", delta: "Response 工具结果已收到" },
-            { type: "response.output_text.delta", delta: "，继续回复。" },
+            { type: "response.output_text.delta", delta: "Response tool result received" },
+            { type: "response.output_text.delta", delta: ", continuing reply." },
             { type: "response.completed", response: { usage: { input_tokens: 13, output_tokens: 6, total_tokens: 19 } } },
             "[DONE]",
           ]);
@@ -401,11 +401,11 @@ const mockServer = Bun.serve({
             item: {
               type: "reasoning",
               id: "rs_1",
-              summary: [{ type: "summary_text", text: "先检查本地时间工具。" }],
+              summary: [{ type: "summary_text", text: "Checking local time tool first." }],
               encrypted_content: "enc-smoke",
             },
           },
-          { type: "response.reasoning_summary_text.delta", delta: "先检查本地时间工具。" },
+          { type: "response.reasoning_summary_text.delta", delta: "Checking local time tool first." },
           {
             type: "response.output_item.added",
             item: {
@@ -422,8 +422,8 @@ const mockServer = Bun.serve({
         ]);
       }
       return json({
-        output_text: "Response 非流式测试通过",
-        output: [{ type: "message", content: [{ type: "output_text", text: "Response 非流式测试通过" }] }],
+        output_text: "Response non-streaming test passed",
+        output: [{ type: "message", content: [{ type: "output_text", text: "Response non-streaming test passed" }] }],
       });
     }
     return json({ error: "not found", path: url.pathname }, 404);
@@ -581,11 +581,11 @@ function spawnPcServer() {
       PORT: String(pcPort),
       RIKKAHUB_PC_DATA_DIR: tempDir,
       BROWSER: "none",
-      // 假新用户专题:冒烟 spawn 的 server 不得上报(否则一次冒烟记一个假新用户)。
-      // 即便宿主机环境误设了 RIKKAHUB_ANALYTICS=1,这里也要显式压成 0。
+      // Disable analytics on smoke-spawned server even if RIKKAHUB_ANALYTICS=1 is set on host.
+      //
       RIKKAHUB_ANALYTICS: "0",
-      // I-2(专题2):压小快照窗口,runWindowedSnapshotSmoke 用 4 轮(8 节点)会话
-      // 触发窗口化路径;其余用例会话 ≤6 节点,行为与默认窗口(60)完全一致。
+      // I-2: small snapshot window so runWindowedSnapshotSmoke triggers windowing with 4 turns (8 nodes).
+      //
       RIKKA_SNAPSHOT_NODE_WINDOW: "6",
     },
     stdout: "pipe",
@@ -641,9 +641,9 @@ async function uploadFiles(path: string, files: File[]) {
   return data;
 }
 
-// 跨平台构造一个 zip(PK 格式):Windows 用 PowerShell System.IO.Compression,Linux/macOS
-// 用 zip 命令 —— 跟后端 createSettingsBackupZipToPath 的打包方式对称。Bun 无内置 Bun.zip,
-// 测试脚本自包含复制这套逻辑,不依赖后端内部函数。
+// Cross-platform zip builder: PowerShell System.IO.Compression on Windows, zip CLI on Linux/macOS.
+//
+//
 function createZipFile(entries: Array<[string, string]>): Buffer {
   const tmpRoot = join(tempDir, `smoke-zip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   const stageDir = join(tmpRoot, "stage");
@@ -708,12 +708,12 @@ async function collectConversationEvents(id: string, stop: (events: AnyRecord[])
   const decoder = new TextDecoder();
   let buffer = "";
   const started = Date.now();
-  // 待决 read 跨迭代持有:Promise.race 只是"这一轮不等它",绝不能丢掉它。
-  // 曾经每轮新建 reader.read() 去 race,空闲超时那一轮的 read 被弃置——但它已经在
-  // 排队消费流,后续到达的那个 chunk 落进被弃 promise 里永久丢失(ReadableStream 的
-  // 并发 read 按序各自兑现)。丢的 chunk 恰是关键帧/尾帧时,断言看到的就是"缺中间态
-  // 关键帧""缺 text_delta""stop 条件永不满足致 20s 超时"三种随机表现——本 smoke 的
-  // 长期偶发红全部出自此处,与被测代码无关。
+  // Hold pending read across iterations: Promise.race only skips waiting this tick; never discard it.
+  // Creating a new reader.read() per tick dropped chunks into abandoned promises on idle timeout.
+  //
+  //
+  //
+  //
   let pending: ReturnType<typeof reader.read> | null = null;
   try {
     for (;;) {
@@ -724,7 +724,7 @@ async function collectConversationEvents(id: string, stop: (events: AnyRecord[])
         current.then((value) => ({ idle: false as const, value })),
         new Promise<{ idle: true }>((resolve) => { idleTimer = setTimeout(() => resolve({ idle: true }), 1000); }),
       ]).finally(() => clearTimeout(idleTimer));
-      if (raced.idle) continue; // 本轮空闲:pending 保留,下一轮继续等同一个 read
+      if (raced.idle) continue; // idle this tick: keep pending read for next iteration
       pending = null;
       const read = raced.value;
       if (read.done) break;
@@ -930,11 +930,11 @@ async function runConversation(useResponseApi: boolean) {
       if (event.event === "node_update") {
         const node = event.data?.node;
         const msg = node?.messages?.[node?.selectIndex ?? 0] ?? node?.messages?.[0];
-        return textFromParts(msg?.parts ?? []).includes("继续回复");
+        return textFromParts(msg?.parts ?? []).includes("continuing reply");
       }
       if (event.event === "snapshot") {
         const conversation = event.data?.conversation;
-        return conversation?.isGenerating === false && selectedMessages(conversation).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("继续回复"));
+        return conversation?.isGenerating === false && selectedMessages(conversation).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("continuing reply"));
       }
       return false;
     }),
@@ -942,12 +942,12 @@ async function runConversation(useResponseApi: boolean) {
   await Bun.sleep(50);
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请调用本地时间工具，然后回答。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please call the local time tool, then answer."}] }),
   });
   const streamEvents = await streamEventsPromise;
   const conversation = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && selectedMessages(item).some((msg: AnyRecord) => msg.role === "ASSISTANT" && textFromParts(msg.parts).includes("继续回复")),
+    (item) => !item.isGenerating && selectedMessages(item).some((msg: AnyRecord) => msg.role === "ASSISTANT" && textFromParts(msg.parts).includes("continuing reply")),
     useResponseApi ? "response conversation" : "chat conversation",
   );
   const messages = selectedMessages(conversation);
@@ -956,14 +956,14 @@ async function runConversation(useResponseApi: boolean) {
   assert(streamEvents.some((item) => item.event === "node_update"), "conversation SSE did not emit node_update events");
   assert(streamEvents.some((item) => item.event === "snapshot" && item.data?.conversation?.isGenerating === false), "conversation SSE did not emit final non-generating snapshot");
   assert(assistantMessage.parts.some((part: AnyRecord) => part.type === "tool" && part.toolName === "get_time_info" && Array.isArray(part.output) && part.output.length > 0), "tool result was not persisted in assistant parts");
-  // 一次调用一张卡:Responses 的 function_call 带两个 id(item.id=fc_… / call_id=call_…),
-  // 参数帧只带 item_id。误把 item_id 当调用 id 会落库两张卡(空参的 call_ 卡 + 有参的 fc_ 卡),
-  // 空参卡进下一问历史即 400 input.arguments(2026-09-07 内测报障)。上面那条"有输出的卡存在"
-  // 断言对幽灵卡免疫,故必须单独锁卡数与参数非空。
+  // One card per call: Responses function_call has item.id=fc_... and call_id=call_...;
+  // confusing them creates duplicate ghost cards and 400 errors on the next turn.
+  //
+  //
   const timeToolParts = assistantMessage.parts.filter((part: AnyRecord) => part.type === "tool" && part.toolName === "get_time_info");
   assert(timeToolParts.length === 1, `expected exactly 1 get_time_info tool card, got ${timeToolParts.length} (ghost card from tool-call id mix-up?)`);
   assert(String(timeToolParts[0]?.input ?? "").trim().length > 0, "tool card input must not be empty (empty arguments 400s on strict endpoints)");
-  assert(textFromParts(assistantMessage.parts).includes("继续回复"), "assistant final text missing");
+  assert(textFromParts(assistantMessage.parts).includes("continuing reply"), "assistant final text missing");
   const captured = requests.slice(beforeCount);
   const streamCaptured = captured.filter((item) => item.body?.stream === true);
   assert(streamCaptured.length >= 2, "expected initial tool round and follow-up round");
@@ -975,8 +975,8 @@ async function runConversation(useResponseApi: boolean) {
     assert(Array.isArray(follow?.input), "Response API follow-up input missing");
     assert(follow.input.some((item: AnyRecord) => item.type === "function_call"), "Response API follow-up missing function_call history item");
     assert(follow.input.some((item: AnyRecord) => item.type === "function_call_output"), "Response API follow-up missing function_call_output item");
-    // 回传的 call_id 必须是模型给的 call_…(工具调用配对 id),不能是 fc_…(输出条目 id);
-    // arguments 必须非空。两者皆为火山等严格端点 400 的直接触发物。
+    // Returned call_id must be call_... (not fc_...) and arguments must be non-empty.
+    //
     for (const item of follow.input.filter((entry: AnyRecord) => entry.type === "function_call")) {
       assert(String(item.call_id ?? "") === "call_time_response_1", `function_call call_id must be the model call id, got ${String(item.call_id)}`);
       assert(String(item.arguments ?? "").trim().length > 0, "function_call arguments must not be empty");
@@ -1050,7 +1050,7 @@ async function runInjectionChainSmoke() {
   const conversationId = `smoke-injection-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "lore-trigger 请普通回答。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "lore-trigger please answer normally."}] }),
   });
   await waitForConversation(conversationId, (item) => !item.isGenerating, "injection conversation");
   const first = requests.slice(beforeCount).find((item) => item.path === "/v1/chat/completions" && item.body?.stream === true)?.body;
@@ -1083,7 +1083,7 @@ async function runSkillChainSmoke() {
   const conversationId = `smoke-skill-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请看看 smoke skill 是否可用。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please check if smoke skill is available."}] }),
   });
   await waitForConversation(conversationId, (item) => !item.isGenerating, "skill context conversation");
   const first = requests.slice(beforeCount).find((item) => item.path === "/v1/chat/completions" && item.body?.stream === true)?.body;
@@ -1116,12 +1116,12 @@ async function runTemplateTimeAndSettingsSmoke() {
       {
         role: "USER",
         createdAt: oldUserAt,
-        content: "很早以前的用户消息。",
+        content: "An old user message.",
       },
       {
         role: "ASSISTANT",
         createdAt: oldAssistantAt,
-        content: "很早以前的助手回复。",
+        content: "An old assistant reply.",
       },
     ],
   });
@@ -1129,13 +1129,13 @@ async function runTemplateTimeAndSettingsSmoke() {
   const conversationId = `smoke-template-time-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "模板和时间提醒 smoke。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Template and time reminder smoke."}] }),
   });
   await waitForConversation(conversationId, (item) => !item.isGenerating, "template time conversation");
   const first = requests.slice(beforeCount).find((item) => item.path === "/v1/chat/completions" && item.body?.stream === true)?.body;
   assert(first, "template/time chat request missing");
   const requestText = promptTextFromChatBody(first!);
-  assert(requestText.includes("WRAPPED(user): 模板和时间提醒 smoke。"), "message template did not wrap user content");
+  assert(requestText.includes("WRAPPED(user): Template and time reminder smoke."), "message template did not wrap user content");
   assert(requestText.includes("<time_reminder>Current time:"), "time reminder was not injected for first user message");
   assert(requestText.includes("since last message"), "time reminder did not inject the gap branch for later user messages");
   const reminderCount = (requestText.match(/<time_reminder>/g) ?? []).length;
@@ -1175,7 +1175,7 @@ async function runQuickMessageBindingSmoke() {
   const assistantId = settings.assistantId;
   const quick = await api("/api/settings/quick-message/detail", {
     method: "POST",
-    body: JSON.stringify({ id: "smoke-quick-message", title: "Smoke Quick", content: "快速消息 smoke 内容" }),
+    body: JSON.stringify({ id: "smoke-quick-message", title: "Smoke Quick", content: "Quick message smoke content" }),
   });
   await api("/api/settings/assistant/injections", {
     method: "POST",
@@ -1233,11 +1233,11 @@ async function runMcpChainSmoke() {
   const conversationId = `smoke-mcp-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请调用 smoke MCP。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please call smoke MCP."}] }),
   });
   const conversation = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("MCP 工具结果已收到")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("MCP tool result received")),
     "mcp tool conversation",
   );
   const assistant = assistantMessages(conversation)[0];
@@ -1277,11 +1277,11 @@ async function runMcpImageToolSmoke() {
   const conversationId = `smoke-mcp-img-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请调用 smoke_image_tool。" }] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please call smoke_image_tool." }] }),
   });
   const conversation = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("MCP 图片工具结果已收到")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("MCP image tool result received")),
     "mcp image tool conversation",
   );
   const assistant = assistantMessages(conversation)[0];
@@ -1365,11 +1365,11 @@ async function scrape(urls) {
   const conversationId = `smoke-search-tool-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请调用搜索工具查 RikkaHub PC smoke。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please use the search tool to look up RikkaHub PC smoke."}] }),
   });
   const conversation = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("搜索工具结果已收到")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("Search tool result received")),
     "search tool conversation",
   );
   const assistant = assistantMessages(conversation)[0];
@@ -1396,8 +1396,8 @@ async function runLocalToolsMemorySmoke() {
     enableMemory: true,
     useGlobalMemory: false,
   });
-  // save_memory(1.3.2)默认 writeStrategy=ask 会进待确认队列,smoke 要验证记忆落盘 + 后续注入,
-  // 改用 always_assistant 让 save_memory 直接存助手层(对称旧 memory_tool create 的即写即落盘行为)。
+  // save_memory defaults to writeStrategy=ask; use always_assistant here to test immediate persistence + injection.
+  //
   await api("/api/settings/memory-settings", {
     method: "POST",
     body: JSON.stringify({ writeStrategy: "always_assistant" }),
@@ -1406,11 +1406,11 @@ async function runLocalToolsMemorySmoke() {
   const conversationId = `smoke-local-tools-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请调用记忆和时间工具。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please call memory and time tools."}] }),
   });
   const conversation = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("记忆和时间工具结果已收到")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("Memory and time tool results received")),
     "local tools conversation",
   );
   const assistantMessage = assistantMessages(conversation)[0];
@@ -1424,13 +1424,13 @@ async function runLocalToolsMemorySmoke() {
   const followConversationId = `smoke-memory-context-${Date.now()}`;
   await api(`/api/conversations/${followConversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "检查已有记忆是否注入。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Check if existing memories are injected."}] }),
   });
   await waitForConversation(followConversationId, (item) => !item.isGenerating, "memory context conversation");
   const followFirst = requests.slice(followBefore).find((item) => item.path === "/v1/chat/completions" && item.body?.stream === true)?.body;
   assert(promptTextFromChatBody(followFirst!).includes("User likes smoke memory"), "stored memory did not enter later provider request");
-  // 新端点(1.3.2):记忆由 memoryStore 管理,查 memory/assistant/:id。smoke 用 always_assistant,
-  // 记忆落在当前助手层。旧 GET /api/settings/memories 已随 memory_tool 旧链路一并废弃(I3 清理)。
+  // New endpoint: memories are managed by memoryStore at memory/assistant/:id.
+  //
   const settingsNow = await api("/api/settings") as AnyRecord;
   const memResp = await api(`/api/memory/assistant/${settingsNow.assistantId}`) as AnyRecord;
   const memoriesNow = (memResp.memories ?? []) as AnyRecord[];
@@ -1451,11 +1451,11 @@ async function runInvalidToolArgumentsSmoke() {
   const conversationId = `smoke-invalid-tool-args-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请触发坏工具参数。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please trigger bad tool arguments."}] }),
   });
   const conversation = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("工具参数错误已收到")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("Tool parameter error received")),
     "invalid tool arguments conversation",
   );
   const assistant = assistantMessages(conversation)[0];
@@ -1536,24 +1536,24 @@ async function runStopKeepsPartialSmoke() {
   const conversationId = `smoke-stop-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请慢慢回答，我会中途停止。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please answer slowly, I will stop midway."}] }),
   });
   await waitForConversation(
     conversationId,
-    (item) => assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("第一段")),
+    (item) => assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("part-1")),
     "partial text before stop",
     10_000,
   );
   await api(`/api/conversations/${conversationId}/stop`, { method: "POST", body: "{}" });
   const stopped = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("第一段")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("part-1")),
     "stopped conversation",
     10_000,
   );
   const msg = assistantMessages(stopped)[0];
   assert(msg.finishedAt, "stopped assistant message should be marked finished");
-  assert(textFromParts(msg.parts).includes("第一段"), "stopped assistant message lost partial content");
+  assert(textFromParts(msg.parts).includes("part-1"), "stopped assistant message lost partial content");
   return stopped;
 }
 
@@ -1563,11 +1563,11 @@ async function runDeleteWhileGeneratingSmoke() {
   const beforeList = await api("/api/conversations");
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请慢慢回答，随后我会删除会话。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please answer slowly, then I will delete the conversation."}] }),
   });
   await waitForConversation(
     conversationId,
-    (item) => assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("第一段")),
+    (item) => assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("part-1")),
     "partial text before delete",
     10_000,
   );
@@ -1584,11 +1584,11 @@ async function runRegenerateSmoke() {
   const conversationId = `smoke-regenerate-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请调用本地时间工具，然后回答。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please call the local time tool, then answer."}] }),
   });
   const first = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("继续回复")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("continuing reply")),
     "first answer before regenerate",
   );
   const firstAssistantCount = assistantMessages(first).length;
@@ -1599,12 +1599,12 @@ async function runRegenerateSmoke() {
   });
   const regenerated = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("继续回复")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("continuing reply")),
     "regenerated answer",
   );
-  // 对齐安卓 regenerateAtMessage:重新生成 ASSISTANT 在原 node 追加新分支,旧回复保留。
-  // assistantMessages 按 node 取 selectIndex,故"当前选中链"长度不变(没有产生额外 node);
-  // 但 assistant node 自身的 messages 应有 2 条候选,selectIndex 指向新分支。
+  // Matches Android regenerateAtMessage: regenerating appends a new branch to the existing node.
+  //
+  //
   assert(assistantMessages(regenerated).length === firstAssistantCount, "regenerate should not append an extra assistant node");
   const branchedNode = (regenerated.messages ?? []).find(
     (node: AnyRecord) => Array.isArray(node.messages) && node.messages.length > 1,
@@ -1621,13 +1621,13 @@ async function runRegenerateTitleOrderingSmoke() {
   const newerId = `smoke-title-newer-${Date.now()}`;
   await api(`/api/conversations/${olderId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "第一条会话，请生成标题。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "First conversation, please generate a title."}] }),
   });
   await waitForConversation(olderId, (item) => !item.isGenerating, "older title conversation");
   await Bun.sleep(20);
   await api(`/api/conversations/${newerId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "第二条会话，请生成标题。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Second conversation, please generate a title."}] }),
   });
   await waitForConversation(newerId, (item) => !item.isGenerating, "newer title conversation");
   const before = await api("/api/conversations");
@@ -1655,7 +1655,7 @@ async function runMultiAssistantConcurrencySmoke() {
     id: "smoke-assistant-a",
     name: "Smoke Assistant A",
     chatModelId: modelId,
-    systemPrompt: "并发隔离 A system",
+    systemPrompt: "concurrent isolation A system",
     localTools: [],
     enabledSkills: [],
     mcpServers: [],
@@ -1666,7 +1666,7 @@ async function runMultiAssistantConcurrencySmoke() {
     id: "smoke-assistant-b",
     name: "Smoke Assistant B",
     chatModelId: modelId,
-    systemPrompt: "并发隔离 B system",
+    systemPrompt: "concurrent isolation B system",
     localTools: [],
     enabledSkills: [],
     mcpServers: [],
@@ -1707,11 +1707,11 @@ async function runMultiAssistantConcurrencySmoke() {
   await Promise.all([
     api(`/api/conversations/${conversationA}/messages`, {
       method: "POST",
-      body: JSON.stringify({ parts: [{ type: "text", text: "请执行并发隔离 A。"}] }),
+      body: JSON.stringify({ parts: [{ type: "text", text: "Run concurrent isolation A."}] }),
     }),
     api(`/api/conversations/${conversationB}/messages`, {
       method: "POST",
-      body: JSON.stringify({ parts: [{ type: "text", text: "请执行并发隔离 B。"}] }),
+      body: JSON.stringify({ parts: [{ type: "text", text: "Run concurrent isolation B."}] }),
     }),
   ]);
   const [eventsA, eventsB] = await Promise.all([streamA, streamB]);
@@ -1742,11 +1742,11 @@ async function runTranslationSmoke() {
   const conversationId = `smoke-translate-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请调用本地时间工具，然后回答。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please call the local time tool, then answer."}] }),
   });
   const answered = await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("继续回复")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("continuing reply")),
     "answer before translation",
   );
   const assistantMessage = assistantMessages(answered)[0];
@@ -1793,37 +1793,37 @@ async function runCompressionSmoke() {
   const conversationId = `smoke-compress-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请调用本地时间工具，然后回答。"}] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please call the local time tool, then answer."}] }),
   });
   await waitForConversation(
     conversationId,
-    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("继续回复")),
+    (item) => !item.isGenerating && assistantMessages(item).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("continuing reply")),
     "answer before compression",
   );
-  // ① 完成态幂等:无 compaction_boundary 的新会话先来一次降级压缩(keep 32 > 消息数
-  //   自动折半)——回归锁:降级逻辑活着;若未来恢复"不足即拒绝",这里红。
-  //   此压缩挂在 mock 的 2s 延迟窗上(带"保留工具调用结论"指示),顺势充当 ② 的
-  //   在飞压缩:进行时撞第二次,服务端权威 compressing 注册表必须 409。
+  // 1) Fallback compaction with 2s mock delay, also acting as in-flight compaction for 409 check.
+  //
+  //
+  //
   const inFlightCompression = fetch(`${baseUrl}/api/conversations/${conversationId}/compress`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ keepRecentMessages: 32, targetTokens: 512, additionalPrompt: "保留工具调用结论" }),
+    body: JSON.stringify({ keepRecentMessages: 32, targetTokens: 512, additionalPrompt: "keep tool call conclusions" }),
   }).then(async (response) => {
     assert(response.ok, `first compression should succeed via keep-recent degradation, got ${response.status}: ${await response.text()}`);
   });
-  // 等第一次压缩确实进入服务端注册表再撞第二次(mock 的 2s 延迟给了充足窗口)。
+  // Wait until first compaction is registered before sending concurrent second request.
   await Bun.sleep(150);
   const conflictResponse = await fetch(`${baseUrl}/api/conversations/${conversationId}/compress`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ keepRecentMessages: 0, targetTokens: 512, additionalPrompt: "保留工具调用结论" }),
+    body: JSON.stringify({ keepRecentMessages: 0, targetTokens: 512, additionalPrompt: "keep tool call conclusions" }),
   });
   assert(conflictResponse.status === 409, `concurrent compression should 409, got ${conflictResponse.status}: ${await conflictResponse.text()}`);
   await inFlightCompression;
-  // engine-status 帧是瞬态广播(不进快照),只在压缩生命周期内订阅才能收到;
-  // 收集器必须挂在带延迟窗的最终压缩上(keep 0 → 压全部 → 走 mock 的 2s 延迟)。
-  // 注意:busy:false 兜底清条只在 pi 引擎生成路径广播(编排器 isRunAndSuspend),
-  // 对话模式手动压缩只发"压缩相"帧——终止条件锁定压缩相帧本身。
+  // engine-status frames are transient; subscribe during the delayed compaction.
+  //
+  //
+  //
   const compressionEventsPromise = collectConversationEvents(
     conversationId,
     (events) => eventsToEngineStatusFrames(events).some((frame) => frame.phase === "compacting"),
@@ -1832,13 +1832,13 @@ async function runCompressionSmoke() {
   await Bun.sleep(50);
   const result = await api(`/api/conversations/${conversationId}/compress`, {
     method: "POST",
-    body: JSON.stringify({ keepRecentMessages: 0, targetTokens: 512, additionalPrompt: "保留工具调用结论" }),
+    body: JSON.stringify({ keepRecentMessages: 0, targetTokens: 512, additionalPrompt: "keep tool call conclusions" }),
   });
   assert(result.status === "compressed", "compression route should return compressed status");
   const compressionEvents = await compressionEventsPromise;
-  // 压缩进度经 engine-status 帧呈现(状态条"正在压缩上下文 (n/m)"),原实现借
-  // chatSuggestions 建议条的 hack 已随 R7-4 退役——断言改为:压缩期间广播过
-  // engine-status 压缩相,且结束后广播 busy:false 清条。
+  // Compaction progress is broadcast via engine-status frames.
+  //
+  //
   const engineStatusFrames = eventsToEngineStatusFrames(compressionEvents);
   assert(
     engineStatusFrames.some((frame) => frame.phase === "compacting" && frame.busy === true),
@@ -1873,16 +1873,16 @@ async function runDeletedConversationSearchSmoke() {
 }
 
 async function runBackupRoundtripSmoke() {
-  // /api/data/export 自 2026-05 起从 JSON 改为流式 zip(修大附件库 OOM,见 backup/export.ts)。
+  // /api/data/export streams zip archives (see backup/export.ts).
   //
-  // 场景一 — 真实 zip round-trip:创建 skill → 导出 zip(校验类型/魔数,不再是 JSON)→
-  //   删除 skill → octet-stream 导入 zip → 校验 skill 经 pc-backup.json 路径恢复。
+  // Case 1: full zip round-trip (create skill -> export zip -> delete -> import -> verify).
   //
-  // 场景二 — 含嵌套文件的 skill zip 导入(对齐安卓 importSkillsFromZipBuffer):构造一个
-  //   带 SKILL.md + references/example.txt 的 zip,走 /api/skills/import-file 校验嵌套文件落地。
-  //   用 skills/import-file 而非 data/import —— 后者会整体替换 state,破坏后续 smoke。
+  //
+  // Case 2: skill zip with nested files via /api/skills/import-file.
+  //
+  //
 
-  // --- 场景一:zip round-trip ---
+  // --- Case 1: zip round-trip ---
   const skillName = `smoke-backup-skill-${Date.now()}`;
   const marker = `unique-marker-${skillName}`;
   const created = await api("/api/skills/detail", {
@@ -1917,7 +1917,7 @@ async function runBackupRoundtripSmoke() {
   assert(String(restored.content ?? "").includes(marker), "restored skill content mismatch");
   await fetch(`${baseUrl}/api/skills/${encodeURIComponent(skillName)}`, { method: "DELETE" });
 
-  // --- 场景二:嵌套文件 skill zip 导入 ---
+  // --- Case 2: nested skill zip import ---
   const nestedSkillName = `smoke-import-file-list-${Date.now()}`;
   const nestedZip = createZipFile([
     ["SKILL.md", `---\nname: ${nestedSkillName}\ndescription: file list import compatibility\n---\n\n# File List Skill\n`],
@@ -2025,7 +2025,7 @@ async function runImageGenerationSmoke() {
     { method: "POST", body: JSON.stringify({ prompt: "blocked edit", referenceFileIds: [referenceId] }) },
     "Gemini image edit is not supported",
   );
-  // state.json 落盘走 scheduleThrottledSaveState(200ms 节流)——直接读文件可能早于落盘。
+  // state.json persistence is throttled (200ms); wait before reading from disk.
   await Bun.sleep(600);
   const stateAfter = JSON.parse(readFileSync(join(tempDir, "state.json"), "utf8"));
   assert(stateAfter.generatedImages.some((item: AnyRecord) => item.type === "image_generation" && item.prompt === "smoke generated image"), "generated image was not persisted");
@@ -2102,8 +2102,8 @@ function minimalEpubBytes() {
 async function runEpubStatsLogsSmoke() {
   const upload = await uploadFile("/api/files/upload", new File([minimalEpubBytes()], "smoke.epub", { type: "application/epub+zip" }));
   const uploaded = upload.files?.[0];
-  // 专题4:上传即时返回、提取转后台子进程。这里轮询提取端点直到旁车写完——
-  // 顺带端到端验证"单命令自孵化 worker"在当前启动方式下真的能跑通。
+  // Topic 4: upload returns immediately, extraction runs in background worker; poll until done.
+  //
   assert(uploaded?.extraction === "pending", "EPUB upload should report extraction pending");
   let extraction: AnyRecord = { status: "pending" };
   for (let i = 0; i < 100 && extraction.status === "pending"; i++) {
@@ -2116,15 +2116,15 @@ async function runEpubStatsLogsSmoke() {
   assert(groupNames.includes("模型请求"), "stats missing model request group");
   assert(stats.totals?.requests > 0, "stats missing request totals");
   const logs = await api("/api/logs");
-  // logs 已改为内存态(最近 100 条,对齐移动端)。备份导入会重置 logs/stats,此时只剩
-  // imageGen + epub 产生的新日志。验证完整 body + method/headers 字段对齐移动端。
+  // logs are in-memory (last 100 entries); verify body + method/headers fields.
+  //
   assert(logs.some((log: AnyRecord) => log.requestBody && log.responseBody), "logs missing request/response body");
   assert(logs.some((log: AnyRecord) => log.method && log.requestHeaders && log.responseHeaders), "logs missing method/headers");
   return { epubExtraction: extraction.status, requestGroups: groupNames, logCount: logs.length };
 }
 
-// I-1 回归防线(专题2):快照协商。带正确令牌重开流,首帧必须是轻量 snapshot_meta
-// 而非全量快照;令牌陈旧/未携带则必须回退全量快照(协商失败的安全底)。
+// I-1 regression: snapshot negotiation returns snapshot_meta on valid token, full snapshot otherwise.
+//
 async function runSnapshotNegotiationSmoke() {
   const conversationId = `smoke-negotiation-${Date.now()}`;
   await api(`/api/conversations/${conversationId}/system-prompt`, {
@@ -2143,13 +2143,13 @@ async function runSnapshotNegotiationSmoke() {
   return { metaHit: true, staleFallback: true };
 }
 
-// P0-2 回归防线:纯文本(无工具)会话必须在流式期间收到"中间态"node_update 帧。
-// mock 的"慢慢回答"分支输出 第一段/第二段/第三段(500ms 间隔);若 applyEvent 的
-// text_delta 丢失 touchStream(5.3g 曾发生),则只剩开场占位帧与收尾整段帧,不存在
-// 携带部分文本的中间帧——本断言直接命中该回归。工具场景覆盖不到 text 路径(收官审查教训)。
+// P0-2 regression: plain-text stream must emit intermediate node_update and text_delta frames.
+//
+//
+//
 async function runPlainTextStreamingSmoke() {
   const conversationId = `smoke-plain-text-${Date.now()}`;
-  // 订阅前先把会话建出来(与 runConversation 同法):/stream 对不存在的会话返回 404。
+  // Create conversation before subscribing (/stream returns 404 for unknown conversations).
   await api(`/api/conversations/${conversationId}/system-prompt`, {
     method: "POST",
     body: JSON.stringify({ systemPrompt: "Plain text smoke prompt" }),
@@ -2159,13 +2159,13 @@ async function runPlainTextStreamingSmoke() {
     (events) => events.some((event) => {
       if (event.event !== "snapshot") return false;
       const conversation = event.data?.conversation;
-      return conversation?.isGenerating === false && selectedMessages(conversation).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("第三段"));
+      return conversation?.isGenerating === false && selectedMessages(conversation).some((msg: AnyRecord) => textFromParts(msg.parts ?? []).includes("part-3"));
     }),
   );
   await Bun.sleep(50);
   await api(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    body: JSON.stringify({ parts: [{ type: "text", text: "请慢慢回答这个问题。" }] }),
+    body: JSON.stringify({ parts: [{ type: "text", text: "Please answer slowly for this question." }] }),
   });
   const streamEvents = await streamEventsPromise;
   const nodeTexts = streamEvents
@@ -2175,12 +2175,12 @@ async function runPlainTextStreamingSmoke() {
       const msg = node?.messages?.[node?.selectIndex ?? 0] ?? node?.messages?.[0];
       return textFromParts(msg?.parts ?? []);
     });
-  // H-b 后流式中间态 = 结构变化的 node_update 关键帧(首个文本 part 出现时必有一帧,
-  // 携带部分文本)+ 纯文本追加的 text_delta 帧。两类都必须出现,缺一即回归:
-  // - 无部分文本关键帧 → touchStream 丢失(P0-2)或关键帧判定失效;
-  // - 无 text_delta → 增量协议失效,退化回每帧全量(专题2 H-b 回归)。
+  // Expect both an intermediate node_update keyframe and at least one text_delta frame.
+  //
+  //
+  //
   assert(
-    nodeTexts.some((text) => text.includes("第一段") && !text.includes("第三段")),
+    nodeTexts.some((text) => text.includes("part-1") && !text.includes("part-3")),
     `plain-text streaming emitted no partial-text keyframes (P0-2 regression): ${JSON.stringify(nodeTexts)}`,
   );
   const deltaText = streamEvents
@@ -2188,19 +2188,19 @@ async function runPlainTextStreamingSmoke() {
     .flatMap((item) => (item.data?.deltas ?? []) as AnyRecord[])
     .map((delta) => String(delta.text ?? ""))
     .join("");
-  // 锁"增量协议活着",不锁"哪一段一定走增量":生成收尾的 broadcastNodeUpdate 是关键帧,
-  // 若最后一段的 33ms 合帧窗口尚未到就收尾,该段会被关键帧吸收(客户端拿到全量,行为正确)。
-  // 断言写成"末段必是 text_delta"曾让本子测偶发红——那是测试对时序的错误假设,不是回归。
-  // H-b 真正的回归形态是"一个 text_delta 都没有"(退化回每帧全量);末态含第三段由上面的
-  // stop 条件(snapshot isGenerating=false 且含第三段)保证。
+  // Assert delta protocol is active without assuming which chunk arrives as text_delta.
+  //
+  //
+  //
+  //
   assert(
     deltaText.length > 0,
     `plain-text streaming emitted no text_delta frames (H-b regression): ${JSON.stringify(deltaText)}`,
   );
   return nodeTexts.length + streamEvents.filter((item) => item.event === "text_delta").length;
 }
-// J 族(专题2)回归护栏:paged 端点 SQL 分页后,排序(置顶优先→updateAt 倒序)、
-// 跨页拼接、hasMore/nextOffset 契约必须与全量列表推导结果一致。
+// J-family regression: paged endpoint sort order, page stitching, and hasMore/nextOffset.
+//
 async function runPagedListSmoke() {
   const full = (await api("/api/conversations")) as AnyRecord[];
   assert(full.length >= 3, "paged smoke expects at least 3 conversations from prior sub-tests");
@@ -2216,14 +2216,14 @@ async function runPagedListSmoke() {
   return stitched.length;
 }
 
-// I-2(专题2)回归护栏:窗口化快照(SSE)、分片端点、REST 全量三方一致性 + 结构漂移守卫。
+// I-2 regression: windowed SSE snapshot, slice endpoint, and full REST consistency.
 async function runWindowedSnapshotSmoke() {
   await configure(false);
   const conversationId = `smoke-windowed-${Date.now()}`;
   for (let i = 0; i < 4; i++) {
     await api(`/api/conversations/${conversationId}/messages`, {
       method: "POST",
-      body: JSON.stringify({ parts: [{ type: "text", text: `第 ${i + 1} 轮:请直接回答。` }] }),
+      body: JSON.stringify({ parts: [{ type: "text", text: `Turn ${i + 1}: please answer directly.` }] }),
     });
     await waitForConversation(
       conversationId,
@@ -2290,8 +2290,8 @@ async function main() {
     const searchDelete = await runDeletedConversationSearchSmoke();
     const pagedList = await runPagedListSmoke();
     const windowedSnapshot = await runWindowedSnapshotSmoke();
-    // 备份导入会重置 stats(pc-backup.json 不含统计累加器),在此之前验证前面 20+ 个
-    // 子测试的请求都被持久化累加器计入了(对齐移动端"安装以来累计"语义)。
+    // Verify persistent stats counters before backup import resets them.
+    //
     {
       const preBackupStats = await api("/api/stats");
       assert((preBackupStats.totals?.requests ?? 0) >= 10, "stats accumulator did not count requests from prior sub-tests");

@@ -1,6 +1,4 @@
-// search/index.ts — 搜索服务（15 种实现、连接测试、多 key failover、custom_js 脚本执行）
-// 纪律：负责 search_web / scrape_web 工具的具体实现与搜索服务测试。
-// 不处理路由、不处理 SSE；请求日志暂经 ../server 的 addLog 记录（3.5 拆 api/ 时收敛）。
+// search/index.ts — Search services (15 backends, connectivity tests, multi-key failover, custom_js execution).
 
 import type { JsonValue, SearchService } from "../foundation/types";
 import { fetchWithTimeout } from "../foundation/net";
@@ -36,7 +34,7 @@ function searchResultSize(service: Record<string, JsonValue>) {
   // in SearchService.kt:94) with no upper clamp — Tavily/Perplexity/Brave/Exa/etc. all forward
   // the raw value to the upstream API. The earlier PC code had a hard-coded `Math.min(10, …)`
   // that silently capped requests at 10 even when the user had configured 15+ in settings;
-  // that cap was invented, not ported, and contradicted the user-visible "结果数量" input which
+  // that cap was invented, not ported, and contradicted the user-visible result-count input which
   // has no max attribute. PC keeps the per-service `service.resultSize` field for backward
   // compat with the UI, falling back to the Android-equivalent global `searchCommonOptions.resultSize`.
   const serviceSize = Number(service.resultSize ?? 0);
@@ -113,12 +111,11 @@ async function runCustomJsFunction(script: string, invocation: string, args: Jso
   return await fn(userFetch, args);
 }
 
-// === 搜索服务多 key 故障转移(PC 独占)===
-// apiKey 字段可填多个 key(空白/逗号分隔),请求遇 401/403/429 自动换下一个 key 重试。
-// 分隔符 /[\s,]+/ 必须与 APP 端 KeyRoulette.splitKey 的 [\\s,]+ 一字一致——否则 PC 写入的多 key
-// 配置导出到 APP 后无法被拆分。字段结构不变,备份完全兼容 APP。
+// === Search service multi-key failover (PC-only) ===
+// apiKey accepts multiple keys separated by whitespace/commas (must match Android KeyRoulette.splitKey /[\s,]+/).
+// Automatically fails over to the next key on 401/403/429.
 
-/** 拆分多 key:空白/逗号分隔,去重保序。与 APP KeyRoulette 一致,切勿改分隔符。 */
+/** Split multiple API keys by whitespace/comma, deduplicating in order (matches Android KeyRoulette). */
 function splitSearchApiKeys(raw: string): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -132,12 +129,12 @@ function splitSearchApiKeys(raw: string): string[] {
   return result;
 }
 
-/** 状态码是否属于"换 key 可能解决"的故障:鉴权失败(401/403)或限流/额度耗尽(429)。 */
+/** Whether status code is retryable with another key: 401/403 (auth) or 429 (rate limit/quota). */
 function isSearchKeyError(status: number): boolean {
   return status === 401 || status === 403 || status === 429;
 }
 
-/** 可重试的 key 类错误。withSearchKeyFailover 只对它换 key,其它错误透传不重试。 */
+/** Retryable key error; withSearchKeyFailover only switches keys on this error type. */
 class SearchKeyError extends Error {
   status: number;
   constructor(status: number, message: string) {
@@ -147,15 +144,14 @@ class SearchKeyError extends Error {
   }
 }
 
-/** 响应失败时按状态码抛 SearchKeyError(可换 key)或普通 Error(直接放弃)。 */
+/** Throw SearchKeyError for key-retryable statuses, or plain Error otherwise. */
 function throwSearchStatus(status: number, detail: string): never {
   if (isSearchKeyError(status)) throw new SearchKeyError(status, detail);
   throw new Error(detail);
 }
 
 /**
- * 多 key 故障转移:逐个 key 执行 fn;fn 抛 SearchKeyError 且后面还有 key 则换下一个重试;
- * 其它错误(网络/解析/5xx)或最后一个 key 仍失败则直接抛。单 key 时等价于直接执行 fn。
+ * Multi-key failover: tries keys sequentially on SearchKeyError; non-key errors or final failure rethrow.
  */
 async function withSearchKeyFailover<T>(
   rawKey: string,
@@ -173,7 +169,7 @@ async function withSearchKeyFailover<T>(
   throw new Error("withSearchKeyFailover: unreachable");
 }
 
-/** 脱敏 API Key 用于测试结果展示:保留首尾少量字符,中间以 *** 替代。短 key 仅留首位便于区分。 */
+/** Mask an API key for test output, keeping only leading/trailing characters. */
 function maskSearchKey(key: string): string {
   const k = key.trim();
   if (k.length === 0) return "";
@@ -182,20 +178,18 @@ function maskSearchKey(key: string): string {
   return `${k.slice(0, 3)}***${k.slice(-3)}`;
 }
 
-/** 把测试单个 key 时抛出的错误归一为前端可翻译的失败码(便于 i18n)。 */
+/** Normalize per-key test errors into i18n failure codes. */
 function searchKeyFailCode(e: unknown): string {
   if (e instanceof SearchKeyError) {
     if (e.status === 401 || e.status === 403) return "auth_invalid";
     if (e.status === 429) return "quota_exhausted";
     return "key_error";
   }
-  // 非 SearchKeyError:网络断开 / DNS / 5xx / 响应解析失败等——换 key 解决不了,
-  // 但测试模式仍逐 key 记录,让用户看到具体哪个 key 受影响。
+  // Non-SearchKeyError (network/DNS/5xx/parse): still recorded per key in test mode.
   return "network";
 }
 
-/** issue11:失败码之外保留底层错误原文(截断),否则超时/证书/DNS 等一律显示
- *  "网络异常或服务暂不可用",用户与支持都无从排查。 */
+/** issue11: preserve truncated raw error message alongside failure code for troubleshooting. */
 function searchKeyFailDetail(e: unknown): string {
   const base = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
   const cause = e instanceof Error && e.cause ? ` (${String((e.cause as Error)?.message ?? e.cause)})` : "";
@@ -203,10 +197,7 @@ function searchKeyFailDetail(e: unknown): string {
 }
 
 /**
- * 多 key 测试模式:对每个 key 独立执行 exec,收集每个 key 的脱敏标识与成败,不提前退出。
- * 与 withSearchKeyFailover(生产故障转移,成功即返回)的区别——本函数用于测试,目的是让用户
- * 在设置页看到每个 key 的健康度,而非尽早拿到一个可用结果。exec 内部仍用 throwSearchStatus
- * 区分可换 key 错误(401/403/429)与其它错误,前者映射为更具体的失败码。
+ * Multi-key test mode: runs exec for every key without short-circuiting so settings can show per-key health.
  */
 async function testAllSearchKeys(
   rawKey: string,
@@ -227,9 +218,7 @@ async function testAllSearchKeys(
 }
 
 /**
- * 包装单个搜索服务的多 key 测试:逐 key 跑 exec(返回成功响应文本,用于 preview),收集状态,
- * 组装前端测试结果对象。任一 key 成功即整体 status=ok(搜索服务可用)。exec 抛错由
- * testAllSearchKeys 归类记录,不会中断后续 key 的测试。
+ * Wrap multi-key test for a search service; overall status is ok if any key succeeds.
  */
 async function runSearchKeyTestResult(
   name: string,
@@ -287,14 +276,13 @@ async function runCustomJsScrape(service: Record<string, JsonValue>, target: str
   };
 }
 
-// === Exa 时效证据 / 请求体构造(对齐 ExaSearchService.kt)===
+// === Exa freshness options / request body (aligned with ExaSearchService.kt) ===
 const EXA_MAX_EVIDENCE_TEXT = 8_000;
 const EXA_MAX_EVIDENCE_HIGHLIGHT = 1_200;
 const EXA_MAX_AGE_MIN = -1;
 const EXA_MAX_AGE_MAX = 720;
 
-/** 读取可选时效参数(startPublishedDate/endPublishedDate/includeDomains/excludeDomains/maxAgeHours),
- *  由模型经 search_web 参数传入;非法/空白一律丢弃,maxAgeHours 钳到 [-1,720]。 */
+/** Parse optional Exa freshness/domain params from search_web args; clamps maxAgeHours to [-1, 720]. */
 function buildExaEvidenceParams(params: Record<string, JsonValue>) {
   const str = (key: string) => {
     const value = params[key];
@@ -364,8 +352,7 @@ export async function runSearchWeb(params: Record<string, JsonValue>) {
     return await withSearchKeyFailover(String(service.apiKey ?? ""), async (apiKey) => {
       const endpoint = requireServiceEndpoint(service);
       const requestHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` };
-      // include_images 对齐安卓(TavilySearchService.kt:96):Tavily 顶层返回 images: string[],
-      // 与 Exa 并列的两大图源;不请求即恒空,模型拿到也无处引用(§3.1 缺口①)。
+      // include_images matches Android (TavilySearchService.kt:96) so Tavily returns top-level images.
       const response = await fetchWithTimeout(endpoint, {
         method: "POST",
         headers: requestHeaders,
@@ -444,8 +431,7 @@ export async function runSearchWeb(params: Record<string, JsonValue>) {
     return rawKey.trim() ? withSearchKeyFailover(rawKey, exec) : exec("");
   }
 
-  // Exa(ExaSearchService.kt):search 带 type(fast/auto/deep)+ contents(text/highlights)+
-  // 可选时效/域过滤;Authorization Bearer(非旧 x-api-key)。scrape 走 api.exa.ai/contents。
+  // Exa (ExaSearchService.kt): search with type + contents + optional freshness/domain filters; Bearer auth.
   if (type === "exa") {
     return await withSearchKeyFailover(String(service.apiKey ?? ""), async (apiKey) => {
       const endpoint = requireServiceEndpoint(service);
@@ -495,7 +481,7 @@ export async function runSearchWeb(params: Record<string, JsonValue>) {
     });
   }
 
-  // Serper(google.serper.dev):Google 结果 API。answerBox/knowledgeGraph 合成答案,organic 出列表。
+  // Serper (google.serper.dev): Google results API.
   if (type === "serper") {
     return await withSearchKeyFailover(String(service.apiKey ?? ""), async (apiKey) => {
       const endpoint = requireServiceEndpoint(service);
@@ -573,8 +559,7 @@ export async function runSearchWeb(params: Record<string, JsonValue>) {
   }
 
   if (type === "searxng") {
-    // 端点经 requireServiceEndpoint 解析(空地址给 SearXNG 专项错误);runSearchWeb 内已有
-    // 同型分支,此处是唯一剩余实现。
+    // Endpoint resolved via requireServiceEndpoint.
     const endpoint = new URL(requireServiceEndpoint(service));
     endpoint.searchParams.set("q", query);
     endpoint.searchParams.set("format", "json");
@@ -725,7 +710,7 @@ export async function runSearchWeb(params: Record<string, JsonValue>) {
   if (type === "ollama") {
     return await withSearchKeyFailover(String(service.apiKey ?? ""), async (apiKey) => {
       const endpoint = requireServiceEndpoint(service);
-      // OllamaSearchService.kt:max_results 钳到 [5,10](上游接受区间)。
+      // OllamaSearchService.kt: clamp max_results to [5, 10].
       const clamped = Math.max(5, Math.min(10, maxResults));
       const body: Record<string, JsonValue> = { query, max_results: clamped };
       const requestHeaders = { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
@@ -963,7 +948,7 @@ export async function runScrapeWeb(params: Record<string, JsonValue>) {
     return result;
   }
   if (type === "exa") {
-    // Exa scrape:api.exa.ai/contents,返回首条 result 的正文 + title(对齐 mapScrapedResult)。
+    // Exa scrape: api.exa.ai/contents, returns first result's text + title.
     return await withSearchKeyFailover(String(service.apiKey ?? ""), async (apiKey) => {
       const endpoint = requireServiceEndpoint(service, "fetch");
       const evidence = buildExaEvidenceParams(params);
@@ -1004,7 +989,7 @@ export async function runScrapeWeb(params: Record<string, JsonValue>) {
     });
   }
   if (type === "ollama") {
-    // Ollama scrape:ollama.com/api/web_fetch,返回 { title, content }(OllamaSearchService.kt scrape)。
+    // Ollama scrape: ollama.com/api/web_fetch, returns { title, content }.
     return await withSearchKeyFailover(String(service.apiKey ?? ""), async (apiKey) => {
       const endpoint = requireServiceEndpoint(service, "fetch");
       const requestBody = { url: target };
@@ -1116,8 +1101,7 @@ export async function testSearchService(service: SearchService) {
       return { status: "ok", name, endpoint: type, preview: "Built-in Bing local search is available without API key." };
     }
   }
-  // custom_js 脚本自带鉴权(通过 fetch + args 执行,不读顶层 apiKey),searxng/rikkahub 同理免 key。
-  // 此处必须放行这三类,否则空 key 时抛 "Custom JS API Key is empty" 拦住测试。
+  // custom_js, searxng, and rikkahub do not require a top-level apiKey.
   if (type !== "searxng" && type !== "rikkahub" && type !== "custom_js" && splitSearchApiKeys(apiKey).length === 0) {
     throw new Error(`${name} API Key is empty`);
   }
@@ -1155,7 +1139,7 @@ export async function testSearchService(service: SearchService) {
     return runSearchKeyTestResult(name, endpoint, apiKey, async (k) => {
       const response = await fetchWithTimeout(endpoint, {
         method: "POST",
-        // 与 runSearchWeb 对齐:Authorization Bearer(非 x-api-key),numResults 最小化。
+        // Matches runSearchWeb: Bearer auth, minimal numResults.
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${k}` },
         body: JSON.stringify({ query: "RikkaHub", numResults: 1 }),
       });
@@ -1198,7 +1182,7 @@ export async function testSearchService(service: SearchService) {
     });
   }
   if (type === "searxng") {
-    // 与 runSearchWeb 的 searxng 分支保持一致:带上 engines/language,让测试贴近真实搜索行为。
+    // Matches runSearchWeb searxng branch: include engines/language.
     const url = new URL(requireServiceEndpoint(service));
     const searchParams = url.searchParams;
     searchParams.set("q", "RikkaHub");
@@ -1258,8 +1242,7 @@ export async function testSearchService(service: SearchService) {
       return text;
     });
   }
-  // perplexity/linkup/ollama/jina:最小测试请求(query=RikkaHub、count/size=1)验证 key 可用。
-  // 多 key 时 runSearchKeyTestResult 逐 key 测试并汇总状态。
+  // perplexity/linkup/ollama/jina: minimal test request to verify key validity.
   if (type === "perplexity") {
     const endpoint = requireServiceEndpoint(service);
     return runSearchKeyTestResult(name, endpoint, apiKey, async (k) => {
@@ -1288,7 +1271,7 @@ export async function testSearchService(service: SearchService) {
   }
   if (type === "ollama") {
     const endpoint = requireServiceEndpoint(service);
-    // runSearchService 把 max_results clamp 到 [5,10],这里取下界 5 避免被上游拒绝。
+    // Use lower bound 5 (matches runSearchService clamp [5, 10]).
     return runSearchKeyTestResult(name, endpoint, apiKey, async (k) => {
       const response = await fetchWithTimeout(endpoint, {
         method: "POST",

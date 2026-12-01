@@ -1,10 +1,8 @@
-// tools/skills-validation.test.ts — P4 技能规范化校验(方案 §3.1)
+// tools/skills-validation.test.ts — P4 skill metadata validation (spec §3.1)
 //
-// 契约对照(升级回归门,与 workspace-tools.test 的工具契约同族):我们的
-// validateSkillMetadata 镜像 pi 的 validateName/validateDescription 规则与消息原文,
-// 但那两个函数是 pi 模块私有——对照走行为面:同一 fixture 目录喂 pi 的
-// loadSkillsFromDir,其 diagnostics 消息必须与我们镜像规则的产出逐字一致。
-// pi 升级改校验规则/文案 → 本测试失败 → 提醒同步镜像。
+// Contract parity gate (same family as workspace-tools.test): validateSkillMetadata mirrors pi's
+// private validateName/validateDescription rules and diagnostic text. We verify behaviorally by
+// feeding the same fixture dir to pi's loadSkillsFromDir and asserting verbatim diagnostic parity.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,17 +20,17 @@ function makeSkill(dirName: string, body: string): void {
 }
 
 afterAll(() => {
-  // 数据目录是本文件独占的 mkdtemp,无需清理(系统临时目录自然回收)。
+  // Dedicated mkdtemp data dir; cleaned up by OS temp.
 });
 
-describe("validateSkillMetadata 规则面", () => {
-  test("description 缺失是唯一 error;合法技能零告警", () => {
+describe("validateSkillMetadata rules", () => {
+  test("missing description is the only error; valid skill has zero warnings", () => {
     expect(validateSkillMetadata("good-skill", { name: "good-skill", description: "ok" })).toEqual([]);
     const issues = validateSkillMetadata("no-desc", { name: "no-desc" });
     expect(issues).toEqual([{ level: "error", message: "description is required" }]);
   });
 
-  test("name 规则全是 warning(pi 仍加载):大写/连字符边界/超长/目录名不一致", () => {
+  test("name rules are warnings only (pi still loads): uppercase/hyphen-bounds/too-long/dir-mismatch", () => {
     const upper = validateSkillMetadata("Bad_Name", {});
     expect(upper.some((i) => i.message.includes("invalid characters"))).toBe(true);
     expect(upper.every((i) => i.level !== "error" || i.message === "description is required")).toBe(true);
@@ -51,13 +49,13 @@ describe("validateSkillMetadata 规则面", () => {
   });
 });
 
-describe("pi 契约对照(升级回归门)", () => {
-  test("镜像规则与 pi loadSkillsFromDir 的 diagnostics 逐字一致", () => {
+describe("pi contract parity (upgrade regression gate)", () => {
+  test("mirrored rules match pi loadSkillsFromDir diagnostics verbatim", () => {
     const fixtures = mkdtempSync(join(tmpdir(), "rkh-skillfixture-"));
     const cases: Array<{ dir: string; body: string }> = [
       { dir: "clean-skill", body: "---\nname: clean-skill\ndescription: fine\n---\nbody" },
       { dir: "missing-desc", body: "---\nname: missing-desc\n---\nbody" },
-      { dir: "UPPER_case", body: "---\ndescription: fine\n---\nbody" }, // name 回退目录名(违规大写)
+      { dir: "UPPER_case", body: "---\ndescription: fine\n---\nbody" }, // name falls back to folder name (invalid uppercase)
       { dir: "long-name", body: `---\nname: ${"a".repeat(70)}\ndescription: fine\n---\nbody` },
       { dir: "hyphen-edge", body: "---\nname: a--b-\ndescription: fine\n---\nbody" },
       { dir: "long-desc", body: `---\nname: long-desc\ndescription: ${"d".repeat(1100)}\n---\nbody` },
@@ -74,7 +72,7 @@ describe("pi 契约对照(升级回归门)", () => {
       .flatMap((item) => {
         const frontmatter = parseSkillFrontmatter(item.body);
         return validateSkillMetadata(item.dir, frontmatter)
-          .filter((issue) => !issue.message.includes("does not match its folder")) // 我们自有的补充规则,pi 无
+          .filter((issue) => !issue.message.includes("does not match its folder")) // Our extra rule not present in pi
           .map((issue) => issue.message);
       })
       .sort();
@@ -82,8 +80,8 @@ describe("pi 契约对照(升级回归门)", () => {
   });
 });
 
-describe("列表面", () => {
-  test("name 回退目录名(对齐 pi);description 缺失不进可用列表但进诊断列表", () => {
+describe("list surface", () => {
+  test("name falls back to dir (matches pi); missing description excluded from available list but kept in diagnostics", () => {
     makeSkill("fallback-name", "---\ndescription: no explicit name\n---\nbody");
     makeSkill("broken-skill", "---\nname: broken-skill\n---\nbody");
 

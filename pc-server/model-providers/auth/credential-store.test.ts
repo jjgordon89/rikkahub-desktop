@@ -1,9 +1,5 @@
-// model-providers/auth/credential-store.test.ts — 锁 pi CredentialStore 在宿主 state 上的行为。
-// 关键不变量(方案 §2.4):
-//   1. 同一 provider 的 modify 串行化(并发刷新不双刷被轮换的 refresh token);
-//   2. CAS:mutate 期间 refresh 被别处改写 → 本次写丢弃,返回当前实际凭证;
-//   3. delete 剥 oauth,authMode 保持 oauth(订阅供应商 OAuth-only 形态),enabled 不动;
-//   4. read/list 只读,不改 state。
+// model-providers/auth/credential-store.test.ts — Tests pi CredentialStore invariants on host state:
+//   1. Serialized modify per provider; 2. CAS on refresh token; 3. delete strips oauth only; 4. read/list read-only.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createPiCredentialStore } from "./credential-store";
@@ -28,8 +24,7 @@ function seedProvider(id: string, refresh: string): void {
     models: [],
     balanceOption: { enabled: false, apiPath: "", resultPath: "" },
   };
-  // 直接 setState 而非 updateSettings:后者会经 normalizeState 回填预置供应商,
-  // 覆盖测试想注入的精简 providers 列表。
+  // Use setState directly so normalizeState doesn't backfill preset providers.
   setState({ ...state, settings: { ...state.settings, providers: [...state.settings.providers, provider] } } as any);
 }
 
@@ -64,7 +59,7 @@ describe("pi credential store", () => {
         return { type: "oauth", access: "a2", refresh: "r2", expires: Date.now() + 60000 };
       }),
     ]);
-    // 串行化:b 看到的是 a 写入后的 r1,而不是 r0。
+    // Serialization: b sees r1 written by a, not r0.
     expect(order).toEqual(["a-enter:r0", "b-enter:r1"]);
     expect(currentRefresh("p1")).toBe("r2");
     expect(a?.refresh).toBe("r1");
@@ -73,7 +68,7 @@ describe("pi credential store", () => {
 
   test("modify CAS: concurrent refresh change discards the write", async () => {
     const store = createPiCredentialStore();
-    // mutate 期间外部把 refresh 改成 rX(模拟另一通道登录/注销),CAS 应丢弃本次写。
+    // External refresh change to rX during mutate -> CAS discards this write.
     const result = await store.modify("p1", async () => {
       updateSettings({
         ...state.settings,
@@ -83,7 +78,7 @@ describe("pi credential store", () => {
       });
       return { type: "oauth", access: "a1", refresh: "r1", expires: Date.now() + 60000 };
     });
-    // 返回的是当前实际凭证(rX),不是被丢弃的 r1。
+    // Returns actual current credential (rX), not discarded r1.
     expect(result?.refresh).toBe("rX");
     expect(currentRefresh("p1")).toBe("rX");
   });
@@ -93,16 +88,16 @@ describe("pi credential store", () => {
     await store.delete("p1");
     const provider = state.settings.providers.find((p) => p.id === "p1");
     expect(provider?.oauth).toBeUndefined();
-    // 与 logoutProvider 同口径:登出 ≠ 变成 API Key 供应商。
+    // Same as logoutProvider: logout does not switch authMode to API key.
     expect(provider?.authMode).toBe("oauth");
-    expect(provider?.enabled).toBe(true); // delete 不动 enabled(由调用方决定)
+    expect(provider?.enabled).toBe(true); // delete leaves enabled untouched
   });
 
   test("list enumerates oauth providers under their pi provider id (same key space as read/modify)", async () => {
     seedProvider("p2", "r2");
     const store = createPiCredentialStore();
     const list = await store.list();
-    // seed 的两行都是 openai-codex flow → 都以 pi id 上报(宿主 UUID 不是 pi 认识的键)。
+    // Both seeded rows use openai-codex flow -> reported under pi id.
     expect(list.map((e) => e.providerId)).toEqual(["openai-codex", "openai-codex"]);
     expect(list.every((e) => e.type === "oauth")).toBe(true);
   });
@@ -112,24 +107,22 @@ describe("pi credential store", () => {
     expect(await store.read("nonexistent")).toBeUndefined();
   });
 
-  test("pi provider id 反查:刷新回写落到宿主行(宿主 id ≠ pi id 时不丢刷新)", async () => {
-    // 预置订阅供应商的真实形态:state 行 id 是宿主固定 UUID,而 pi 侧 resolveProviderAuth /
-    // Models.getAuth 以 pi 内置 id("openai-codex")为键。modify 的 CAS 必须锁「反查到的
-    // 那行的宿主 id」,否则刷新后的新 refresh token 因 p.id !== piId 失配而永远落不了盘。
+  test("pi provider id reverse lookup writes refresh back to host row", async () => {
+    // Preset subscription providers use host UUIDs while pi keys by builtin id ("openai-codex").
     const HOST_UUID = "98d0557b-0700-41e5-b1d6-ee875a53ae5a";
-    // 重置为只有这一个宿主行(去掉 beforeEach 的 "p1" 占位)。
+    // Reset to only this single host row.
     setState({ ...state, settings: { ...state.settings, providers: [] } } as any);
     seedProvider(HOST_UUID, "r-old");
     const store = createPiCredentialStore();
-    // 以 pi 内置 id 为键做读-改-写(模拟 resolve.ts 的 resolveProviderAuth 调用)。
+    // Read-modify-write keyed by pi builtin id.
     const next = await store.modify("openai-codex", async (cur) => {
-      expect(cur?.refresh).toBe("r-old"); // 反查读到了宿主行的旧凭证
+      expect(cur?.refresh).toBe("r-old"); // reverse lookup read old credential
       return { type: "oauth", access: "a-new", refresh: "r-new", expires: 9999999999000 };
     });
     expect(next?.refresh).toBe("r-new");
-    // 关键断言:宿主行的凭证被实际更新(回写命中,不是返回了新值但 state 仍旧)。
+    // Assert host row credential was actually updated in state.
     expect(currentRefresh(HOST_UUID)).toBe("r-new");
-    // 再以 pi id 读,应读到回写后的新凭证。
+    // Reading again by pi id returns the updated credential.
     expect((await store.read("openai-codex"))?.refresh).toBe("r-new");
   });
 });

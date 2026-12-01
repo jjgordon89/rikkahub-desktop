@@ -1,6 +1,6 @@
-// backup/import.ts — 备份导入（PC json/zip 与 Android zip，含 Android 会话/文件/记忆导入）
-// 纪律：Android 互导契约（FTS5 影子表排除、MemoryEntity、settings 合并、迁移常量）冻结，只准原样搬迁。
-// 部分辅助暂经 ../server 导入，3.5 拆 api/ 时收敛。
+// backup/import.ts — Backup import (PC json/zip and Android zip, including Android conversations/files/memories)
+// Discipline: Android interop contract (FTS5 shadow table exclusion, MemoryEntity, settings merge, migration constants) is frozen; move as-is.
+// Some helpers are temporarily imported via ../server and will be consolidated when splitting api/.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { writeExtractedTextSidecar } from "../files/index";
@@ -26,14 +26,13 @@ import { FILE_DEDUP_MIGRATION, normalizeState, PROVIDER_REORDER_MIGRATION, PROVI
 import { generating } from "../conversations/generation-state";
 import { listAllConversationMetas } from "../conversations/read-queries";
 
-// ── B2:结构化导入报告 ────────────────────────────────────────────────────────
-// 导入过程的「跳过/降级」此前只进 console,用户在 UI 只看到「成功/没反应」。现把三类
-// 关键降级聚合成结构化计数,由 handler 拼成人类可读的 warnings 透出(对齐导出侧
-// X-Export-Warnings 机制)。messageNodesUnreadable 是存量静默(坏节点 JSON → []),
-// 升级为可见——一条脏消息不再无声消失。
+// -- B2: Structured import report --
+// Skips/degradations during import previously only went to console, leaving users with only success/no-op in UI.
+// Aggregate three key degradation categories into structured counts so handlers can surface human-readable warnings
+// (matching the export-side X-Export-Warnings mechanism). messageNodesUnreadable elevates previously silent bad-node JSON -> [] skips.
 export interface ImportReport {
   filesDeduped: number;
-  /** 备份声称有会话库、但读取失败(settings 已降级恢复,会话丢)——独立字段供明确文案。 */
+  /** Backup claims a conversation DB, but reading failed (degraded to settings-only restore; conversations skipped). */
   dbReadError: string | null;
   messageNodesUnreadable: number;
 }
@@ -42,26 +41,25 @@ export function newImportReport(): ImportReport {
   return { filesDeduped: 0, dbReadError: null, messageNodesUnreadable: 0 };
 }
 
-/** 把结构化计数翻译成用户可读警告(仅列出实际发生的降级)。 */
+/** Translate structured counts into user-readable warnings (only listing degradations that actually occurred). */
 export function buildImportWarnings(report: ImportReport): string[] {
   const warnings: string[] = [];
   if (report.dbReadError) {
-    warnings.push(`对话历史导入失败:${report.dbReadError}——已降级为仅恢复设置`);
+    warnings.push(`Conversation history import failed: ${report.dbReadError} — degraded to settings-only restore`);
   }
   if (report.messageNodesUnreadable > 0) {
-    warnings.push(`${report.messageNodesUnreadable} 条消息因备份内数据损坏被跳过`);
+    warnings.push(`${report.messageNodesUnreadable} message(s) skipped due to corrupted data in backup`);
   }
   if (report.filesDeduped > 0) {
-    warnings.push(`${report.filesDeduped} 个附件与本机已有内容一致，已复用（未重复占用空间）`);
+    warnings.push(`${report.filesDeduped} attachment(s) matched existing local files and were reused (no duplicate storage)`);
   }
   return warnings;
 }
 
-// —— N-5 custom_js 导入告警 —————————————————————————————————————————————
-// custom_js 搜索服务的 searchScript/scrapeScript 会在本机进程内执行（search/index.ts 的
-// runCustomJsFunction，AsyncFunction 无沙箱）。脚本本是用户自配，但设置随备份导入导出，
-// 恶意备份 zip/json 是现实的社工攻击路径。策略：导入前对现有脚本做签名快照，导入后只对
-// "新增或脚本内容变化"的服务告警——用户自己配置过且未变的服务不重复提示，避免告警疲劳。
+// -- N-5 custom_js import warning --
+// custom_js search services execute searchScript/scrapeScript in-process (unsandboxed AsyncFunction in search/index.ts).
+// Because settings travel with backup import/export, a malicious backup zip/json is a real social-engineering vector.
+// Policy: snapshot existing script signatures before import and only warn for newly added or modified scripts.
 export function customJsScriptSignatures(settings: unknown): Map<string, string> {
   const signatures = new Map<string, string>();
   if (!isRecord(settings) || !Array.isArray(settings.searchServices)) return signatures;
@@ -87,16 +85,15 @@ export function customJsImportWarning(beforeSignatures: Map<string, string>, set
     names.push(String(service.name ?? "custom_js"));
   }
   if (names.length === 0) return null;
-  return `安全提醒：本次导入包含 ${names.length} 个自定义 JS 搜索脚本（${names.join("、")}）。这类脚本会在本机执行，请确认备份来源可信；如不确定，请到 设置 → 网络 → 搜索引擎 中检查或删除对应服务。`;
+  return `Security notice: This import includes ${names.length} custom JS search script(s) (${names.join(", ")}). These scripts run locally; please verify the backup source is trusted, or review/remove them in Settings -> Network -> Search Engines.`;
 }
 
-/** 七层合并·层3修正(Linux 用户实测"导入后设置覆盖不完全"):含 apiKey 的集合
- *  (providers/asrProviders/ttsProviders)同 id 时并非无条件保 PC——PC 的默认供应商与
- *  安卓共享同一批固定 UUID(互导契约刻意对齐),全新安装的 PC 条目全是无 key 出厂默认,
- *  裸 mergeById(PC, APP) 会把手机上配好的 key/模型列表/启用状态整条挡在门外。
- *  与 mergeSearchByType 同规则:同 id 且 APP 配了 apiKey 而 PC 没配 → 采用 APP 条目
- *  (key 与模型定义一起进来);PC 已配 key → 保 PC(层3原意:保护 PC 端已验证的 key 与
- *  定义);两端都无 key(如系统 TTS)→ 保 PC,不让安卓端的本机化配置串台;APP 独有追加。 */
+/** 7-layer merge, layer-3 fix: keyed collections (providers/asrProviders/ttsProviders) do not
+ *  unconditionally keep PC on matching id — default providers share fixed UUIDs with Android.
+ *  On a fresh PC install, default entries have no apiKey, so raw mergeById(PC, APP) would block
+ *  configured mobile keys/models/enabled flags. Rule (same as mergeSearchByType): if id matches
+ *  and APP has apiKey while PC does not, adopt APP; if PC has apiKey (or neither does), keep PC;
+ *  append APP-only entries. */
 export function mergeKeyedCollectionById<T extends { id: string; apiKey?: unknown }>(pcList: T[], appList: T[]): T[] {
   const result = [...pcList];
   const idxById = new Map(result.map((item, i) => [item.id, i] as const));
@@ -106,42 +103,35 @@ export function mergeKeyedCollectionById<T extends { id: string; apiKey?: unknow
       idxById.set(appItem.id, result.length);
       result.push(appItem);
     } else if (String(appItem.apiKey ?? "").trim() && !String(result[idx].apiKey ?? "").trim()) {
-      result[idx] = appItem; // APP 有 key、PC 没有 → 用 APP
+      result[idx] = appItem; // APP has key, PC does not -> use APP
     }
   }
   return result;
 }
 
-/** 全面审查 5-6:导入前 state.json 快照(单份滚动覆盖,与会话库 pre-import.bak 对齐)。
- *  恢复是全量替换语义,误选备份时这是设置/供应商 apiKey/文件账本的唯一本地回退点。
- *  快照失败只告警不阻断导入(尽力而为的安全网,不是前置条件)。 */
+/** Pre-import state.json snapshot (single rolling backup, aligned with conversation DB pre-import.bak).
+ *  Restore is full-replace, so this is the only local fallback for settings/provider keys/file ledger.
+ *  Snapshot failure only warns and does not block import (best-effort safety net). */
 function snapshotStateJsonBeforeImport(): void {
   try {
     if (!existsSync(statePath)) return;
     copyFileSync(statePath, `${statePath}.pre-import.bak`);
-    console.log(`[import] 导入前 state.json 快照已写入 ${statePath}.pre-import.bak`);
+    console.log(`[import] Pre-import state.json snapshot written to ${statePath}.pre-import.bak`);
   } catch (err) {
-    reportError("backup", "warn", "导入前设置快照失败，导入继续但无本地回退点", err, "pre_import_snapshot_failed");
+    reportError("backup", "warn", "Pre-import settings snapshot failed; continuing import without local fallback", err, "pre_import_snapshot_failed");
   }
 }
 
-/** R4-1(P1):恢复路径必须重建迁移标记。pc-backup.json 不导出 appliedMigrations(标记
- *  描述的是本机安装的迁移史,不随备份跨机),normalizeState 重建 state 后标记全部丢失,
- *  下次启动各一次性迁移会按"未迁移"重跑。凡"恢复流程自身已保证其不变式成立"的迁移
- *  在此登记,并在 normalizeState 之前种进 incoming(而非事后补):
- *  - CONVERSATIONS_SQLITE_MIGRATION:finalizeConversationImport 使活库成为会话权威。缺失
- *    则下次启动 migrateConversationsIfNeeded 走方案 B,把 pre-sqlite.bak 化石会话灌回
- *    活库——数月前删掉的会话复活、同 id 会话被旧树覆盖(1.2.6 前入坑的老用户恢复任意
- *    PC 备份即必现)。
- *  - MEMORY_FILE_SPLIT_MIGRATION:记忆已由 memoryStore 接管(replace 语义)。
- *  - FILE_DEDUP_MIGRATION:附件已由恢复流程全新落盘(导出端已按内容去重)。缺失则下次
- *    启动对 files/ 全量同尺寸组 sha256 重扫,GB 级附件目录拖慢启动数十秒(壳 20s 就绪
- *    超时 R1-1 的放大器)。
- *  - PROVIDER_REORDER_MIGRATION:备份里的 providers 顺序就是用户排好的顺序。必须在
- *    normalizeState 之前种入——它见标记缺失会当场重排,事后补写救不回顺序。
- *    (2.0.0-preview-v4 二次重排 PROVIDER_REORDER_MIGRATION_V2 同理。)
- *  新增一次性迁移时必须评估:恢复后其不变式是否成立;成立则登记于此,不成立则保证
- *  该迁移可在恢复后的数据上安全重跑(幂等)。 */
+/** R4-1(P1): Restore paths must rebuild migration markers. pc-backup.json omits appliedMigrations
+ *  (local install history), so normalizeState would lose all markers and re-run one-shot migrations
+ *  on next startup. Register migrations whose invariants are guaranteed by restore and seed them
+ *  into incoming before normalizeState:
+ *  - CONVERSATIONS_SQLITE_MIGRATION: finalizeConversationImport makes the live DB authoritative.
+ *  - MEMORY_FILE_SPLIT_MIGRATION: memories are replaced via memoryStore.
+ *  - FILE_DEDUP_MIGRATION: attachments are freshly written (already content-deduped on export).
+ *  - PROVIDER_REORDER_MIGRATION / V2: backup preserves user provider order; must be seeded before normalizeState.
+ *  When adding a new one-shot migration, either register it here if restore satisfies its invariant
+ *  or ensure it is idempotent on restored data. */
 const RESTORE_GUARANTEED_MIGRATIONS = [
   CONVERSATIONS_SQLITE_MIGRATION,
   MEMORY_FILE_SPLIT_MIGRATION,
@@ -155,12 +145,11 @@ function seedRestoreMigrationMarkers(incoming: Partial<State>): void {
   incoming.appliedMigrations = uniqueStrings([...existing, ...RESTORE_GUARANTEED_MIGRATIONS]);
 }
 
-/** R4-2(P2):恢复是全量替换语义,失败必须回到"什么都没发生"。进入破坏性应用段
- *  (setState / 记忆 replace / 附件 re-link / 活库重灌)之前留存内存快照,失败时回滚
- *  state(structuredClone,含暂存字段与迁移标记)与记忆(exportFlat 快照 replace 回)。
- *  活库无需回滚:恢复流程唯一写点 finalizeConversationImport 的 resetConversationsDbTo
- *  是单事务,中途失败即 SQLite 自动回滚;reset 成功后流程再无可抛点。附件 re-link 已
- *  拷进 files/ 的字节成为孤儿——数据安全优先不回删,同内容再导入会被去重复用。 */
+/** R4-2(P2): Restore is full-replace; on failure, roll back to pre-import state.
+ *  Snapshot in-memory state (structuredClone) and memories (exportFlat) before destructive writes
+ *  and restore both on error. Live DB needs no manual rollback because resetConversationsDbTo runs
+ *  in a single SQLite transaction. Any bytes already copied into files/ are left as orphans for safety
+ *  and will be reused by content dedup on subsequent imports. */
 function captureRestoreRollbackPoint(): (err: unknown) => void {
   const stateSnapshot = structuredClone(state);
   const memorySnapshot = memoryStore.exportFlat();
@@ -171,22 +160,21 @@ function captureRestoreRollbackPoint(): (err: unknown) => void {
       invalidateContextSnapshots();
       saveState();
       broadcastSettings();
-      reportError("backup", "error", "备份恢复失败，已回滚到导入前状态", err, "restore_rolled_back");
+      reportError("backup", "error", "Backup restore failed; rolled back to pre-import state", err, "restore_rolled_back");
     } catch (rollbackErr) {
-      // 回滚自身失败的最后防线:清掉暂存,防止半应用的备份内容被后续 saveState 持久化、
-      // 下次启动被当作待迁移数据灌进活库(R4-2 的事故链)。
+      // Last-resort guard if rollback itself fails: clear staged fields so partially applied
+      // backup data is not persisted by a later saveState and imported on next startup.
       delete state.conversations;
       delete state.pcWorkspaces;
-      reportError("backup", "error", "备份恢复失败且回滚异常，请重启应用并核对设置与记忆", rollbackErr, "restore_rollback_failed");
+      reportError("backup", "error", "Backup restore failed and rollback encountered an error; please restart the app and verify settings and memories", rollbackErr, "restore_rollback_failed");
     }
   };
 }
 
-/** 全面审查 5-1(P0):恢复时新文件 id 的安全下界——绝不重置 nextFileId。
- *  本机现有附件的落盘命名是 filesDir/<id>.<ext>,若恢复从 1 重新分配 id,同 id 同扩展名
- *  的新写入会直接覆写现有附件字节,不可逆。取内存 state(nextFileId 与 files 账本)与
- *  磁盘文件名三者的最大值+1,沿现有 id 空间单调续分配,新写入天然零覆写;被替换掉的旧
- *  附件字节成为孤儿留在磁盘,可人工找回。filesDirPath 参数化供回归测试注入临时目录。 */
+/** 5-1(P0): Safe lower bound for new file IDs during restore — never reset nextFileId.
+ *  Local attachments are stored as filesDir/<id>.<ext>; resetting to 1 would overwrite existing bytes.
+ *  Compute max(state.nextFileId, ledger max id, disk filename max id) + 1 so new IDs stay monotonic.
+ *  filesDirPath is parameterized for regression tests. */
 export function nextFileIdSafeFloor(filesDirPath: string = filesDir): number {
   let floor = 1;
   const live = state as State | undefined;
@@ -201,7 +189,7 @@ export function nextFileIdSafeFloor(filesDirPath: string = filesDir): number {
       const candidate = Number(m[1]) + 1;
       if (Number.isFinite(candidate) && candidate > floor) floor = candidate;
     }
-  } catch { /* filesDir 不存在 → 以内存账本为准 */ }
+  } catch { /* filesDir missing -> rely on in-memory ledger */ }
   return floor;
 }
 
@@ -211,9 +199,9 @@ export function applyBackupPayload(body: { state?: Partial<State>; skills?: unkn
   if (!incoming || typeof incoming !== "object" || !incoming.settings) {
     throw new Error("Invalid backup file");
   }
-  // 收官审查 P0-1 同型守卫:先记录备份里是否显式携带 conversations。normalizeState 会把
-  // 缺失归一化成 [],而 finalize 把"数组存在"当替换基底——缺失若不删除,等于把
-  // settings-only 备份当成"清空全部会话"执行。显式空数组则尊重替换语义。
+  // Guard: record whether backup explicitly carries conversations. normalizeState normalizes
+  // missing to [], and finalize treats an array as a replacement base — without deleting it,
+  // a settings-only backup would wipe all conversations. Explicit [] still replaces.
   const hadConversations = Array.isArray(incoming.conversations);
   snapshotStateJsonBeforeImport();
   const rollbackRestore = captureRestoreRollbackPoint();
@@ -221,9 +209,8 @@ export function applyBackupPayload(body: { state?: Partial<State>; skills?: unkn
     seedRestoreMigrationMarkers(incoming);
     setState(normalizeState(incoming));
     if (!hadConversations) delete state.conversations;
-    // 记忆:整体替换语义(恢复备份 = 回到备份时的状态)。normalizeState 已把 incoming.memories
-    // 解析到 state.memories;交给 memoryStore 接管(replace:先清空再导入),然后从 state 移除。
-    // pending 一并清空(备份不含 pending,恢复即丢弃待确认队列——前端应在恢复前弹警告)。
+    // Memories: full-replace semantics. normalizeState parsed incoming.memories into state.memories;
+    // hand off to memoryStore (replace) and remove from state. Clear pending queue as well.
     const incomingMemories = Array.isArray(state.memories) ? state.memories : [];
     memoryStore.importFlatMemories(incomingMemories, "replace");
     invalidateContextSnapshots();
@@ -232,10 +219,8 @@ export function applyBackupPayload(body: { state?: Partial<State>; skills?: unkn
     importSkills(body.skills);
     if (Array.isArray(body.files)) {
       mkdirSync(filesDir, { recursive: true });
-      // 全面审查 5-1:老 JSON 备份按原 id 写 filesDir/<id>.<ext> 会覆写本机现有同名附件字节
-      // (备份内的 id 空间与本机磁盘既有文件无关)。落盘名加恢复批次前缀保证全新路径;
-      // 元数据 id 不变——/api/files/<id>/content 按 state.files 查 entry.path 提供内容,
-      // 与磁盘文件名解耦,引用不受影响,旧字节零破坏。
+      // Legacy JSON backups writing filesDir/<id>.<ext> could overwrite existing local attachments.
+      // Prefix disk filenames with a restore batch token for a fresh path while keeping metadata IDs intact.
       const restoreStamp = Date.now();
       for (const file of body.files) {
         if (!isRecord(file) || typeof file.data !== "string") continue;
@@ -301,16 +286,14 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
     // Wipe state.files first so we can re-add entries from upload/ with fresh IDs and paths
     // that are valid on THIS machine (the path stored in pc-backup.json points at the source
     // machine's filesystem and would be wrong here).
-    // 全面审查 5-1(P0):nextFileId 沿本机现有 id 空间续分配,绝不重置为 1——否则 re-link
-    // 从 1 起分配 id,写 filesDir/<id>.<ext> 时同 id 同扩展名的本机现有附件字节被直接覆写
-    // (settings-only 降级路径下保留的现有会话,其附件引用随即指向被覆写/悬空的内容)。
+    // Keep nextFileId monotonic across the existing local ID space (never reset to 1) so re-linked
+    // attachments never overwrite existing files on disk.
     snapshotStateJsonBeforeImport();
     rollbackRestore = captureRestoreRollbackPoint();
     const incomingState = { ...(incoming as State), files: [], nextFileId: nextFileIdSafeFloor() } as State;
     seedRestoreMigrationMarkers(incomingState);
     setState(normalizeState(incomingState));
-    // 记忆:整体替换语义(PC 备份恢复)。normalizeState 把 incomingState.memories 解析到
-    // state.memories;交给 memoryStore 接管(replace),然后从 state 移除。
+    // Memories: full-replace semantics (PC backup restore). Hand off normalized memories to memoryStore and remove from state.
     const incomingMemories = Array.isArray(state.memories) ? state.memories : [];
     memoryStore.importFlatMemories(incomingMemories, "replace");
     invalidateContextSnapshots();
@@ -320,17 +303,14 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
     if (Array.isArray(incoming.conversations)) {
       conversationsImported = incoming.conversations.length;
     }
-    // 新格式 pc-backup.json 不含 conversations,会话由 zip 内会话库承载。
-    // 收官审查 P0-1:找不到任何会话库、或读取失败时,必须降级为 settings-only 语义
-    // (delete state.conversations → finalize 不触碰活库)——否则纯 PC 用户(无安卓模板,
-    // 导出 zip 天然无 rikka_hub.db)恢复自己的备份会被 resetConversationsDbTo([]) 清空全部会话。
-    // 显式内联 conversations(老格式,含空数组)仍走替换语义,不进本分支。
+    // New-format pc-backup.json omits conversations; they live in the zip's DB.
+    // If no DB is found or reading fails, degrade to settings-only (delete state.conversations)
+    // so finalize does not touch the live DB. Explicit inline conversations (legacy) still replace.
     if (!Array.isArray(incoming.conversations)) {
       const pcDumpFile = join(extractDir, "pc_conversations.db");
       const dbFile = join(extractDir, "rikka_hub.db");
-      // 备份 2.0:优先读 PC 原生 dump(字段零丢失、与安卓模板解耦);老备份无 dump 时
-      // 回退安卓格式 rikka_hub.db。dump 读取失败不静默回退安卓库——两库内容同源,
-      // dump 坏则 zip 大概率已损坏,宁可 settings-only 降级并明确报错。
+      // Backup 2.0: prefer native PC dump; fall back to Android rikka_hub.db for older backups.
+      // Do not silently fall back if dump reading fails — degrade to settings-only and report.
       if (existsSync(pcDumpFile)) {
         try {
           conversationsImported = importPcConversationsDump(pcDumpFile);
@@ -338,7 +318,7 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
           dbReadError = dumpErr instanceof Error ? dumpErr.message : String(dumpErr);
           report.dbReadError = dbReadError;
           delete state.conversations;
-          reportError("backup", "error", "备份内桌面端会话库读取失败，仅恢复了设置", dumpErr, "pc_db_unreadable");
+          reportError("backup", "error", "Failed to read desktop conversation DB from backup; restored settings only", dumpErr, "pc_db_unreadable");
         }
       } else if (existsSync(dbFile)) {
         try {
@@ -347,23 +327,21 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
           dbReadError = dbErr instanceof Error ? dbErr.message : String(dbErr);
           report.dbReadError = dbReadError;
           delete state.conversations;
-          reportError("backup", "error", "备份内 APP端会话库读取失败，仅恢复了设置", dbErr, "android_db_unreadable");
+          reportError("backup", "error", "Failed to read mobile conversation DB from backup; restored settings only", dbErr, "android_db_unreadable");
         }
       } else {
         delete state.conversations;
-        reportError("backup", "warn", "备份不含会话数据库，仅恢复了设置", undefined, "no_conversation_db");
+        reportError("backup", "warn", "Backup does not contain a conversation database; restored settings only", undefined, "no_conversation_db");
       }
     }
-    // P7:引擎会话状态(压缩记录)在会话行内随库替换一体恢复,jsonl 层已退役——
-    // 旧备份携带的 pi-sessions/ 目录静默忽略(无消费方),启动卫生会清掉本机残留目录。
+    // P7: Engine session state (compaction records) is restored inline with conversation rows;
+    // legacy pi-sessions/ directories in older backups are ignored.
     importSkills((body as { skills?: unknown }).skills);
     importFontsDirIfPresent(extractDir);
     importGlobalAgentsIfPresent(extractDir);
-    // 批5:re-link 改为元数据驱动。旧实现按目录字母序重编号且不改写引用(id>9 时
-    // '10.png'<'2.png',字母序≠id 序),恢复后消息附件/头像/画廊全面错位。现在:每条元数据
-    // 用 backupName(导出端 zip 内实际文件名;老备份无此字段时退回 fileName)定位字节,
-    // 注册新 id 并记录 旧id→新id;导出端内容去重使多条元数据共享同一 backupName,在此
-    // 天然归并为一条。未被元数据认领的 upload/ 文件按未知文件兜底注册,坚持不丢字节。
+    // Metadata-driven re-link: locate bytes by backupName (falling back to fileName for legacy backups),
+    // allocate a new id, and record oldId -> newId. Content-deduped entries sharing a backupName merge naturally.
+    // Unclaimed upload/ files are registered as fallback so no bytes are lost.
     const uploadDir = join(extractDir, "upload");
     const incomingFiles = Array.isArray((incoming as State).files) ? (incoming as State).files : [];
     const oldIdToNewId = new Map<number, number>();
@@ -374,7 +352,7 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
         const newId = state.nextFileId++;
         const ext = extname(entry) || "";
         const targetPath = join(filesDir, `${newId}${ext}`);
-        copyFileSync(srcPath, targetPath); // 5-7:内核级拷贝,>2GiB 不进 JS 堆
+        copyFileSync(srcPath, targetPath); // kernel-level copy so >2GiB files stay off JS heap
         state.files.push({
           id: newId,
           path: targetPath,
@@ -382,8 +360,7 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
           mime: meta?.mime ?? guessMimeFromExt(ext),
           size: meta?.size ?? statSync(srcPath).size,
         });
-        // 1-7:老备份元数据携带的抽取全文落旁车缓存,不进账本;新备份不含此字段,
-        // 恢复后按需后台重抽。
+        // Legacy extracted text in backup metadata goes to sidecar cache, not ledger; new backups omit it and re-extract on demand.
         if (typeof meta?.extractedText === "string" && meta.extractedText) {
           writeExtractedTextSidecar(newId, meta.extractedText);
         }
@@ -395,7 +372,7 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
         if (!meta || typeof meta !== "object") continue;
         const rawName = typeof meta.backupName === "string" && meta.backupName ? meta.backupName : meta.fileName;
         if (typeof rawName !== "string" || !rawName) continue;
-        // 备份文件是外部输入:zip 内文件名不允许路径分隔符/上跳,防路径穿越。
+        // Backup files are untrusted input: disallow path separators and traversal in zip filenames.
         if (rawName.includes("..") || rawName.includes("/") || rawName.includes("\\")) continue;
         const srcPath = join(uploadDir, rawName);
         if (!existsSync(srcPath) || !statSync(srcPath).isFile()) continue;
@@ -412,8 +389,7 @@ function applyPcBackupFromExtractDir(extractDir: string, pcBackupPath: string): 
         registerStaged(entry, undefined);
       }
     }
-    // 引用改写:把恢复进来的会话/设置/画廊里的 /api/files/<旧id>/content 指向新 id。
-    // 旧实现完全不改写,是"恢复后图片错位/丢失"的根因之一(备份 2.0 调查)。
+    // Rewrite /api/files/<oldId>/content references in restored conversations/settings/gallery to new IDs.
     if (oldIdToNewId.size > 0) {
       if (Array.isArray(state.conversations)) {
         state.conversations = rewritePcFileUrlsDeep(
@@ -487,8 +463,7 @@ export function applyAndroidZipBackupFromPath(zipPath: string): { settingsImport
   if (existsSync(pcBackupPath)) {
     return applyPcBackupFromExtractDir(extractDir, pcBackupPath);
   }
-  // R4-2:安卓 zip 合并路径同样覆盖回滚——settings 七层合并/附件注册/会话暂存任一步
-  // 失败都不能留下半合并状态。段体原样抽出为独立函数,行为不变。
+  // R4-2: Android zip merge path is also wrapped in rollback so partial merges are never left behind.
   const rollbackRestore = captureRestoreRollbackPoint();
   try {
     return applyAndroidOriginZipFromExtractDir(extractDir);
@@ -506,49 +481,34 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
   let dbReadError: string | null = null;
   const report = newImportReport();
 
-  // 全面审查 5-6:安卓 zip 路径(settings 合并 + 文件注册 + 可选会话导入)同样先快照。
+  // Snapshot state.json before Android zip merge as well.
   snapshotStateJsonBeforeImport();
 
   const settingsPath = join(extractDir, "settings.json");
   if (existsSync(settingsPath)) {
     try {
       const raw = JSON.parse(readFileSync(settingsPath, "utf-8")) as Record<string, unknown>;
-      // APP→PC 导入的 settings 合并(七层策略,灵活处理):
-      //   1) ...app 基底:APP 全字段进来,含 PC 不认识的 APP 独有字段(customThemes / fastModelId /
-      //      enableSuggestion / webServer* / backupReminderConfig 等),不漏。PC 运行时不读的多余字段
-      //      原样保留,saveState 写回、PC→APP 回导还能用。
-      //   2) 标量配置(默认模型选择 / 各类 prompt / 主题 / 布尔开关):PC 缺失或仍=出厂默认 = 用户没在
-      //      PC 定制 → 采用 APP(APP 是主力端);PC 已定制 → 保 PC。pick() 同时判 null 和 ===。
-      //   3) 含 apiKey 的集合(providers/asr/tts):mergeKeyedCollectionById——同 id 时 PC 已配 key 保 PC,
-      //      PC 无 key 而 APP 有 → 采用 APP 条目(默认供应商两端共享固定 UUID,全新安装若无条件保 PC
-      //      会把手机配好的 key/模型挡在门外,Linux 用户实测“覆盖不完全”),APP 独有条目追加。
-      //      searchServices 单独处理——两端 id 都是随机生成(defaultSettings 用 id()、
-      //      Android 用 Uuid.random()),mergeById 按 id 去重会翻倍,改按 type 去重(见 mergeSearchByType)。
-      //   4) 用户内容集合(assistants/mcpServers/lorebooks/quickMessages/modeInjections/assistantTags):
-      //      mergeById(APP, PC) APP 优先(改名/配置进来),PC 独有追加。id 是 UUID 且两端默认空,撞 id
-      //      极罕见——MCP 凭证在 commonOptions.headers,撞 id 时可能丢 PC token,可接受。
-      //   5) favoriteModels:元素是 model UUID(string)非 {id} 对象,用 Set 去重取并集。
-      //   6) displaySetting / searchCommonOptions:对象 shallow merge,APP 字段进来、PC 独有保留;
-      //      displaySetting.userNickname 非空、userAvatar 非 Dummy 才覆盖;chatFontFamily 永远保 PC
-      //      (APP 是 enum 字符串、PC 是字体名,手机端字体 PC 未必安装)。
-      //   7) webDav/s3:两端结构对齐后,PC 已配置保 PC、PC 空采用 APP(APP 也有此功能)。
-      //      proxy/jwt/port/promptOptimize* 是 PC 独有(Android 无),永远保 PC。
-      // 历史:{...PC,...APP} 浅合并丢 key;Plan B 全 PC 优先把 APP 同 id 助手/MCP/世界书挡在外面;
-      //      三轮分流只覆盖 10 个集合,标量全走 PC 基底→默认模型/提示词/主题/收藏/标签全丢;七层方案补齐
-      //      后又发现 searchServices 两端随机 id 致 mergeById 翻倍、webDav 误判 PC 独有被丢——本轮修正。
+      // APP -> PC settings merge (7-layer strategy):
+      //   1) ...app base: preserves Android-only fields for round-trip export.
+      //   2) Scalars (default models, prompts, theme, booleans): adopt APP if PC is null or factory default; else keep PC.
+      //   3) Keyed collections (providers/asr/tts): mergeKeyedCollectionById (keep PC if keyed, else adopt keyed APP, append APP-only).
+      //      searchServices dedupes by type via mergeSearchByType since IDs are random on both platforms.
+      //   4) User content collections (assistants/mcpServers/lorebooks/quickMessages/modeInjections/assistantTags): APP-first mergeById.
+      //   5) favoriteModels: string UUID set union.
+      //   6) displaySetting / searchCommonOptions: shallow merge; keep PC chatFontFamily.
+      //   7) webDav/s3: keep PC if configured, else adopt APP; PC-only fields (proxy/jwt/port/promptOptimize*) always keep PC.
       const pc = state.settings;
       const app = raw as Record<string, JsonValue>;
       const defaults = defaultSettings();
-      // 标量:APP 有该字段、且 PC 缺失(null)或仍=出厂默认 → 采用 APP;否则保 PC。APP 没该字段时保 PC。
+      // Scalar: adopt APP if present and PC is null or still factory default; otherwise keep PC.
       const pick = (key: string): unknown => {
         const pcVal = (pc as unknown as Record<string, unknown>)[key];
         if (!(key in app)) return pcVal;
         const defVal = (defaults as unknown as Record<string, unknown>)[key];
         return pcVal == null || pcVal === defVal ? app[key] : pcVal;
       };
-      // searchServices 两端 id 都是随机生成(defaultSettings 用 id()、Android 用 Uuid.random()),mergeById
-      // 按 id 去重会把 APP 的全部追加 → 搜索服务翻倍。改按 type 去重:同 type 时 APP 配了 apiKey 而 PC
-      // 对应项没有 → 用 APP(把 key 带过来);否则保 PC;APP 独有 type 追加。无 type 的脏数据当独有项追加。
+      // searchServices uses random IDs on both platforms, so deduplicate by type:
+      // adopt APP if APP has apiKey and PC does not; otherwise keep PC; append APP-only types.
       const mergeSearchByType = (
         pcList: { type?: string; apiKey?: JsonValue; id: string }[],
         appList: { type?: string; apiKey?: JsonValue; id: string }[],
@@ -567,7 +527,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
             typeToIdx.set(t, result.length);
             result.push(appSvc);
           } else if (String(appSvc.apiKey ?? "").trim() && !String(result[idx].apiKey ?? "").trim()) {
-            result[idx] = appSvc; // APP 有 key、PC 没有 → 用 APP
+            result[idx] = appSvc; // APP has key, PC does not -> use APP
           }
         }
         return result;
@@ -576,9 +536,8 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         (Array.isArray(pc.searchServices) ? pc.searchServices : []) as { type?: string; apiKey?: JsonValue; id: string }[],
         (Array.isArray(app.searchServices) ? app.searchServices : []) as { type?: string; apiKey?: JsonValue; id: string }[],
       );
-      // searchServiceSelected 存的是数组下标,合并后顺序变了。PC 段在合并列表前部、顺序不变,故 PC 非默认
-      // 时其索引仍有效直接保;PC=默认(0)= 用户没在 PC 选过 → 采用 APP 选中意图:取 APP 选中服务的 type
-      // 在合并列表重新定位,找不到回退 0(脏数据 / APP 列表为空时兜底)。
+      // searchServiceSelected is an array index. Keep PC index if non-default; if PC is default (0),
+      // relocate APP's selected service type in the merged list (falling back to 0).
       const resolveSearchSelected = (): number => {
         if (pc.searchServiceSelected !== defaults.searchServiceSelected) return pc.searchServiceSelected;
         const appIdx = Number(app.searchServiceSelected);
@@ -588,11 +547,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         const found = mergedSearchServices.findIndex((s) => String(s.type ?? "") === targetType);
         return found >= 0 ? found : 0;
       };
-      // displaySetting 两端字段不同(PC 有 uiFontFamilyCss/chatInputHeight,APP 有 showDateTimeInMessage/
-      // 触觉/通知等)。shallow merge;身份字段 + chatFontFamily 做兜底。APP 的 userAvatar type 可能是
-      // Android FQN(...Avatar.Dummy),rewriteAvatarsInSettings 后续转 PC 短格式,这里同时兜住 FQN 与短格式。
-      // chatFontFamily:APP 是 enum 字符串(DEFAULT/MONOSPACE/CUSTOM)、PC 是字体名,且手机端字体 PC 未必
-      // 安装,类型与可用性都不一致 → 永远保 PC,不接管 APP 值。
+      // displaySetting differs across platforms; shallow merge with identity fallbacks and always keep PC chatFontFamily.
       const pcDisplay = (pc.displaySetting ?? {}) as Record<string, JsonValue>;
       const appDisplay = (app.displaySetting as Record<string, JsonValue> | undefined) ?? {};
       const mergedDisplay: Record<string, JsonValue> = { ...pcDisplay };
@@ -605,17 +560,16 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
             mergedDisplay.userAvatar = v;
           }
         } else if (k === "chatFontFamily") {
-          // 字体两端语义/可用性不同 → 保 PC
+          // Font semantics/availability differ across platforms -> keep PC
         } else {
           mergedDisplay[k] = v;
         }
       }
-      // WebDavConfig 两端结构完全一致(url/username/password/path/items)。PC 已配置(url 非空)= PC 上
-      // 验证过能用且含密钥 → 保 PC;PC 空(url 空)= 用户没在 PC 配过 → 采用 APP 的(主力端配置)。
+      // WebDavConfig matches on both platforms: keep PC if url is configured, else adopt APP.
       const mergedWebDav = String((pc.webDavConfig as unknown as Record<string, JsonValue> | null)?.url ?? "").trim()
         ? pc.webDavConfig
         : (app.webDavConfig ?? pc.webDavConfig);
-      // S3Config 对齐 APP 后两端结构一致。PC 已配置(endpoint 非空)→ 保 PC;PC 空 → 采用 APP。
+      // S3Config matches on both platforms: keep PC if endpoint is configured, else adopt APP.
       const mergedS3 = String((pc.s3Config as unknown as Record<string, JsonValue> | null)?.endpoint ?? "").trim()
         ? pc.s3Config
         : (app.s3Config ?? pc.s3Config);
@@ -626,11 +580,9 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         developerMode: pick("developerMode"),
         enableWebSearch: pick("enableWebSearch"),
         chatModelId: pick("chatModelId"),
-        // 快速模型:APP 2.4.16+ 的 settings 带 fastModelId 直接采;老 APP/老 PC 备份只有
-        // titleModelId/suggestionModelId 时回退迁移(标题优先,其次建议,皆无则由 state-load 兜底 AUTO)。
+        // Fast model: adopt APP 2.4.16+ fastModelId directly, or fall back to titleModelId/suggestionModelId.
         fastModelId: pick("fastModelId") ?? pick("titleModelId") ?? pick("suggestionModelId"),
-        // 快速模型子功能开关:enableSuggestion 是 APP 原生字段(双向互通——手机关过建议,
-        // PC 未定制时采纳 APP);titleGenerationEnabled 是 PC 先行字段,APP 备份没有 → 恒保 PC。
+        // Fast-model feature toggles: adopt APP enableSuggestion when PC is default; always keep PC titleGenerationEnabled.
         enableSuggestion: pick("enableSuggestion"),
         titleGenerationEnabled: pick("titleGenerationEnabled"),
         translateModeId: pick("translateModeId"),
@@ -671,21 +623,18 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         proxyConfig: pc.proxyConfig,
         webServerJwtEnabled: pc.webServerJwtEnabled,
         preferredPort: pc.preferredPort,
-        // workspaceLastPermissionPreset 是 PC-only 字段(工作区新建档位记忆),导入时保 PC 值。
+        // workspaceLastPermissionPreset is PC-only; preserve PC value on import.
         workspaceLastPermissionPreset: pc.workspaceLastPermissionPreset,
         promptOptimizeModelId: pc.promptOptimizeModelId,
         promptOptimizePrompt: pc.promptOptimizePrompt,
-        // keybindings 是 PC-only 字段(APP 无对应),导入时必须保 PC 自定义,否则被 normalizeState 重置为默认。
+        // keybindings is PC-only; preserve PC customizations so normalizeState does not reset them.
         keybindings: pc.keybindings,
-        // memorySettings 同为 PC-only(APP Settings 无此字段),保 PC 设置,否则 normalizeState
-        // 的 M1 推断会覆盖用户的 globalEnabled 选择。
+        // memorySettings is PC-only; preserve PC settings so normalizeState does not override globalEnabled.
         memorySettings: pc.memorySettings,
       } as unknown as State["settings"];
       const adjusted = rewriteAvatarsInSettings(merged, ANDROID_AVATAR_TYPE_TO_PC, "to-pc");
       setState(normalizeState({ ...state, settings: adjusted as State["settings"] }));
-      // Android 导入是合并语义,settings 步骤不触碰会话:normalizeState 会把 undefined
-      // 归一化成 [],若留着它,后续 importAndroidConversations 会误把空数组当合并基底、
-      // settings-only zip 的 finalize 会用 [] 清空用户全部会话(P0)。删掉恢复"无暂存"态。
+      // Android import uses merge semantics; delete normalized [] so finalize does not wipe conversations on settings-only zips.
       delete state.conversations;
       settingsImported = true;
     } catch (err) {
@@ -702,10 +651,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
   const uploadDir = join(extractDir, "upload");
   if (existsSync(uploadDir)) {
     mkdirSync(filesDir, { recursive: true });
-    // 批5 去重:此前每次安卓 zip 导入把 upload/ 全量追加注册(旧条目仍被消息引用,删不得),
-    // 每 PC↔APP 往返一轮附件翻倍(用户实测 4 份 = 两轮)。现按内容 sha256 对照现有文件,
-    // 命中即复用旧 id,只登记 filename→id 映射供 URL 改写。只对尺寸相同的候选计算 hash,
-    // 避免每次导入都全量读一遍 files 目录。
+    // Content dedup: match upload/ files by size + sha256 against existing files and reuse existing IDs.
     const existingBySize = new Map<number, { id: number; path: string }[]>();
     for (const f of state.files) {
       let p = f.path && existsSync(f.path) ? f.path : "";
@@ -721,7 +667,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
       existingBySize.set(size, list);
     }
     const hashCache = new Map<string, string | null>();
-    // 5-7:此前整读字节进内存再哈希/写盘,>2GiB 附件撞 Buffer 上限;改按路径流式哈希+内核级拷贝。
+    // Stream-hash by path + kernel-level copy to handle >2GiB attachments without hitting Buffer limits.
     const findExistingByContent = (size: number, srcPath: string): number | undefined => {
       const candidates = existingBySize.get(size);
       if (!candidates || candidates.length === 0) return undefined;
@@ -768,13 +714,10 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
       filesImported += 1;
     }
     if (dedupedFiles > 0) {
-      console.log(`[import] upload 去重:${dedupedFiles} 个文件与现有内容一致,复用原条目`);
+      console.log(`[import] upload dedup: ${dedupedFiles} file(s) matched existing content and were reused`);
     }
   }
-  // 专题3 H-1(导入侧):settings 里的安卓 file:///…/upload/<name> 引用(助手/用户头像等)
-  // 改写成 PC 形态。此前只改写消息 parts,settings 漏改 → 头像指向安卓私有路径,PC 前端
-  // 永远无法解析(APP→PC"头像丢失"根因)。必须在 upload 注册完成、文件名映射就绪后执行;
-  // fileSchemeOnly 只动 file:// 形态,提示词普通文本不受影响。
+  // Rewrite Android file:///.../upload/<name> references in settings (avatars, etc.) to PC URLs after upload registration.
   if (settingsImported && androidFilenameToPcId.size > 0) {
     state.settings = rewriteAndroidFileUrlsDeep(
       state.settings as unknown as JsonValue,
@@ -844,17 +787,14 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
  * passthroughs, ISO-string timestamps). We do shape-coercion as a defensive pass — bad rows
  * are skipped, not thrown, so a single corrupt node doesn't lose the rest of the history.
  */
-/** 备份 2.0:读 PC 原生会话 dump 进暂存(state.conversations),替换语义。
- *  dump 两表结构与活库一致,loadAllConversationsFromDb 直读;FTS 由 finalize 的
- *  resetConversationsDbTo 统一重建。返回会话数(0 = 备份时确实无会话,仍是替换基底)。 */
+/** Backup 2.0: read native PC conversation dump into staged state.conversations (replace semantics).
+ *  FTS is rebuilt by finalize's resetConversationsDbTo. Returns conversation count. */
 function importPcConversationsDump(dumpPath: string): number {
   const db = new Database(dumpPath, { readonly: true });
   try {
     const conversations = loadAllConversationsFromDb(db);
     state.conversations = conversations;
-    // B6-①a(format 2):pc_workspace 随行带回——PC→PC 恢复后工作区实体(权限档/信任态/类型)
-    // 一并回来,不再悬空。按表存在性探测(不读 pc_dump_meta.format),老 dump(format 1,无该表)
-    // 跳过、现有工作区原样保留。暂存 state.pcWorkspaces 由 finalize 随会话同事务重灌。
+    // Format 2: restore pc_workspace rows alongside conversations if the table exists; legacy format 1 dumps skip it.
     const hasWorkspaceTable = db.query(
       "SELECT name FROM sqlite_master WHERE type='table' AND name='pc_workspace'",
     ).get();
@@ -863,12 +803,11 @@ function importPcConversationsDump(dumpPath: string): number {
     }
     return conversations.length;
   } finally {
-    try { db.close(); } catch { /* best-effort:句柄随 GC 释放 */ }
+    try { db.close(); } catch { /* best-effort: handle released on GC */ }
   }
 }
 
-/** 安卓对齐批6:安卓 2.4.2 起备份 zip 含 fonts/(自定义聊天字体)。PC 不消费,只作忠实
- *  透传:导入落到 dataDir/fonts,导出原样打包,保证 APP→PC→APP 往返不丢。失败仅告警。 */
+/** Android 2.4.2+ backups include fonts/ (custom chat fonts). Pass through to dataDir/fonts for round-trip export. */
 function importFontsDirIfPresent(extractDir: string): void {
   const src = join(extractDir, "fonts");
   if (!existsSync(src)) return;
@@ -876,16 +815,13 @@ function importFontsDirIfPresent(extractDir: string): void {
     const dest = join(dataDir, "fonts");
     mkdirSync(dest, { recursive: true });
     const copied = copyDirRecursive(src, dest);
-    console.log(`[import] fonts/ 透传 ${copied} 个文件`);
+    console.log(`[import] fonts/ pass-through copied ${copied} file(s)`);
   } catch (err) {
-    console.warn("[import] fonts/ 透传失败(不影响其他数据)", err);
+    console.warn("[import] fonts/ pass-through failed (other data unaffected)", err);
   }
 }
 
-/** 全局工作区指引(pc-data/ 直系上下文件,引擎中立)恢复:PC→PC 备份顶层只有
- *  导出端搬进去的四个候选名文件。候选序与导出端一致,首命中即恢复——多文件并存时
- *  恢复运行时会实际加载的那个(AGENTS.md 优先),与读取语义对齐,不复制被遮蔽的
- *  次选。安卓 zip 无这些文件,自然跳过。 */
+/** Restore global workspace instructions (engine-neutral) using the same candidate precedence as export (AGENTS.md first). */
 function importGlobalAgentsIfPresent(extractDir: string): void {
   const candidates = ["AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
   for (const name of candidates) {
@@ -893,9 +829,9 @@ function importGlobalAgentsIfPresent(extractDir: string): void {
     try {
       if (!statSync(src).isFile()) continue;
       copyFileSync(src, join(dataDir, name));
-      console.log(`[import] 全局工作区指引已恢复: ${name}`);
+      console.log(`[import] Restored global workspace instructions: ${name}`);
       return;
-    } catch { /* 不存在/复制失败 → 试下一个候选 */ }
+    } catch { /* missing or copy failed -> try next candidate */ }
   }
 }
 
@@ -922,17 +858,14 @@ function importAndroidConversations(extractDir: string, dbPath: string, androidF
     const nodeStmt = db.query("SELECT * FROM message_node WHERE conversation_id = ? ORDER BY node_index ASC");
 
     let imported = 0;
-    // DB-first + B1:合并基底二选一——PC zip 恢复路径已把备份会话放进 state.conversations
-    // 暂存(替换语义,基底=备份内容);无暂存(Android zip 合并路径)则「逐会话流式合并」:
-    // 只读现有会话的元数据(轻量)定序,会话节点按需逐会话从活库瞬时读、用完即放,绝不把
-    // 全量会话文本一次性堆进内存(海量大库的「超级大导入」爆点正是这里,附件本就流式)。
+    // DB-first + B1: if state.conversations is staged (PC zip restore), use it as replacement base;
+    // otherwise (Android zip merge) stream-merge per conversation using lightweight metadata to avoid loading all nodes into RAM.
     const mergeDb = getConversationsDb();
     const hasStaging = Array.isArray(state.conversations);
     const stagingList = hasStaging ? (state.conversations as Conversation[]) : null;
     const stagingIndexById = new Map<string, number>();
     stagingList?.forEach((conv, i) => stagingIndexById.set(conv.id, i));
-    // 合并路径的现有会话按 updateAt 倒序当基底槽位(与旧全量方案的最终排序一致);
-    // 命中备份的现有会话按需补节点并原位标记,保证「备份覆盖同 id」语义不变。
+    // Order existing conversations by updateAt desc as base slots; overwrite matching IDs in place.
     const liveMetas = hasStaging ? [] : mergeDb ? listAllConversationMetas(mergeDb) : [];
     liveMetas.sort((a, b) => b.updateAt - a.updateAt);
     const liveIndexById = new Map<string, number>();
@@ -954,7 +887,7 @@ function importAndroidConversations(extractDir: string, dbPath: string, androidF
           const decoded = JSON.parse(rawMessages);
           if (Array.isArray(decoded)) parsed = decoded;
         } catch {
-          // B2:坏节点 JSON 此前静默吞成 [](该节点消息无声丢)。升级为可见计数。
+          // B2: count unreadable node JSON instead of silently dropping it.
           parsed = [];
           report.messageNodesUnreadable += 1;
         }
@@ -980,7 +913,7 @@ function importAndroidConversations(extractDir: string, dbPath: string, androidF
         if (Array.isArray(decoded)) chatSuggestions = decoded.filter((x): x is string => typeof x === "string");
       } catch { /* keep empty */ }
 
-      // 专题9:安卓会话级注入绑定列(mode_injection_ids/lorebook_ids,JSON 数组字符串)。
+      // Android per-conversation injection binding columns (mode_injection_ids/lorebook_ids, JSON array strings).
       const parseIdArray = (value: unknown): string[] => {
         try {
           const decoded = JSON.parse(typeof value === "string" && value ? value : "[]");
@@ -1005,16 +938,15 @@ function importAndroidConversations(extractDir: string, dbPath: string, androidF
 
       const existingIdx = stagingIndexById.get(conv.id) ?? liveIndexById.get(conv.id);
       if (existingIdx !== undefined) {
-        merged[existingIdx] = conv; // 同 id 覆盖(二次导入幂等),保持基底槽位
+        merged[existingIdx] = conv; // overwrite matching id in place (idempotent re-import)
         if (!hasStaging) overwrittenLiveIndex.add(existingIdx);
       } else {
-        merged.push(conv); // 备份独有条目追加,末尾统一按 updateAt 倒序归位
+        merged.push(conv); // append backup-only entry; sorted by updateAt desc at the end
       }
       imported += 1;
     }
 
-    // 合并路径:把按需补读节点的现有会话(元数据槽位,内容被覆盖的跳过)回填进结果,
-    // 然后整体按 updateAt 倒序——与旧「全量 existingById → Array.from → sort」逐元素等价。
+    // Backfill untouched existing conversations on demand and sort by updateAt desc.
     if (!hasStaging) {
       for (let i = 0; i < liveMetas.length; i++) {
         if (overwrittenLiveIndex.has(i)) continue;
@@ -1026,11 +958,8 @@ function importAndroidConversations(extractDir: string, dbPath: string, androidF
     // recent first" order alongside any PC-side conversations the user already had.
     state.conversations = merged;
 
-    // 助手记忆:Android 存在同库的 MemoryEntity 表(字段 id / assistant_id / content,无时间戳)。
-    // 按 (assistantId, content) 去重 merge 进 memoryStore——PC 已有的相同内容不重复导入;
-    // Android 的 Int 自增 id 和 PC 的 id 空间不一致,memoryStore 统一重新分配。global 记忆的
-    // assistant_id 两端都是 "__global__"。MemoryEntity 不存在(老版本 APP / 空库)时查询抛错,
-    // 静默跳过。语义为"合并"(迁移场景,不覆盖 PC 已有记忆),区别于备份恢复的"替换"。
+    // Assistant memories: merge Android MemoryEntity rows into memoryStore deduped by (assistantId, content).
+    // Silently skip if MemoryEntity table does not exist (older APP or empty DB).
     try {
       const memoryRows = db.query("SELECT assistant_id, content FROM MemoryEntity").all() as Record<string, unknown>[];
       const flat: AssistantMemory[] = memoryRows.map((row) => ({
@@ -1077,28 +1006,25 @@ function normalizeAndroidMessage(raw: unknown): Message | null {
   };
 }
 
-/** 导入备份收尾:中止所有流 + 清脏 + 重灌活库为暂存的 state.conversations,然后清空
- *  暂存与 working set。中止所有流 + 清脏防竞态(流式中导入备份:否则流式循环会继续
- *  upsert 旧节点进刚重灌的活库);清空 working set 防陈旧实例(导入前 checkout 的实例
- *  数据已作废,读到旧数据比读到空更危险)。 */
+/** Finalize backup import: abort all streams, clear dirty state, reset live DB from staged
+ *  state.conversations, and clear staged fields and working set to prevent stale writes/reads. */
 function finalizeConversationImport(): void {
-  // 中止所有流(手动,不走 abortConversationGeneration 以免它 persist——马上要全量重灌)
+  // Abort all streams manually without persisting since the live DB is about to be replaced
   for (const conversationId of Array.from(generating.keys())) {
     generating.get(conversationId)?.abort();
   }
   generating.clear();
   clearConvDirtyState();
-  // 有暂存才重灌:PC 备份恢复(替换语义,含"备份无会话→清空")与 Android 库合并都会建立
-  // 暂存;settings-only Android zip 无暂存,不触碰活库现有会话。
+  // Only reset live DB when staged conversations exist (settings-only Android zips leave live DB untouched).
   if (Array.isArray(state.conversations)) {
     snapshotConversationsDbBeforeImport();
-    // B6-①a:工作区(dump format 2)随会话同事务重灌,保持"会话+其绑定工作区"原子替换。
+    // Reset workspaces (dump format 2) in the same transaction as conversations.
     resetConversationsDbTo(state.conversations, state.pcWorkspaces);
-    delete state.conversations; // 中转字段用完即清(State 类型注释有角色说明)
+    delete state.conversations; // clear transient staging field after use
     delete state.pcWorkspaces;
   }
   clearWorkingSet();
-  // R2-4:待发节点广播挂着旧实例引用,定时器触发会把导入前的陈旧帧广播出去,整表清空。
+  // R2-4: clear pending node broadcasts so pre-import stale frames are not emitted.
   clearAllPendingBroadcasts();
 }
 
@@ -1130,17 +1056,16 @@ export async function streamResponseToTempAndRestore(response: Response, fileNam
         downloaded += value.length;
         if (totalSize > 0) {
           const pct = Math.round(downloaded / totalSize * 100);
-          onProgress?.(`正在下载 (${pct}%)`, pct);
+          onProgress?.(`Downloading (${pct}%)`, pct);
         }
       }
     } finally {
       await writer.end();
     }
-    onProgress?.("正在导入数据...");
+    onProgress?.("Importing data...");
     const magic = new Uint8Array(await Bun.file(onDiskPath).slice(0, 4).arrayBuffer());
     const isZip = magic.length >= 4 && magic[0] === 0x50 && magic[1] === 0x4B && magic[2] === 0x03 && magic[3] === 0x04;
-    // B2:云端恢复把结构化降级报告存进 settings.lastRestoreReport,经设置 SSE 推到前端——
-    // 流式恢复的「成功但跳过/降级了 N 项」不再只留在控制台。error 级失败仍走 onProgress 即时提示。
+    // B2: Persist structured degradation report to settings.lastRestoreReport for SSE push to UI.
     let report = newImportReport();
     let restoreSource = "";
     if (isZip) {

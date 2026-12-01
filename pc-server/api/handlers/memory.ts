@@ -1,5 +1,5 @@
-// api/handlers/memory.ts — 记忆路由（pending、global、batch、settings/memory-settings;推送走 /api/events）
-// 纪律：纯搬迁自 server.ts routeApi()；记忆域契约（MemorySnapshot、pending 队列）冻结。
+// api/handlers/memory.ts — Memory routes (pending, global, batch, settings/memory-settings; pushes via /api/events)
+// Rule: moved verbatim from server.ts routeApi(); memory domain contract (MemorySnapshot, pending queue) is frozen.
 
 import { saveState, state } from "../../persistence/json-store";
 import { memoryStore } from "../../memory/index";
@@ -9,12 +9,12 @@ import { invalidateContextSnapshots } from "../../inference-engine/context-snaps
 import { updateSettings } from "../../app-config";
 
 export async function handleMemoryRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
-  // ===== memory 路由(1.3.2)=====
-  // 记忆快照推送已并入 /api/events 通道(memory 事件)。
+  // ===== memory routes (1.3.2) =====
+  // Memory snapshot pushes are merged into the /api/events channel (memory event).
   if (path === "memory/pending" && request.method === "GET") {
     return json({ pending: memoryStore.getPending() });
   }
-  // batch 必须在 :pendingId regex 之前(否则 "batch" 会被当 pendingId 匹配)
+  // batch must precede the :pendingId regex (otherwise "batch" matches as a pendingId)
   if (path === "memory/pending/batch" && request.method === "POST") {
     const body = await readJson<{ items?: Array<{ pendingId: string; action: "global" | "assistant" | "discard"; content?: string }> }>(request);
     if (!Array.isArray(body?.items)) return error("items array is required", 400);
@@ -47,8 +47,8 @@ export async function handleMemoryRoutes(request: Request, _url: URL, path: stri
     if (ws === "ask" || ws === "always_assistant" || ws === "always_global" || ws === "readonly") {
       ms.writeStrategy = ws;
     }
-    // M3 矛盾组合防御:globalEnabled=false 时 always_global 无意义 → 降级 ask(前端 UI 也 disable,
-    // 此处服务端兜底防绕过)
+    // M3 conflicting-option guard: always_global is meaningless when globalEnabled=false -> downgrade to ask
+    // (disabled in UI as well; server-side fallback prevents bypass)
     if (!ms.globalEnabled && ms.writeStrategy === "always_global") {
       ms.writeStrategy = "ask";
     }
@@ -58,8 +58,8 @@ export async function handleMemoryRoutes(request: Request, _url: URL, path: stri
     broadcastMemoryUpdate();
     return json({ status: "ok", memorySettings: ms });
   }
-  // ===== 记忆 CRUD(阶段 4 UI 用)=====
-  // 全局记忆:GET 列表 / POST 新增或编辑{id,content} / DELETE :id
+  // ===== Memory CRUD (Phase 4 UI) =====
+  // Global memory: GET list / POST create or edit {id,content} / DELETE :id
   if (path === "memory/global" && request.method === "GET") {
     return json({ memories: memoryStore.getGlobalMemories() });
   }
@@ -84,7 +84,7 @@ export async function handleMemoryRoutes(request: Request, _url: URL, path: stri
       return json({ status: "deleted" });
     }
   }
-  // 助手记忆:GET :assistantId 列表 / POST :assistantId 新增或编辑 / DELETE :assistantId/:id
+  // Assistant memory: GET :assistantId list / POST :assistantId create or edit / DELETE :assistantId/:id
   {
     const m = path.match(/^memory\/assistant\/([^/]+)$/);
     if (m && request.method === "GET") {
@@ -113,7 +113,7 @@ export async function handleMemoryRoutes(request: Request, _url: URL, path: stri
       return json({ status: "deleted" });
     }
   }
-  // 批量编辑(整体替换,带 schema 校验 + .bak 备份,§9.3)。校验失败返回 400,不落盘。
+  // Batch edit (full replace with schema validation + .bak backup, §9.3). Returns 400 on validation failure without persisting.
   if (path === "memory/batch/global" && request.method === "POST") {
     const body = await readJson<{ memories?: unknown }>(request);
     try {

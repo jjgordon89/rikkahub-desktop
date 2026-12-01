@@ -1,7 +1,7 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/write.ts(v0.83.0)。schema/description/execute
-// 逐字保留(mkdir 自动建父目录、字节数回执、mutation queue 内查 abort 的不变量);
-// TUI 渲染弃用。schema 从 TypeBox 转写为等价 OpenAI JSON Schema(字段/描述原文)。
+// Source: packages/coding-agent/src/core/tools/write.ts (v0.83.0). schema/description/execute
+// preserved verbatim (auto mkdir parent dirs, byte count receipt, abort check inside mutation queue);
+// TUI rendering dropped. Schema ported from TypeBox to equivalent OpenAI JSON Schema.
 
 import { mkdir as fsMkdir, writeFile as fsWriteFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -16,7 +16,7 @@ export interface WriteToolInput {
 
 /**
  * Pluggable operations for the write tool.
- * PC:边界校验层(M1-3)从这里注入。
+ * PC: boundary validation layer (M1-3) is injected here.
  */
 export interface WriteOperations {
   /** Write content to a file */

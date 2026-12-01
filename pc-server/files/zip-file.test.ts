@@ -1,6 +1,6 @@
-// zip-file.test.ts — 随机访问 zip 读取器 + 文档解析器(安卓对齐改造)回归
-// 用手工构造的合法 zip(store/deflate 混合)验证:中央目录解析、按需解压、
-// 以及 DOCX/PPTX/EPUB 解析器只依赖各自需要的条目。
+// zip-file.test.ts — Random-access zip reader + document parser (Android-aligned) regression tests.
+// Uses hand-built valid zips (mixed store/deflate) to verify central directory parsing,
+// on-demand decompression, and that DOCX/PPTX/EPUB parsers only read required entries.
 
 import { describe, expect, test, afterAll } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -12,7 +12,7 @@ import { extractDocxText, extractEpubText, extractPptxText } from "./index";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "zipfile-test-"));
 afterAll(() => {
-  try { rmSync(tempRoot, { recursive: true, force: true }); } catch { /* Windows 句柄延迟 */ }
+  try { rmSync(tempRoot, { recursive: true, force: true }); } catch { /* Windows handle release delay */ }
 });
 
 type TestEntry = { name: string; data: Buffer | string; method?: 0 | 8; corrupt?: boolean };
@@ -26,7 +26,7 @@ function buildZip(entries: TestEntry[]): Buffer {
     const raw = Buffer.isBuffer(e.data) ? e.data : Buffer.from(e.data, "utf8");
     const method = e.method ?? 8;
     let packed = method === 8 ? deflateRawSync(raw) : raw;
-    if (e.corrupt) packed = Buffer.from(packed.map((b) => b ^ 0xa5)); // 故意破坏压缩流
+    if (e.corrupt) packed = Buffer.from(packed.map((b) => b ^ 0xa5)); // Intentionally corrupt the compressed stream
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
@@ -64,7 +64,7 @@ function writeZip(name: string, entries: TestEntry[]): string {
 }
 
 describe("ZipFileReader", () => {
-  test("中央目录解析:store/deflate 条目按需读取,目录条目跳过", () => {
+  test("central directory parsing: reads store/deflate entries on demand and skips directory entries", () => {
     const big = "x".repeat(200_000);
     const p = writeZip("basic.zip", [
       { name: "dir/", data: "", method: 0 },
@@ -82,7 +82,7 @@ describe("ZipFileReader", () => {
     });
   });
 
-  test("损坏的单个条目返回 null,不影响其他条目", () => {
+  test("corrupted single entry returns null without affecting other entries", () => {
     const p = writeZip("corrupt.zip", [
       { name: "good.txt", data: "ok" },
       { name: "bad.bin", data: "should fail", corrupt: true },
@@ -93,15 +93,15 @@ describe("ZipFileReader", () => {
     });
   });
 
-  test("非 zip 文件抛错", () => {
+  test("throws on non-zip files", () => {
     const p = join(tempRoot, "not-a.zip");
     writeFileSync(p, "just text, no EOCD");
     expect(() => new ZipFileReader(p)).toThrow();
   });
 });
 
-describe("文档解析器(只解需要的条目)", () => {
-  test("DOCX:只读 word/document.xml,损坏的媒体条目不影响", () => {
+describe("document parsers (decompress only required entries)", () => {
+  test("DOCX: reads only word/document.xml; corrupted media entries do not interfere", () => {
     const docXml = `<w:document><w:body><w:p><w:r><w:t>Hello Docx</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p></w:body></w:document>`;
     const p = writeZip("t.docx", [
       { name: "word/media/huge.bin", data: Buffer.alloc(50_000, 7), corrupt: true },
@@ -112,7 +112,7 @@ describe("文档解析器(只解需要的条目)", () => {
     expect(text).toContain("# Title");
   });
 
-  test("PPTX:slide 数字序 + 备注,媒体条目不解压", async () => {
+  test("PPTX: numeric slide order + notes, skips decompressing media entries", async () => {
     const slide = (s: string) =>
       `<p:sld><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>${s}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
     const notes = `<p:notes><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>My note</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`;
@@ -132,7 +132,7 @@ describe("文档解析器(只解需要的条目)", () => {
     expect(text).toContain("My note");
   });
 
-  test("EPUB:container→OPF→spine 章节顺序,封面图不解压", async () => {
+  test("EPUB: container->OPF->spine chapter order, skips decompressing cover image", async () => {
     const container = `<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`;
     const opf = `<package><manifest><item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="cover" href="cover.png" media-type="image/png"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>`;
     const ch = (s: string) => `<html><body><h1>${s}</h1><p>Body of ${s}</p></body></html>`;
@@ -150,7 +150,7 @@ describe("文档解析器(只解需要的条目)", () => {
     expect(text.indexOf("First")).toBeLessThan(text.indexOf("Second"));
   });
 
-  test("EPUB 无 container.xml 时走文件名序兜底", async () => {
+  test("EPUB falls back to filename order when container.xml is missing", async () => {
     const p = writeZip("fallback.epub", [
       { name: "b.xhtml", data: "<html><body><p>Beta</p></body></html>" },
       { name: "a.xhtml", data: "<html><body><p>Alpha</p></body></html>" },

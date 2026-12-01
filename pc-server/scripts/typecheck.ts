@@ -1,13 +1,13 @@
-// 类型检查唯一入口(bun run typecheck)。
+// Single entry point for typechecking (bun run typecheck).
 //
-// 背景:pc-server 直接 import vendored pi 源码,tsc 单程序会把 pi 全图拉进来,
-// 用我们更严的 flags(noUnusedLocals 等)复检 pi 内部代码,产生与我们无关的噪音
-// (pi 补丁纪律:仅允许带 [RIKKAHUB PATCH] 标记的功能补丁,禁止为消音改它的源码;
-// 其内部质量由上游 CI 以自家 tsconfig 把关;完整升级/重建流程见根目录 CLAUDE.md
-// 的"pi vendor 维护手册"节)。
-// 因此:滤除位于 pi/ 内部文件上的诊断,只对"我们侧文件 + 我们对 pi 的使用"负责——
-// 我们侧任何诊断(含调用 pi API 的类型错误)照常失败。改动 pi 内文件后,须裸跑
-// bunx tsc 人工核对该文件无新增诊断(过滤会吞掉补丁自身的类型错误)。
+// Background: pc-server imports vendored pi source directly, so a single tsc program pulls in the entire pi graph
+// and re-checks pi internals with our stricter flags (noUnusedLocals, etc.), creating unrelated noise
+// (pi patch rule: only functional patches marked [RIKKAHUB PATCH] are allowed; never edit its source just to silence warnings;
+// its internal quality is gated by upstream CI with its own tsconfig; see root CLAUDE.md
+// section "pi vendor maintenance guide" for the full upgrade/rebuild process).
+// Therefore: filter out diagnostics inside pi/ files and only enforce our own files + our usage of pi —
+// any diagnostic on our side (including type errors calling pi APIs) still fails. After editing pi files, run
+// bare `bunx tsc` manually to verify no new diagnostics in that file (filtering would hide type errors in the patch itself).
 import { join } from "node:path";
 
 const pcServerDir = join(import.meta.dir, "..");
@@ -40,12 +40,12 @@ for (const line of output.split(/\r?\n/)) {
 		keptLines.push(line);
 		continue;
 	}
-	// 缩进行是上一条诊断的补充说明,跟随上一条的去留。
+	// Indented lines are continuation details for the previous diagnostic and follow its keep/drop decision.
 	if (droppingContinuation && (line.startsWith(" ") || line.startsWith("\t"))) continue;
 	droppingContinuation = false;
 	if (line.trim() !== "") keptLines.push(line);
 }
 
 if (keptLines.length > 0) console.log(keptLines.join("\n"));
-console.log(`[typecheck] 我们侧错误: ${keptErrorCount} | 已滤除 pi 内部诊断: ${droppedCount}`);
+console.log(`[typecheck] Our errors: ${keptErrorCount} | Filtered pi internal diagnostics: ${droppedCount}`);
 process.exit(keptErrorCount > 0 ? 1 : 0);

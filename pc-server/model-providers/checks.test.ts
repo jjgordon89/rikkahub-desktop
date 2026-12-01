@@ -1,5 +1,4 @@
-// checks 单测:endpointFor/modelsEndpointFor URL 拼接矩阵(A:claude 归一化,与 pi
-// piBaseUrlFor 同款规则)与 upstreamHttpError 报文(B:404 形态诊断)。
+// Unit tests for checks: endpointFor/modelsEndpointFor URL building and upstreamHttpError formatting.
 import { describe, expect, it } from "bun:test";
 
 import { upstreamHttpError } from "../inference-engine/providers";
@@ -12,8 +11,8 @@ function make(input: Parameters<typeof provider>[0]) {
   return provider({ apiKey: "sk-test", ...input });
 }
 
-describe("fetchProviderModels:订阅供应商走随包目录,不打上游 /models", () => {
-  it("Kimi Code(未登录也一样)直接返回捆绑目录,零网络;既有 id 按 modelId 保留", async () => {
+describe("fetchProviderModels: subscription providers", () => {
+  it("Kimi Code returns bundled catalog without network and preserves existing ids", async () => {
     const originalFetch = globalThis.fetch;
     let networkCalls = 0;
     globalThis.fetch = (async () => {
@@ -40,7 +39,7 @@ describe("fetchProviderModels:订阅供应商走随包目录,不打上游 /model
     }
   });
 
-  it("Codex: 未登录时提示先登录账号", async () => {
+  it("Codex: prompts to sign in when logged out", async () => {
     const codex = make({
       id: "7ce7e322-b995-4b0c-9d48-42e08dcfcdda",
       name: "Codex",
@@ -49,10 +48,10 @@ describe("fetchProviderModels:订阅供应商走随包目录,不打上游 /model
       apiKey: "",
       authMode: "oauth",
     });
-    expect(fetchProviderModels(codex)).rejects.toThrow("请先在上方点击「+ Add ChatGPT Account」登录账号");
+    expect(fetchProviderModels(codex)).rejects.toThrow("+ Add ChatGPT Account");
   });
 
-  it("Codex: 已登录时动态调用上游 /models 接口拉取最新模型", async () => {
+  it("Codex: fetches latest models from upstream /models when signed in", async () => {
     const originalFetch = globalThis.fetch;
     const origList = codexAccountRepository.listAccounts.bind(codexAccountRepository);
     const origAcquire = codexAccountRepository.acquireAccount.bind(codexAccountRepository);
@@ -99,7 +98,7 @@ describe("fetchProviderModels:订阅供应商走随包目录,不打上游 /model
     }
   });
 
-  it("Gemini OAuth: 已登录时动态调用上游 fetchAvailableModels 接口拉取最新模型", async () => {
+  it("Gemini OAuth: fetches latest models from upstream fetchAvailableModels when signed in", async () => {
     const originalFetch = globalThis.fetch;
     const origList = geminiAccountRepository.listAccounts.bind(geminiAccountRepository);
     const origAcquire = geminiAccountRepository.acquireAccount.bind(geminiAccountRepository);
@@ -149,8 +148,8 @@ describe("fetchProviderModels:订阅供应商走随包目录,不打上游 /model
   });
 });
 
-describe("endpointFor URL 拼接", () => {
-  it("claude 归一化(A):剥尾部 /v1 拼 /v1/messages,带不带 /v1、尾斜杠、中转深路径都收敛到同一形态", () => {
+describe("endpointFor URL construction", () => {
+  it("claude normalization: strips trailing /v1 and appends /v1/messages consistently", () => {
     for (const baseUrl of [
       "https://api.anthropic.com/v1",
       "https://api.anthropic.com",
@@ -161,7 +160,7 @@ describe("endpointFor URL 拼接", () => {
         "https://api.anthropic.com/v1/messages",
       );
     }
-    // 中转深路径:claude 兼容端点同样是 /v1/messages 后缀,两种填法等价。
+    // Proxy deep path: both forms converge to /v1/messages.
     for (const baseUrl of ["https://relay.example.com/claude/v1", "https://relay.example.com/claude"]) {
       expect(endpointFor(make({ id: "c", name: "C", baseUrl, type: "claude" }))).toBe(
         "https://relay.example.com/claude/v1/messages",
@@ -169,14 +168,14 @@ describe("endpointFor URL 拼接", () => {
     }
   });
 
-  it("openai/google 拼接不受 A 影响(行为回归锁)", () => {
+  it("openai/google URL building is unaffected by claude normalization", () => {
     expect(endpointFor(make({ id: "o", name: "O", baseUrl: "https://api.openai.com/v1" }))).toBe(
       "https://api.openai.com/v1/chat/completions",
     );
     expect(
       endpointFor(make({ id: "o2", name: "O", baseUrl: "https://api.openai.com/v1", useResponseApi: true })),
     ).toBe("https://api.openai.com/v1/responses");
-    // §2.3 responsesPath:自定义路径生效(Azure/网关非标准 Responses 端点);空白回落 /responses。
+    // Custom responsesPath applies; blank falls back to /responses.
     expect(
       endpointFor(
         make({
@@ -196,8 +195,7 @@ describe("endpointFor URL 拼接", () => {
         make({ id: "o3", name: "O", baseUrl: "https://x.example.com", chatCompletionsPath: "/api/chat" }),
       ),
     ).toBe("https://x.example.com/api/chat");
-    // baseUrlOverride:订阅供应商凭据派生的 baseUrl 接力(Copilot 企业域名/proxy-ep)。
-    // 空白 override 回落预设 baseUrl。
+    // baseUrlOverride relays credential-derived baseUrl; blank falls back to preset baseUrl.
     expect(endpointFor(make({ id: "cp", name: "C", baseUrl: "https://api.individual.githubcopilot.com" }), "https://company.ghe.com")).toBe(
       "https://company.ghe.com/chat/completions",
     );
@@ -213,8 +211,8 @@ describe("endpointFor URL 拼接", () => {
   });
 });
 
-describe("modelsEndpointFor URL 拼接", () => {
-  it("claude 归一化(A):剥尾部 /v1 拼 /v1/models;openai/google 不受影响", () => {
+describe("modelsEndpointFor URL construction", () => {
+  it("claude normalization strips trailing /v1 and appends /v1/models; openai/google unaffected", () => {
     for (const baseUrl of ["https://api.anthropic.com/v1", "https://api.anthropic.com"]) {
       expect(modelsEndpointFor(make({ id: "c", name: "C", baseUrl, type: "claude" }))).toBe(
         "https://api.anthropic.com/v1/models",
@@ -229,21 +227,21 @@ describe("modelsEndpointFor URL 拼接", () => {
   });
 });
 
-describe("upstreamHttpError 报文(B:404 形态诊断)", () => {
+describe("upstreamHttpError formatting (404 URL diagnostics)", () => {
   const p = make({ id: "e", name: "Anthropic", baseUrl: "https://api.anthropic.com", type: "claude" });
 
-  it("404:报文带最终请求 URL 与 Base URL 形态提示(正文常为 HTML/空串,URL 才是线索)", () => {
+  it("404: includes final request URL and Base URL hint", () => {
     const err = upstreamHttpError(p, "https://api.anthropic.com/messages", 404, "<html>Not Found</html>");
     expect(err.message).toContain("Anthropic 404");
     expect(err.message).toContain("https://api.anthropic.com/messages");
     expect(err.message).toContain("Base URL");
     expect(err.message).toContain("<html>Not Found</html>");
-    // 空正文不产生悬空换行。
+    // Empty body produces no trailing newline.
     const bare = upstreamHttpError(p, "https://x/v1/messages", 404, "");
     expect(bare.message.endsWith("\n")).toBe(false);
   });
 
-  it("非 404:保持原样拼接(厂商正文自带解释,不加多余提示);正文截断 500 字符", () => {
+  it("non-404: keeps vendor body as-is and truncates at 500 chars", () => {
     const err = upstreamHttpError(p, "https://api.anthropic.com/v1/messages", 429, "rate limited");
     expect(err.message).toBe("Anthropic 429: rate limited");
     expect(err.message).not.toContain("Base URL");
@@ -252,25 +250,23 @@ describe("upstreamHttpError 报文(B:404 形态诊断)", () => {
   });
 });
 
-describe("订阅供应商凭据解析(headersForProvider)", () => {
-  it("apiKey 供应商走原 providerHeaders,行为不变", () => {
+describe("subscription provider credential resolution (headersForProvider)", () => {
+  it("apiKey provider uses providerHeaders unchanged", () => {
     const p = make({ id: "p", name: "P", baseUrl: "https://x/v1", type: "openai" });
     const h = providerHeaders(p);
     expect(h.Authorization).toBe("Bearer sk-test");
   });
 
-  it("oauth 供应商未登录时 providerHeaders 发空 Bearer(这是既有行为,401 由上游返回)", () => {
-    // 真正的 OAuth 注入在 resolveProviderAuthForProvider(见 resolve.test.ts)。
-    // 这里只确认 checks 不再裸调 providerHeaders 发空凭据——headersForProvider 已收口,
-    // oauth 轨会经 resolveProviderAuthForProvider 解析,apiKey 轨保持原样。
+  it("logged-out oauth provider sends empty Bearer via providerHeaders", () => {
+    // Real OAuth injection happens in resolveProviderAuthForProvider (see resolve.test.ts).
     const p = make({ id: "p", name: "P", baseUrl: "https://x/v1", type: "openai", apiKey: "" });
     const h = providerHeaders(p);
     expect(h.Authorization).toBe("Bearer ");
   });
 });
 
-describe("providerAuthChanged:OAuth 登录/注销/轮换", () => {
-  it("登录(从无到有)不算凭据变更——赋能而非配置退化", () => {
+describe("providerAuthChanged: OAuth login/logout/rotation", () => {
+  it("login (none -> present) is not treated as credential change", () => {
     const prev = make({ id: "t", name: "T", baseUrl: "https://x/v1" });
     const next = make({
       id: "t",
@@ -287,7 +283,7 @@ describe("providerAuthChanged:OAuth 登录/注销/轮换", () => {
     expect(providerAuthChanged(prev, next)).toBe(false);
   });
 
-  it("注销(从有到无)算凭据变更", () => {
+  it("logout (present -> none) counts as credential change", () => {
     const prev = make({
       id: "t",
       name: "T",
@@ -304,7 +300,7 @@ describe("providerAuthChanged:OAuth 登录/注销/轮换", () => {
     expect(providerAuthChanged(prev, next)).toBe(true);
   });
 
-  it("刷新轮换(refresh token 变化)算凭据变更", () => {
+  it("refresh token rotation counts as credential change", () => {
     const prev = make({
       id: "t",
       name: "T",
@@ -331,7 +327,7 @@ describe("providerAuthChanged:OAuth 登录/注销/轮换", () => {
     expect(providerAuthChanged(prev, next)).toBe(true);
   });
 
-  it("OAuth 凭证不变(refresh 相同)不算变更", () => {
+  it("unchanged OAuth credential (same refresh token) is not a change", () => {
     const prev = make({
       id: "t",
       name: "T",
@@ -359,8 +355,8 @@ describe("providerAuthChanged:OAuth 登录/注销/轮换", () => {
   });
 });
 
-describe("runProviderCheck:订阅供应商整形(§13.3 整形全路径覆盖)", () => {
-  it("探测请求带凭证派生头与 body 整形(chatgpt-account-id / include / 无 max_output_tokens)", async () => {
+describe("runProviderCheck: subscription provider shaping", () => {
+  it("probe request includes credential-derived headers and shaped body", async () => {
     const store = await import("../persistence/json-store");
     const { defaultSettings } = await import("../app-config/defaults");
     const { overrideOAuthFlow } = await import("./auth/flows");
@@ -388,7 +384,7 @@ describe("runProviderCheck:订阅供应商整形(§13.3 整形全路径覆盖)",
         credential: { type: "oauth" as const, access: "acc-x", refresh: "r-x", expires: 9999999999000, accountId: "acct_42" },
       },
     });
-    // runProviderCheck 会 addLog(读 state.stats/logs):测试进程未跑 bootstrap,补最小字段。
+    // runProviderCheck calls addLog (reads state.stats/logs); seed minimal state fields.
     store.setState({
       ...store.state,
       stats: { totalRequests: 0, failedRequests: 0, byProvider: {}, byGroup: {} },

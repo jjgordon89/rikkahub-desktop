@@ -1,5 +1,5 @@
-// conversations/orchestrator.ts — 会话生成编排（Provider 分发、流式工具循环挂接、生成主链路与收尾任务）
-// 纪律：纯搬迁自 server.ts（阶段 5.3g），行为不变。推理引擎经 GenerationEvent sink 与本层解耦。
+// conversations/orchestrator.ts — Conversation generation orchestration (provider dispatch, streaming tool loop, main pipeline, and finalization)
+// Rule: moved from server.ts (Phase 5.3g); inference engines are decoupled via GenerationEvent sink.
 
 import type { ApiMessage, Assistant, Conversation, JsonValue, Message, MessageNode, Model, Provider, ToolPendingOutput } from "../foundation/types";
 import { bumpAnalyticsErrCount } from "../app-config/analytics";
@@ -100,21 +100,18 @@ import {
 } from "./helpers";
 import { generateSuggestionsForConversation, generateTitleForConversation, limitAuxiliaryText, markCompactionBoundary, modelExists, resolvePostGenerationModelIds, shouldAutoGenerateTitle } from "./auxiliary";
 
-/** 生成入口一次性解析的配置快照（P1-4）。流式生成横跨多个 await 点，用户中途改配置
- *  （换模型/改工具集/删助手）时，updateSettings 会整体替换 state.settings——持有入口
- *  时刻的引用即天然快照（旧对象不会被原地修改），保证同一次生成读到同一代配置。 */
+/** Config snapshot resolved once at generation entry (P1-4). Streaming spans multiple awaits;
+ *  holding references from entry guarantees the generation reads a consistent settings generation. */
 export interface GenerationSnapshot {
   assistant: Assistant;
   provider: Provider;
   model: Model;
 }
 
-/** 生成会话句柄（steer 边界节点分裂的统一管理核心，对齐 Codex transcript 逐项累积）。
- *  generateAnswer 装配时创建一次、随本次生成存活。初始落点 = ai_1（ensureAssistantGenerationNode
- *  给出的 assistant 节点）；steer 边界由 steerBoundary 调 retarget 把后续流式换绑进新开的
- *  continuation 节点 ai_2——从而延续输出在数据层落在 steer user 之后（②模型层重答污染的治本）。
- *  引擎/adapter/tool-loop 只见它的只读面 GenerationTarget（活视图，每次现读），落点统一由
- *  session 管；未来新引擎把 onSteerBoundary 指向同一 steerBoundary 即自动继承分裂能力。 */
+/** Generation session handle managing steer-boundary node splitting (aligned with Codex transcript).
+ *  Created once per generateAnswer. Initially targets ai_1; on steer boundary, retarget() rebinds
+ *  subsequent streaming to a new continuation node ai_2 after the steer user node. Engines/adapters
+ *  only see the read-only live view GenerationTarget. */
 export interface GenerationSession extends GenerationTarget {
   retarget(next: { node: MessageNode; message: Message }): void;
 }
@@ -133,8 +130,7 @@ function createGenerationSession(conversationId: string, initial: { node: Messag
     retarget(next) {
       node = next.node;
       message = next.message;
-      // 所有权记录随落点走:finalizeOutcome 的接管守卫按「新流是否复用同一消息对象」
-      // 判定,换绑后不更新会让守卫拿旧 ai_1 比对新流的 ai_2,永远判不中。
+      // Update ownership record on retarget so finalizeOutcome's takeover guard compares the active message.
       activeGenerationMessages.set(conversationId, message);
     },
   };
@@ -152,19 +148,18 @@ export async function callProvider(
     : findModel(assistant.chatModelId ?? state.settings.chatModelId);
   const providerItem = picked.provider;
   const selectedModel = picked.model.modelId === "auto" ? "gpt-4o-mini" : picked.model.modelId;
-  // 订阅供应商:凭据在服务端 oauth 里,apiKey 恒空——先经 resolveProviderAuthForProvider
-  // 解析(可能触发锁内刷新),后续注入点统一用 resolvedCredentialHeaders 而非裸 apiKey。
+  // OAuth subscription providers: credentials live in server oauth (apiKey is empty); resolve via
+  // resolveProviderAuthForProvider (may refresh under lock) and use resolvedCredentialHeaders.
   const resolvedAuth = await resolveProviderAuthForProvider(providerItem, { signal });
   const credentialHeaders = resolvedAuth.headers;
-  // 消息端点在凭据解析后拼:订阅供应商的 baseUrl 可能由凭证派生(Copilot 的 proxy-ep)。
+  // Build endpoint after auth resolution: subscription baseUrl may derive from credentials (e.g. Copilot proxy-ep).
   const url = endpointFor(providerItem, resolvedAuth.baseUrl);
   const headers = applyRequestHeaders({ "Content-Type": "application/json", ...credentialHeaders }, assistant, providerItem, picked.model, conversation.id);
-  // 对齐 e63d017：OpenAI 路径才让 includeHistoryReasoning 生效；
-  // claude/google 不走 OpenAI assistant 序列化，一律保持 true。
+  // Aligned with e63d017: includeHistoryReasoning applies only to OpenAI; claude/google always keep true.
   const includeHistoryReasoning =
     providerItem.type === "openai" ? providerItem.includeHistoryReasoning !== false : true;
   const messagesForApi = conversationMessagesForApi(conversation, assistant, includeHistoryReasoning);
-  // 动态头取值依据(仅 Copilot 的 X-Initiator/Copilot-Vision-Request 消费)。
+  // Context for dynamic headers (consumed only by Copilot X-Initiator/Copilot-Vision-Request).
   const shapingContext = {
     lastMessageRole: messagesForApi[messagesForApi.length - 1]?.role,
     hasImages: messagesForApi.some(
@@ -172,7 +167,7 @@ export async function callProvider(
     ),
   };
   let body: Record<string, any>;
-  // 订阅供应商整形(§13.3 全路径覆盖,与辅助调用同一时机):body 定稿后、applyCustomBody 前。
+  // Subscription provider request shaping (§13.3): after body finalization, before applyCustomBody.
   const shaped = (draft: Record<string, any>) => {
     if (providerItem.authMode === "oauth" && providerItem.oauth) {
       applyShaping(providerItem.oauth.flow, headers, draft, providerItem.oauth.credential, shapingContext);
@@ -181,14 +176,11 @@ export async function callProvider(
   };
 
   if (providerItem.type === "google") {
-    // issue10：Gemini 鉴权走 x-goog-api-key 头（与安卓非 Vertex 路径、Cherry Studio 一致）。
-    // 此前用 ?key= query，官方两者都收，但主流中转网关只解析 header，query 会被判 invalid key。
-    // 订阅供应商:google 暂无 oauth 形态,apiKey 恒空时 credentialHeaders 已含解析头。
+    // issue10: Gemini auth uses x-goog-api-key header (matches Android non-Vertex and common relays).
     if (providerItem.authMode !== "oauth") headers["x-goog-api-key"] = providerItem.apiKey;
     const baseUrl = providerItem.baseUrl;
-    // Interactions API 开关(APP 2.5.6 2cd62ad2,GA 2026-06):google 型供应商级开关,
-    // 默认关走 generateContent。历史 assistant 轮签名保真需要落库 parts(messagesForApi
-    // 的 chat-completions 形态不带签名),经 conversationAssistantHistoryParts 取。
+    // Interactions API toggle (Google provider-level, off by default -> generateContent).
+    // Historical assistant turn signatures are read from persisted parts via conversationAssistantHistoryParts.
     if (providerItem.useInteractionsApi === true && hooks?.message != null) {
       const functionTools = supportsAbility(picked.model, "TOOL")
         ? conversationFunctionTools(assistant, picked.model)
@@ -204,7 +196,7 @@ export async function callProvider(
     }
     body = buildGoogleRequestBody(messagesForApi, picked.model, assistant);
     const finalBody = applyCustomBody(shaped(body), assistant, picked.model);
-    // 有 hooks（来自会话）时走 SSE 流式 + 工具循环；辅助调用无 hooks 时退回非流式。
+    // Use SSE streaming + tool loop when hooks are provided; fall back to non-streaming for auxiliary calls.
     if (hooks?.message != null) {
       return streamGoogleChatWithTools(baseUrl, headers, selectedModel, finalBody, providerItem, assistant, signal, hooks);
     }
@@ -213,8 +205,7 @@ export async function callProvider(
   }
 
   if (providerItem.type === "claude") {
-    // 订阅供应商(Kimi/Claude):oauth 轨已在 credentialHeaders 注入 Authorization: Bearer;
-    // apiKey 轨保持 x-api-key。互斥,不双发。
+    // Subscription (Kimi/Claude): OAuth injects Authorization: Bearer in credentialHeaders; apiKey uses x-api-key.
     if (providerItem.authMode !== "oauth") headers["x-api-key"] = providerItem.apiKey;
     headers["anthropic-version"] = "2023-06-01";
     const messages = messagesForApi;
@@ -231,23 +222,19 @@ export async function callProvider(
     const canStream = hooks?.message != null;
     body = {
       model: selectedModel,
-      // 上限四级(requiredOutputCap 单源,与工作区引擎同一函数):助手设置 > 目录真实
-      // 输出上限(按端点身份查,拒 output≥context 的占位行)> 方言兜底,再收进窗口。
-      // Anthropic 协议 max_tokens 必填,所以这条路必须给数——但绝不能给"名字撞来的"数:
-      // 2026-09-09 智谱 GLM-5.3 的 1210 报障就是旧查表在 213 个目录里撞到某转售商的
-      // {context:1048576, output:1048576} 占位行,把窗口尺寸当输出上限发了出去。
+      // Output cap via requiredOutputCap (shared with workspace engine): assistant config > dialect registry >
+      // endpoint-matched catalog limit (rejecting output>=context placeholders) > fallback. Required by Anthropic.
       max_tokens: requiredOutputCap(modelsDevCache, providerItem, picked.model.modelId, assistant.maxTokens),
       stream: canStream,
       system: claudeSystemContent(systemContent, providerItem),
       messages: claudeMessagesFromApiMessages(messages, providerItem),
-      // 顶层 cache_control: 让 Anthropic 自动管理缓存断点
-      // 对齐安卓 ClaudeProvider.kt:275-278 (commit d2e52106)
+      // Top-level cache_control: let Anthropic manage cache breakpoints automatically (aligned with Android ClaudeProvider.kt).
       ...(providerItem.promptCaching === true
         ? { cache_control: claudeCacheControlEphemeral(providerItem) }
         : {}),
       ...(assistant.temperature != null && !reasoningActive ? { temperature: assistant.temperature } : {}),
       ...(assistant.topP != null ? { top_p: assistant.topP } : {}),
-      // thinking + output_config：DeepSeek 走 Claude 格式时用 display:"raw" 展示原始思维链
+      // thinking + output_config: DeepSeek over Claude format uses display:"raw" for raw reasoning
       ...claudeThinkingPayload(picked.model, assistant.reasoningLevel),
       ...(claudeTools.length ? { tools: claudeTools } : {}),
     };
@@ -258,9 +245,8 @@ export async function callProvider(
   }
 
   if (providerItem.authMode !== "oauth") headers.Authorization = `Bearer ${providerItem.apiKey}`;
-  // 台账 §7.4,对齐安卓 ChatCompletionsAPI.kt:262 —— OpenRouter 在请求体发 session_id(非
-  // 头;网关据此把同会话路由到同一上游实例,前缀缓存更可能命中)。仅 chat-completions 形态
-  // 有此事;responses 形态安卓无对应。conversation.id 即会话身份(与 prompt_cache_key 同物)。
+  // §7.4 (aligned with Android ChatCompletionsAPI.kt:262): OpenRouter accepts session_id in the
+  // chat-completions body for upstream instance affinity and prefix-cache hits.
   const openRouterSessionId =
     hostOfProvider(providerItem) === "openrouter.ai" ? conversation.id : undefined;
   if (providerItem.useResponseApi) {
@@ -287,18 +273,17 @@ export async function callProvider(
       ].filter(Boolean),
     };
     if (!body.tools.length) delete body.tools;
-    // 订阅供应商整形:Codex 需 include reasoning.encrypted_content、不识别 max_output_tokens。
+    // Subscription shaping: Codex requires reasoning.encrypted_content and rejects max_output_tokens.
     return fetchText(url, headers, applyCustomBody(shaped(body), assistant, picked.model), providerItem, (raw) => raw.output_text ?? raw.output?.flatMap((item: any) => item.content ?? []).map((item: any) => item.text ?? "").join("\n"), signal);
   }
   const tools = supportsAbility(picked.model, "TOOL") ? conversationFunctionTools(assistant, picked.model) : [];
   body = {
     model: selectedModel,
-    // chat-completions 出线前剥 tool 消息的内部字段（name/_rikkahub_tool_output_parts）。
+    // Strip internal tool message fields (name/_rikkahub_tool_output_parts) before sending chat-completions.
     messages: chatCompletionsWireMessages(messagesForApi),
     temperature: isModelAllowTemperature(picked.model) ? assistant.temperature ?? undefined : undefined,
     top_p: isModelAllowTemperature(picked.model) ? assistant.topP ?? undefined : undefined,
-    // 上限字段名走统一请求方言（model-providers/request-dialect）：官方 OpenAI 口
-    // max_completion_tokens（o 系硬要求），其余 max_tokens（第三方对未知字段静默忽略）。
+    // Output-cap wire field via request-dialect: max_completion_tokens for official OpenAI, max_tokens otherwise.
     ...(assistant.maxTokens != null ? { [openAiMaxTokensField(hostOfProvider(providerItem))]: assistant.maxTokens } : {}),
     ...(providerItem.type === "openai" ? { modalities: openAiChatCompletionsModalities(picked.model, providerItem) } : {}),
     ...reasoningPayloadForProvider(providerItem, picked.model, assistant.reasoningLevel),
@@ -321,10 +306,9 @@ export async function callProviderStreaming(
     : findModel(assistant.chatModelId ?? state.settings.chatModelId);
   const providerItem = picked.provider;
   const selectedModel = picked.model.modelId === "auto" ? "gpt-4o-mini" : picked.model.modelId;
-  // 订阅供应商:凭据在服务端 oauth 里,apiKey 恒空——先解析(可能触发锁内刷新),
-  // Authorization 由 credentialHeaders 供给,不再裸拼 apiKey。
+  // OAuth subscription providers: resolve credentials first (may refresh under lock); Authorization comes from credentialHeaders.
   const resolvedAuth = await resolveProviderAuthForProvider(providerItem, { signal: ctx.signal });
-  // 消息端点在凭据解析后拼:订阅供应商的 baseUrl 可能由凭证派生(Copilot 的 proxy-ep)。
+  // Build endpoint after auth resolution: subscription baseUrl may derive from credentials (e.g. Copilot proxy-ep).
   const url = endpointFor(providerItem, resolvedAuth.baseUrl);
   const headers = applyRequestHeaders(
     { "Content-Type": "application/json", ...resolvedAuth.headers },
@@ -338,28 +322,25 @@ export async function callProviderStreaming(
   const messagesForApi = conversationMessagesForApi(
     conversation,
     assistant,
-    // 对齐 e63d017：OpenAI 类型 provider 才尊重 includeHistoryReasoning 选项；
-    // 默认 true，仅当用户显式关闭时才不回传历史 reasoning_content。
+    // Aligned with e63d017: only OpenAI providers respect includeHistoryReasoning (default true).
     providerItem.type === "openai" ? providerItem.includeHistoryReasoning !== false : true,
   );
   const tools = supportsAbility(picked.model, "TOOL") ? conversationFunctionTools(assistant, picked.model) : [];
-  // 动态头取值依据(仅 Copilot 的 X-Initiator/Copilot-Vision-Request 消费)。
+  // Context for dynamic headers (consumed only by Copilot X-Initiator/Copilot-Vision-Request).
   const shapingContext = {
     lastMessageRole: messagesForApi[messagesForApi.length - 1]?.role,
     hasImages: messagesForApi.some(
       (m) => Array.isArray(m.content) && m.content.some((p) => p?.type === "image_url" || p?.type === "input_image"),
     ),
   };
-  // 订阅供应商整形(§13.3 全路径覆盖):body 定稿后、applyCustomBody 前。
+  // Subscription provider request shaping (§13.3): after body finalization, before applyCustomBody.
   const shaped = (draft: Record<string, any>) => {
     if (providerItem.authMode === "oauth" && providerItem.oauth) {
       applyShaping(providerItem.oauth.flow, headers, draft, providerItem.oauth.credential, shapingContext);
     }
     return draft;
   };
-  // hooks 的 message/node 是活视图:工具循环骨架与 provider reader 直接读 hooks.message
-  // (usage 合并 / 思维链收口 / 快照模式的可见文本回读 / 下一轮编码取 reasoning),
-  // steer 分裂换绑后这些读写必须落到新节点,所以不能在这里取值缓存。
+  // hooks.message/node are live views so reads/writes follow steer-boundary retargeting; do not cache them.
   const hooks: StreamHooksWithSink = {
     get message() {
       return target.message;
@@ -370,12 +351,11 @@ export async function callProviderStreaming(
     conversation,
     sink: ctx.sink,
     executeTool: ctx.executeTool,
-    // steering 轮边界透传(用户问题②):协调器装配的排水回调直抵工具循环骨架,
-    // 引擎层零感知副作用。
+    // Pass steering boundary callback straight through to the tool loop; engine layer stays side-effect free.
     onSteerBoundary: ctx.onSteerBoundary,
   };
   if (providerItem.type !== "openai") {
-    // 把本函数已解析的快照透传，确保 claude/google 路径与 openai 路径读到同一代配置
+    // Forward resolved config snapshot so claude/google and openai paths read the same settings generation
     return callProvider(conversation, ctx.signal, hooks, { assistant, provider: picked.provider, model: picked.model });
   }
   if (providerItem.useResponseApi) {
@@ -400,16 +380,16 @@ export async function callProviderStreaming(
       ...(providerItem.promptCacheKey === true ? { prompt_cache_key: conversation.id } : {}),
       tools: responseTools.length ? responseTools : undefined,
     }), assistant, picked.model);
-    // 订阅供应商整形:Codex 需 include reasoning.encrypted_content、不识别 max_output_tokens。
+    // Subscription shaping: Codex requires reasoning.encrypted_content and rejects max_output_tokens.
     return fetchOpenAiTextStreaming(url, headers, body, providerItem, assistant, hooks, ctx.signal);
   }
   const body = applyCustomBody(shaped({
     model: selectedModel,
-    // 同非流式路径：出线前剥 tool 消息的内部字段。
+    // Same as non-streaming: strip internal tool message fields before sending.
     messages: chatCompletionsWireMessages(messagesForApi),
     temperature: isModelAllowTemperature(picked.model) ? assistant.temperature ?? undefined : undefined,
     top_p: isModelAllowTemperature(picked.model) ? assistant.topP ?? undefined : undefined,
-    // 上限字段名走统一请求方言（与非流式路径同一行注释所指）。
+    // Output-cap wire field via request-dialect (same as non-streaming path).
     ...(assistant.maxTokens != null ? { [openAiMaxTokensField(hostOfProvider(providerItem))]: assistant.maxTokens } : {}),
     ...(providerItem.type === "openai" ? { modalities: openAiChatCompletionsModalities(picked.model, providerItem) } : {}),
     ...reasoningPayloadForProvider(providerItem, picked.model, assistant.reasoningLevel),
@@ -434,8 +414,7 @@ export async function executeApprovedToolPart(
     const reason = String((part.approvalState as Record<string, JsonValue>)?.reason ?? "").trim() || "No reason provided";
     return { error: `Tool execution denied by user. Reason: ${reason}` };
   }
-  // 走到这里 = 用户对 pending 卡显式批准：userApproved 是危险命令拦截的
-  // 知情同意放行门（workspace/runtime.ts），仅此路径可置 true。
+  // Reaching here means explicit user approval: userApproved is the consent gate for dangerous commands.
   return executeToolCall(apiToolCallFromPart(part), assistant, { ...context, userApproved: true });
 }
 
@@ -473,9 +452,7 @@ export async function resumeApprovedToolParts(
     );
   }
   if (changed) {
-    // issue #59:审批恢复(批准后重跑/暂停后 resume)直写 output,不经应用器——终点戳
-    // 由 finishToolParts 统一补(只补不覆盖,同款语义收进共享函数)。denied 分支的
-    // {error} 载荷同样是被用户裁决的终局,一并定格。
+    // #59: approval-resume writes output directly without applier; finishToolParts fills terminal timestamps.
     finishToolParts(assistantMessage);
     conversation.updateAt = Date.now();
     touchStream({ message: assistantMessage, conversation, node: assistantNode });
@@ -487,16 +464,14 @@ function cloneConversation(conversation: Conversation): Conversation {
   return JSON.parse(JSON.stringify(conversation)) as Conversation;
 }
 
-// 批6复审 G2:当前生成流正在写的消息(按会话)。R2-3 的入口接管 abort 后,旧流异步退出,
-// 若新流经 ensureAssistantGenerationNode 复用了同一空占位消息,旧流的收尾不得再触碰它。
-// generating 登记判定"是否被接管",本记录判定"新流是否复用了同一消息对象"。
+// Batch 6 G2: tracks the active message per conversation so an aborted old stream does not mutate
+// a placeholder message reused by the takeover stream.
 const activeGenerationMessages = new Map<string, Message>();
 
 function completeConversationGeneration(conversationId: string, controller: AbortController) {
   const current = generating.get(conversationId);
   if (current !== controller) {
-    // 已被接管(current 为新流 controller):所有权归新流,不得清。
-    // 登记被外部清除(stop/删会话,current 为空):顺手清所有权记录,防陈旧 Message 引用滞留。
+    // Taken over by a new controller: keep ownership. If cleared externally (stop/delete), drop stale ref.
     if (!current) activeGenerationMessages.delete(conversationId);
     return;
   }
@@ -510,47 +485,31 @@ function completeConversationGeneration(conversationId: string, controller: Abor
   // at start which already touches broadcastList, and we cover the end transition
   // right here.
   broadcastList();
-  // 1.2.6:流式结束,全量 reconcile 活库——刷残余脏标记 + persistConversation,把流式
-  // 期间增量 upsert 的节点和任何新增/删除的节点统一对齐(清孤立节点行)。幂等
-  // (upsert 会话行 + 删旧节点 + 重插)。会话已被并发删除时跳过;flushConvDirty
-  // 也会跳过已删会话的脏标记。
+  // 1.2.6: on stream end, reconcile live DB (flush dirty flags + persistConversation) to align nodes
+  // and remove orphans. Skips if the conversation was concurrently deleted.
   flushConvDirtyNow();
   const conv = getConversation(conversationId);
   if (conv) persistConversation(conv);
 }
 
 function conversationStillExists(conversationId: string) {
-  // DB-first 批1:直查活库。新建会话即时落库(ensureConversation 1.2.6 起),无漏检窗口。
+  // DB-first Batch 1: query live DB directly (new conversations persist immediately).
   const db = getConversationsDb();
   return db ? conversationExistsInDb(db, conversationId) : false;
 }
 
-/** 队列快照变化 → 会话 SSE 重广播(前端队列面板即据此刷新)。低频事件,不走合帧热路径。 */
+/** Queue snapshot changed -> broadcast conversation SSE update (low-frequency, bypasses frame batching). */
 function broadcastQueueState(conversationId: string) {
   const conv = getConversation(conversationId);
   if (conv) broadcastConversation(conv);
 }
 
 /**
- * steering 轮边界（用户问题②，对齐 Codex pending_input + transcript 逐项累积）：引擎在
- * 「即将构建下一模型请求之前」调用（聊天引擎 = 工具批执行完 / 最终轮无工具；pi = turn_end）。
- * 排水 steering 通道（只取仍在 FIFO 队列的项——被撤回/编辑的不注入），逐条落库 steer user
- * 节点（完整气泡 + `steered` 注解，与 dispatchQueuedHead 同构：正则变换入队时已做）+ 从队列
- * 移除（已注入≠待触发，防收尾再派发一次）+ 刷新面板，返回各消息文本供引擎编码。副作用全部
- * 收在本协调器（落库/队列/广播/换绑），引擎只拿纯文本——层纪律与 executeTool 同。语音回复
- * 通道：被注入项的等待方经 removeQueuedMessage 收 null（该轮回复涵盖全部补发，无单条回复
- * 可播报），语音模式跳过播报直接重开麦。
- *
- * Steer 边界节点分裂（对齐 Codex 数据序 [assistant_r1, user_steer, assistant_r2]）：排水命中
- * 后，把当前 assistant 节点收口定格（finishReasoningParts + finishedAt），落库 steer user，
- * 再新开一个 continuation assistant 节点接管后续流式（session.retarget，引擎经 GenerationTarget
- * 活视图自动跟随）。于是延续输出在数据层落在 steer user 之后——模型与用户都不会把 steer user
- * 误读为悬空未答。若当前节点还是无任何可见内容的空占位（isEmptyAssistantPlaceholder），不
- * 固化、直接剔除，避免「空气泡 + 插话」。整批多条 steer 只分裂一次（一个 ai_2 接住这批之后
- * 的全部延续）。
- *
- * 不变式：返回非空 ⟺ 发生了分裂（pushSteeringMessage 不收纯附件项，通道里每项都有文本），
- * 引擎侧据此把累计文本/耗时切到「当前段」口径。
+ * Steering turn boundary (aligned with Codex pending_input): called just before building the next
+ * model request. Drains valid queued steering items, closes/removes the current assistant node,
+ * persists steer user nodes (with `steered` annotation), removes them from the FIFO queue, opens a
+ * new continuation assistant node via session.retarget(), and returns their texts for encoding.
+ * Invariant: non-empty return iff a node split occurred.
  */
 function steerBoundary(conversationId: string, session: GenerationSession): string[] {
   const conversation = getConversation(conversationId);
@@ -558,22 +517,21 @@ function steerBoundary(conversationId: string, session: GenerationSession): stri
   const taken = drainSteeringMessages(conversationId, (itemId) => queueSnapshotFor(conversationId)?.items.some((it) => it.id === itemId) ?? false);
   if (taken.length === 0) return [];
 
-  // 1) 收口/剔除当前 assistant 节点。空占位剔除而非定格，避免空气泡。
+  // 1) Finalize or drop current assistant node (drop empty placeholder to avoid blank bubbles).
   const prevMessage = session.message;
   const nodeIndex = conversation.messages.findIndex((n) => n.id === session.node.id);
   if (nodeIndex >= 0) {
     if (isEmptyAssistantPlaceholder(prevMessage)) {
       conversation.messages.splice(nodeIndex, 1);
     } else {
-      // 收口 ai_1：定格为一段已完成的「答复」。它留在 steer user 之前，观感=真的答完了。
+      // Finalize ai_1 as a completed reply before the steer user node.
       finishReasoningParts(prevMessage);
       stripLoadingPlaceholder(prevMessage);
       prevMessage.finishedAt = new Date().toISOString();
     }
   }
 
-  // 2) 逐条落库 steer user 节点（完整气泡）。steered 注解是可选元数据（非功能依赖），
-  //    默认不做任何特殊渲染；PC→APP 导出经 PC_ONLY_ANNOTATION_TYPES 剥离。
+  // 2) Persist steer user nodes with optional `steered` annotation (stripped on Android export).
   const texts: string[] = [];
   for (const item of taken) {
     const userMessage = message("USER", item.parts.map((p) => ({ ...p })));
@@ -584,10 +542,9 @@ function steerBoundary(conversationId: string, session: GenerationSession): stri
     removeQueuedMessage(conversationId, item.id);
   }
 
-  // 3) 新开 continuation assistant 节点 ai_2 接管后续流式（整批只开一个）。与生成入口
-  //    同款 loading 占位:用户看到的是「新一轮正在思考」的打字点,首个 delta 自动摘除。
+  // 3) Open a single continuation assistant node ai_2 with a loading placeholder.
   const continuationMessage = message("ASSISTANT", [], prevMessage.modelId);
-  continuationMessage.finishedAt = null; // 新节点进入生成态
+  continuationMessage.finishedAt = null; // new node enters generating state
   continuationMessage.annotations = [];
   setMessageLoading(continuationMessage);
   const continuationNode: MessageNode = { id: id(), messages: [continuationMessage], selectIndex: 0 };
@@ -599,18 +556,18 @@ function steerBoundary(conversationId: string, session: GenerationSession): stri
   broadcastConversation(conversation);
   broadcastQueueState(conversationId);
 
-  // 4) 换绑：之后所有 sink 事件落进 ai_2（引擎无感）。
+  // 4) Retarget: all subsequent sink events land in ai_2 transparently.
   session.retarget({ node: continuationNode, message: continuationMessage });
   return texts;
 }
 
-/** 队首派发核心(前置:调用方已确认空闲且未暂停)。 */
+/** Core head-of-queue dispatch (precondition: caller verified idle and not paused). */
 function dispatchQueuedHead(conversationId: string) {
   const conversation = getConversation(conversationId);
   if (!conversation) return;
   const next = shiftNextQueued(conversationId);
   if (!next) return;
-  // 把队首的用户消息本体落库进历史(与 send 入口同构;parts 入队时已做正则变换),再基于最新历史点火下一条。
+  // Persist head user message into history (regex transforms already applied on enqueue) and start generation.
   const userMessage = message("USER", next.parts.map((p) => ({ ...p })));
   const userNode = { id: id(), messages: [userMessage], selectIndex: 0 };
   conversation.messages.push(userNode);
@@ -618,49 +575,40 @@ function dispatchQueuedHead(conversationId: string) {
   conversation.updateAt = Date.now();
   persistConversation(conversation);
   broadcastConversation(conversation);
-  // 队列状态已变(少一条),面板立即刷新。
+  // Queue shrunk by one; broadcast update immediately.
   broadcastQueueState(conversationId);
-  // 语音模式回复通道:登记本条生成源自哪个排队项(经 message-queue 回调,仅 waitingReply 项生效)。
+  // Voice mode reply channel: record source queued item ID (active only for waitingReply items).
   notifyQueuedGenerationDispatched(conversationId, next);
-  // 点火下一条。generateAnswer 入口自带「先中止旧流」不变式,但此处旧流已收尾(generating
-  // 登记刚被 completeConversationGeneration 清除),它登记新 controller 并正常驱动。
+  // Start next generation (previous stream has already finalized and cleared generating).
   void generateAnswer(conversation);
 }
 
 /**
- * 消息发送队列派发(跨引擎统一):空闲 && 未暂停 && 未被打断冻结 && 队非空时,从队首
- * 取下一条待生成并点火。触发点:generateAnswer 收尾(经 stillMine 快照判「未被接管」后
- * 调用)+ queue/resume 端点(空闲时)。队列对引擎种类无感——它只调 generateAnswer,
- * 而那是聊天/pi 唯一注册生成的入口,新增引擎自动继承。
- * 终局三态门控(对齐 Codex ThreadIdleCause):heldByInterrupt(用户 stop/写入口接管
- * 中止)时 return——打断意图支配派发,冻结的队列等用户显式 resume。
+ * Unified message queue dispatch: when idle, not paused, not held by interrupt, and non-empty,
+ * dispatches the head item via generateAnswer. Engine-agnostic.
  */
 export function dispatchMessageQueue(conversationId: string) {
-  if (generating.has(conversationId)) return; // 占用中:不打断,等当前流收尾续跑。
-  // 压缩窗口互斥(与 send/enqueue 入口的 409 同一理由:压缩完成时整体覆盖 messages,
-  // 窗口内点火的生成会被吞)。压缩端点 finally 解锁后接续调用本函数续跑。
+  if (generating.has(conversationId)) return; // busy: wait for current stream to finish
+  // Compaction mutex: do not dispatch while compacting; compaction endpoint calls this on unlock.
   if (compressing.has(conversationId)) return;
   if (isQueuePaused(conversationId)) return;
   if (isQueueHeldByInterrupt(conversationId)) return;
   dispatchQueuedHead(conversationId);
 }
 
-/** 语音模式回复通道:登记「当前正在跑的排队生成」的源排队项 id。值仅存于内存,随收尾结算
- *  后删除;并发安全靠 generateAnswer 的「先 abort 再接管」不变式(同会话同一时刻只跑一条)。 */
+/** Voice mode reply channel: maps conversationId -> active queued item ID (in-memory, cleared on finalize). */
 const queuedGenerationSource = new Map<string, string>();
-/** 已交付回复的排队项 id(防同消息被接管重跑时重复交付)。键同排队项生命周期,交付后即弃。 */
+/** Queued item IDs whose voice reply was already delivered (prevents duplicate delivery on takeover). */
 const deliveredQueuedGenerations = new Set<string>();
-// 排队项被派发即登记来源。回复等待只在语音模式注册(waitingReply),键盘排队不触发回复通道。
+// Register source item on dispatch (only voice-mode waitingReply items consume replies).
 setOnQueuedGenerationDispatched((conversationId, item) => {
   if (item.waitingReply) queuedGenerationSource.set(conversationId, item.id);
 });
 
 async function runPostGenerationTasks(conversationId: string, snapshot: Conversation, assistantMessageId: string) {
   const liveConversation = () => getConversation(conversationId);
-  // 快速模型解析一次,两个后台任务共用。null = 没配(空/出厂哨兵/指向已删模型)或对应
-  // 子功能被用户在设置里关停 → 两者都静默跳过:标题退成首条消息文本,建议不生成,不弹
-  // 任何失败提示,也不擅自拿主模型跑(建议回复每轮一次,用主模型不划算)。用户想要 AI
-  // 标题就去设置里配快速模型;只要其一就在快速模型卡的 Prompt 页关掉另一个。
+  // Resolve fast model once for both background tasks (title + suggestions). If unset or disabled,
+  // silently skip (title falls back to first user message; suggestions skipped).
   const { title: titleModelId, suggestion: suggestionModelId } = resolvePostGenerationModelIds();
   if (shouldAutoGenerateTitle(snapshot) && titleModelId) {
     try {
@@ -681,9 +629,8 @@ async function runPostGenerationTasks(conversationId: string, snapshot: Conversa
         kind: "aux:title",
         error: titleError instanceof Error ? titleError.message : String(titleError),
       });
-      // info 级:标题只是便利功能,回退首条消息文本后用户无感损失。只进错误中心供排查,
-      // 不弹全局 toast——后台任务的失败不该打断用户手上的事。
-      reportError("provider", "info", "标题自动生成失败，已回退为首条消息文本", titleError, "title_generation_failed");
+      // info level: title fallback is silent; log to error center without showing a toast.
+      reportError("provider", "info", "Auto title generation failed; fell back to first message text", titleError, "title_generation_failed");
       // Title generation failed → fall back to first user message text (Android parity).
       const live = liveConversation();
       if (live && shouldAutoGenerateTitle(live)) {
@@ -695,7 +642,7 @@ async function runPostGenerationTasks(conversationId: string, snapshot: Conversa
       }
     }
   } else if (shouldAutoGenerateTitle(snapshot)) {
-    // 未配快速模型 → 不调任何模型,直接用首条用户消息文本命名(与 Android 同口径)。
+    // No fast model configured -> use first user message text directly (matches Android).
     const live = liveConversation();
     if (live && shouldAutoGenerateTitle(live)) {
       const firstText = textFromParts(live.messages[0]?.messages[0]?.parts ?? []).trim();
@@ -721,16 +668,13 @@ async function runPostGenerationTasks(conversationId: string, snapshot: Conversa
       broadcastConversation(live);
     }
   } catch (suggestionError) {
-    // Suggestions are auxiliary;正文生成状态不应受影响。info 级同标题:少几个建议 chip
-    // 不构成需要打扰用户的故障。
-    reportError("provider", "info", "会话建议生成失败", suggestionError, "suggestion_generation_failed");
+    // Suggestions are auxiliary; log at info level without disturbing the user.
+    reportError("provider", "info", "Failed to generate conversation suggestions", suggestionError, "suggestion_generation_failed");
   }
 }
 
-/** pi 模型极限取值(P5 统计与压缩对齐):contextWindow 从 models.dev 查真实窗口
- *  (决定 pi 自动压缩阈值),maxTokens 走 requiredOutputCap —— 与聊天引擎 Claude 分支
- *  **同一个函数**,不是"同源口径"的口头约定。pi 的模型配置要求必须给出 maxTokens
- *  (它会恒发上限字段),所以这里同样属于"协议逼我给数"的场合。 */
+/** Resolve pi model limits (P5): contextWindow from models.dev, maxTokens via requiredOutputCap
+ *  (shared with chat engine Claude branch). */
 function piModelLimitsFor(provider: Provider, model: Model, assistant: Assistant) {
   return {
     contextWindow: contextWindowFor(modelsDevCache, provider, model.modelId),
@@ -738,8 +682,7 @@ function piModelLimitsFor(provider: Provider, model: Model, assistant: Assistant
   };
 }
 
-/** P7:conversation.engineCompactions(DB 任意 JSON)→ 编码器契约。宽容校验:
- *  坏条目丢弃而不是整列作废(与列解析"损坏回 null"同哲学)。 */
+/** P7: parse conversation.engineCompactions into encoder contract, dropping malformed entries. */
 function parseEngineCompactions(raw: JsonValue[] | null | undefined): EngineCompactionRecord[] {
   const records: EngineCompactionRecord[] = [];
   for (const item of raw ?? []) {
@@ -756,16 +699,14 @@ function parseEngineCompactions(raw: JsonValue[] | null | undefined): EngineComp
   return records;
 }
 
-/** P7:本轮压缩产物落 conversation.engineCompactions。cutMessageId 为 null(pi 自动压缩
- *  的切点可能落在本轮 prompt 之后,而本轮消息尚未入库)按"外收拢"落当前尾消息
- *  id——只多保不少保,下一轮编码器按"切点在场"自校验生效。 */
+/** P7: persist compaction records to conversation.engineCompactions (falling back to tail message ID when cutMessageId is null). */
 function applyCapturedEngineCompactions(conversation: Conversation, captured: CapturedEngineCompaction[]): void {
   if (!captured.length) return;
   const tail = selectedConversationMessages(conversation).at(-1);
   const records = parseEngineCompactions(conversation.engineCompactions);
   for (const item of captured) {
     const cutMessageId = item.cutMessageId ?? tail?.id;
-    if (!cutMessageId) continue; // 无任何消息可挂靠(理论不可达):丢记录好过写错切点
+    if (!cutMessageId) continue; // no message to anchor to: drop record rather than writing a bad cut
     records.push({
       cutMessageId,
       summary: item.summary,
@@ -774,27 +715,15 @@ function applyCapturedEngineCompactions(conversation: Conversation, captured: Ca
     });
   }
   conversation.engineCompactions = records as unknown as JsonValue[];
-  // 压缩发生点外显:分割线锚定"压缩时刻的最新消息"(自动/手动压缩同点生效)。
+  // Anchor compaction divider to the latest message at compaction time.
   markCompactionBoundary(conversation);
   markConversationRowDirty(conversation.id);
   scheduleThrottledConvFlush();
 }
 
-/** pi 引擎生成装配(P3 路由 + P4 资源统一 + P7 会话数据统一 + P8/P9 注入面统一)。
- *  T1 起收敛为 pi adapter 的 run 实现:输入是引擎无关 EngineRunContext + pi 专属
- *  piRuntime(由 adapter 在 matches() 判定后透传)。
- *  - prompt 输入取末 USER 节点选中消息(P4 附件面:文档/OCR 文本化与聊天引擎同母本,
- *    图片走 pi 原生 images 通道);prompt 文本经消息模板渲染(四件套之一);
- *  - 引擎上下文 = 编码器从富化后的选中路径历史(不含本轮 prompt 消息)确定性重建,
- *    压缩记录从 conversation.engineCompactions 进同一灌注——重新生成/编辑重发/分支切换
- *    天然生效(UI 选中路径就是引擎记忆,所见即所记);
- *  - 消息富化 = enrichMessages(四件套共享层):模板/时间提醒/lorebook+模式注入/
- *    窗口化(滞回截断 ∨ 压缩切点锚,P9)——聊天位注入/时间提醒随富化全序列(含
- *    合成行)灌进 pi 引擎,与聊天引擎逐字同生效;合成行由 syntheticIds 标出,编码器
- *    挡在切点映射/退化诊断外;系统位注入经 appendSystemPrompt 进 pi 系统面;
- *  - 工具面 = 七个工作区工具 + 通用工具/MCP 桥(P4),审批全部内化在工具 execute;
- *  - 资源面 = createPiSessionResources(技能白名单/AGENTS.md 边界过滤/人设+记忆冻结
- *    appendSystemPrompt/受控 settings)。 */
+/** pi engine generation assembly (P3/P4/P7/P8/P9): adapter run implementation combining
+ *  prompt extraction, enrichMessages, deterministic DB->engine context rebuild, workspace +
+ *  general/MCP tools, and createPiSessionResources. */
 async function runPiWorkspaceGeneration(
   ctx: EngineRunContext & { piRuntime: WorkspaceRuntime | null },
   sink: GenerationEventSink,
@@ -803,16 +732,15 @@ async function runPiWorkspaceGeneration(
   const { conversation, target } = ctx;
   const runtime = ctx.piRuntime;
   if (!runtime) {
-    // 路由不变式:resolveEngine 选中 pi 时 matches() 已确认工作区可用。此处为防御兜底
-    // (adapter WeakMap 透传被回收的极端情况)——不可达于正常路径,报错好过静默走错引擎。
-    throw new Error("pi 引擎被选中但工作区运行时不可用(路由判定与执行不一致)。");
+    // Routing invariant guard: pi was selected by matches() so workspace runtime must exist.
+    throw new Error("pi engine was selected but workspace runtime is unavailable (routing/execution mismatch).");
   }
   const deps = { assistant: ctx.assistant, providerItem: ctx.provider, selectedModel: ctx.model };
   const lastUserNode = [...conversation.messages]
     .reverse()
     .find((node) => (node.messages[node.selectIndex] ?? node.messages[0])?.role === "USER");
   const promptMessage = lastUserNode ? (lastUserNode.messages[lastUserNode.selectIndex] ?? lastUserNode.messages[0]) : null;
-  // prompt 文本先经消息模板渲染(与历史消息同一富化口径),再走附件文本化。
+  // Render prompt text through message template before attachment textification.
   const template = deps.assistant.messageTemplate?.trim() || "{{ message }}";
   const templatedPromptParts = promptMessage
     ? applyTemplateToMessage(promptMessage, template, "user", deps.assistant, deps.selectedModel)
@@ -821,14 +749,12 @@ async function runPiWorkspaceGeneration(
     ? piPromptInputFromParts(templatedPromptParts, deps.selectedModel)
     : { text: "", images: [] };
   if (!promptInput.text && !promptInput.images.length) {
-    // 无文本且无图片输入直接走失败分支给出人话。
-    throw new Error("工作区会话缺少可发送的用户消息内容,无法驱动工作区引擎。");
+    // Fail with a clear message when there is neither text nor image input.
+    throw new Error("Workspace conversation has no sendable user message content to drive the workspace engine.");
   }
 
-  // 四件套富化(P9 灌注统一):历史消息(不含本轮 prompt)经共享层裁决;压缩切点
-  // (effectiveEngineCompaction 单源判定)作为富化窗口锚——注入行/提醒恒在窗口内、恒在
-  // 切点之后:既进模型视野,又永不落进被摘要吸收的旧历史。富化全序列(含合成行)
-  // 进引擎,每轮从 DB 原文重新裁决,DB 零沉淀。
+  // Shared enrichMessages pipeline (P9): anchors window to effectiveEngineCompaction so
+  // injected rows and reminders stay in view after the cut without polluting DB.
   const historySource = selectedConversationMessages(conversation).filter((msg) => msg.id !== promptMessage?.id);
   const compactionRecords = parseEngineCompactions(conversation.engineCompactions);
   const cut = effectiveEngineCompaction(compactionRecords, historySource, deps.selectedModel);
@@ -839,8 +765,7 @@ async function runPiWorkspaceGeneration(
     windowStartMessageId: cut?.cutMessageId,
   });
 
-  // 系统位注入(before/after_system_prompt)经 appendSystemPrompt 进 pi 系统面——
-  // 与人设/记忆/搜索指引同一插槽,位置在 pi Guidelines 之后、project_context 之前。
+  // System-position injections go into pi via appendSystemPrompt alongside persona/memory/search.
   const systemInjection = [enriched.systemInjectionBefore, enriched.systemInjectionAfter].filter(Boolean).join("\n");
   const resources = await createPiSessionResources({
     conversation,
@@ -855,7 +780,7 @@ async function runPiWorkspaceGeneration(
     provider: deps.providerItem,
     model: deps.selectedModel,
     modelLimits: piModelLimitsFor(deps.providerItem, deps.selectedModel, deps.assistant),
-    // 思考强度与聊天引擎同源(助手设置);pi 档位翻译见 model-bridge piThinkingLevelFor。
+    // Thinking level shared with chat engine (assistant setting); translated by piThinkingLevelFor.
     reasoningLevel: deps.assistant.reasoningLevel,
     conversationId: conversation.id,
     cwd: runtime.cwd,
@@ -871,54 +796,43 @@ async function runPiWorkspaceGeneration(
     ],
     sink,
     signal,
-    // steering 轮边界(用户问题②):编排层同一回调直通 pi runner,在 pi turn_end 同步
-    // 调用(落库/队列联动/分裂在 steerBoundary,runner 只拿文本喂 session.steer)。
+    // Steering boundary callback forwarded to pi runner (invoked at turn_end).
     onSteerBoundary: ctx.onSteerBoundary,
   });
   applyCapturedEngineCompactions(conversation, result.capturedCompactions);
   return result.text;
 }
 
-/** 引擎注册表(T1):编排器把各引擎的生成/压缩实现注入 adapter 工厂。pi 在前(工作区
- *  可用即接管),chat 兜底。新增引擎在此注册一行,runGeneration/续跑语义/压缩路由/
- *  审批旁路判定无需再改。 */
+/** Engine registry (T1): pi first (when workspace is available), chat fallback. */
 const ENGINE_REGISTRY = createEngineRegistry({
   chatRun: (ctx, sink, signal) =>
     callProviderStreaming(ctx.conversation, ctx.target, {
       signal,
       sink,
       executeTool: ctx.executeTool,
-      // steering 轮边界(用户问题②):透传给聊天引擎的工具循环骨架。
+      // Forward steering boundary callback to the chat engine tool loop.
       onSteerBoundary: ctx.onSteerBoundary,
-      // P1-4:generateAnswer 入口解析的 assistant/provider/model 贯穿本次生成,
-      // callProviderStreaming 不再从可能已被替换的 state.settings 重新解析。
+      // P1-4: reuse the config snapshot resolved at generateAnswer entry throughout this turn.
       snapshot: { assistant: ctx.assistant, provider: ctx.provider, model: ctx.model },
     }),
   piRun: (ctx, sink, signal) => runPiWorkspaceGeneration(ctx, sink, signal),
   piCompact: (ctx, sink, signal) => runPiWorkspaceCompaction(ctx, sink, signal),
 });
 
-/** 纯生成逻辑：经引擎注册表分发到命中 adapter,由 sink 发出生成事件。
- *  本函数不直接写 state.json、不直接广播 SSE、不直接落盘 SQLite——这些副作用由
- *  协调器 generateAnswer 统一处理。 */
+/** Pure generation dispatch via engine registry; emits events to sink without direct persistence/SSE side effects. */
 async function runGeneration(
   deps: EngineRunContext & { adapter: EngineAdapter },
   sink: GenerationEventSink,
   signal?: AbortSignal,
 ): Promise<string> {
   if (signal?.aborted) throw new DOMException("Generation stopped", "AbortError");
-  // T1:布尔路由退役——引擎选择已收敛为 resolveEngine 选出的 adapter.run。pi 专属
-  // 决策(piRuntime)由 pi adapter 在 matches()/run() 内部携带,不再污染本层。
+  // T1: dispatch through resolveEngine adapter.run (piRuntime is encapsulated in pi adapter).
   return deps.adapter.run(deps, sink, signal);
 }
 
-/** pi 引擎压缩装配(P5 原生 compaction + P7 产物落 engineCompactions)。压缩路由收编:
- *  收敛为 pi adapter 的 compact 实现——路由判定(工作区可用)已由 matches() 承担,
- *  本函数只管驱动;engine_status 经调用方注入的 sink 直通,广播与终局清条不在此层。
- *  压缩的对象是"模型实际看到的消息":与生成路径同一富化裁决(模板/提醒/注入),
- *  但合成消息经 encodableMessages 剥回纯真实行(P9)——手动压缩是用户策展行为,
- *  摘要只覆盖真实对话;注入是配置不是对话,时间提醒只描述节奏,均不进摘要。
- *  窗口锚照常生效:切点前的历史已被上一轮摘要吸收,压缩对象从切点起即可。 */
+/** pi engine compaction assembly (P5 native compaction + P7 engineCompactions persistence).
+ *  Summarizes real conversation messages (synthetic injections stripped via encodableMessages)
+ *  anchored from the last compaction cut. */
 async function runPiWorkspaceCompaction(
   ctx: EngineCompactContext & { piRuntime: WorkspaceRuntime | null },
   sink: GenerationEventSink,
@@ -927,9 +841,8 @@ async function runPiWorkspaceCompaction(
   const { conversation, assistant } = ctx;
   const runtime = ctx.piRuntime;
   if (!runtime) {
-    // 路由不变式:resolveEngine 选中 pi 时 matches() 已确认工作区可用。此处为防御兜底
-    // (与 runPiWorkspaceGeneration 同一防御)——不可达于正常路径,报错好过静默走错引擎。
-    throw new Error("pi 引擎被选中但工作区运行时不可用(路由判定与执行不一致)。");
+    // Routing invariant guard (same as runPiWorkspaceGeneration).
+    throw new Error("pi engine was selected but workspace runtime is unavailable (routing/execution mismatch).");
   }
   const compactionRecords = parseEngineCompactions(conversation.engineCompactions);
   const cut = effectiveEngineCompaction(compactionRecords, selectedConversationMessages(conversation), ctx.model);
@@ -948,20 +861,17 @@ async function runPiWorkspaceCompaction(
     cwd: runtime.cwd,
     root: runtime.root,
     extraAppendSystemPrompt: systemInjection ? [systemInjection] : undefined,
-    // 手动压缩门槛/保留窗口调低(中文 chars/4 低估问题,rationale 见 runner.ts 常量)。
+    // Lower manual compaction threshold/keep window (see runner.ts constants for CJK chars/4 rationale).
     compactionKeepRecentTokens: MANUAL_COMPACT_KEEP_RECENT_TOKENS,
   });
-  // 摘要模型:公共压缩模型优先(ctx.summarizer,装配点已决策),pi 映射不进(自定义
-  // 补全路径的 openai 型服务商等)则回退会话模型——公共设置是偏好不是硬约束,
-  // 压缩必须总能进行,回退留 warn 让用户知情。注意窗口锚定/富化裁决(上方 cut/
-  // enriched)仍按 ctx.model:压缩对象是"会话模型实际看到的消息",与生成路径同一
-  // 视角,勿随摘要模型漂移。
+  // Summarizer model: prefer shared compaction model, fall back to conversation model with a warning
+  // if unmappable in pi. Windowing/enrichment above stays aligned with ctx.model.
   let summarizer = ctx.summarizer;
   if (summarizer.model.id !== ctx.model.id && !mapProviderModelToPi(summarizer.provider, summarizer.model).ok) {
     reportError(
       "provider",
       "warn",
-      `压缩模型 ${summarizer.model.displayName || summarizer.model.modelId} 无法在工作区引擎使用,本次压缩改用会话模型`,
+      `Compaction model ${summarizer.model.displayName || summarizer.model.modelId} cannot be used with the workspace engine; falling back to conversation model`,
       undefined,
       "compact_summarizer_fallback",
     );
@@ -981,18 +891,14 @@ async function runPiWorkspaceCompaction(
     signal,
     sink,
   });
-  // 产物落库是引擎注入实现的义务——与生成路径的压缩捕获同一落点、同一 helper。
+  // Persist compaction records using the same helper as the generation path.
   applyCapturedEngineCompactions(conversation, [result.compaction]);
   return result;
 }
 
-/** 引擎原生压缩入口(压缩路由收编:经注册表分发,与生成路由同源)。返回 null =
- *  命中引擎未声明 compact 能力(chat 无引擎记忆)——调用方回落 UI 历史压缩(聊天
- *  引擎从 UI 历史构建请求,压 UI 历史即压上下文)。工作区不可用(缺根/未信任)时
- *  pi 的 matches() 不命中、落到 chat 兜底,同样回落——与生成路由的降级天然一致。
- *  压缩期间 engine_status 直通状态条,finally 兜底清除(取消/失败不挂"压缩中");
- *  瞬态状态的「怎么发」是引擎的事(经 sink),「怎么播/怎么兜底清」是本层的事,
- *  与 generateAnswer 的 sink 职责划分一致。 */
+/** Native engine compaction entry point via registry. Returns null when the matched engine
+ *  has no compact capability (caller falls back to UI history compaction). Forwards engine_status
+ *  and guarantees clearing it in finally. */
 export async function compactEngineConversation(
   conversation: Conversation,
   customInstructions: string,
@@ -1002,10 +908,8 @@ export async function compactEngineConversation(
   const adapter = resolveEngine(ENGINE_REGISTRY, conversation, assistant);
   if (!adapter.compact) return null;
   const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
-  // 压缩模型公共化(「设置 → 模型 → 场景模型」是公共基础设施):配置了压缩模型则
-  // 所有引擎的摘要生成都用它,未配置回退会话模型。modelExists 先行:压缩模型被
-  // 删除后设置残留 id 不该改变语义(findModel 对不存在 id 会兜底 chatModelId,
-  // 那是"默认聊天模型"不是"用户指定的压缩模型",宁可回退会话模型)。
+  // Shared compaction model: use configured compaction model if it still exists, otherwise fall back
+  // to the conversation model (avoid findModel falling back to default chatModelId).
   const summarizerPicked = modelExists(state.settings.compressModelId)
     ? findModel(state.settings.compressModelId)
     : picked;
@@ -1035,37 +939,25 @@ export async function compactEngineConversation(
   }
 }
 
-/** 会话的引擎判定(注册表路由的只读查询)。编排器外的消费点(审批端点等)用它替代
- *  自行判定(如以"工作区可用"旁路推断引擎),保证与生成/压缩路由永远同源——
- *  第三引擎接入时这些消费点自动跟随注册表,无需再改。 */
+/** Read-only engine lookup for a conversation (single source shared by approval endpoints, etc.). */
 export function resolveEngineForConversation(conversation: Conversation): EngineAdapter {
   return resolveEngine(ENGINE_REGISTRY, conversation, findAssistant(conversation.assistantId));
 }
 
 export async function generateAnswer(conversation: Conversation, regenerateAtNodeId?: string) {
-  // R2-3:入口自带"先中止旧流"不变式。端点级守卫(send/edit/regenerate 的先 abort)挡不住
-  // OCR 续体窗口:两条消息的续体先后异步触发本函数时,后者若直接 generating.set 会顶掉
-  // 前者的 controller——前者成无主流,两路流式交错写同一节点(parts 交叉污染)、且无人能停。
-  // 把端点级纪律下沉为编排器不变式:同会话已有登记流,先 abort 再接管(后到者胜,与端点
-  // 语义一致)。completeConversationGeneration 按 controller 身份幂等,旧流收尾不会误删新登记。
-  // 意图 replaced:接管即继续对话,旧流收尾不冻结队列。
+  // R2-3: abort any existing stream for this conversation before taking over (intent: replaced,
+  // so the old stream does not freeze the queue and cannot interleave writes on the same node).
   abortGeneration(conversation.id, "replaced");
   const controller = new AbortController();
   generating.set(conversation.id, controller);
-  // DB-first:整个生成期持有引用(与 finally 的 release 恰好配对一次;
-  // completeConversationGeneration 有多处幂等调用,release 不能放那里)。
-  // generating 条件本身也挡 sweep,refs 是纵深防御(abort 后 generating 先被清的窗口)。
+  // DB-first: retain conversation ref for the entire generation (paired with release in finally).
   checkoutConversation(conversation.id);
   const assistant = findAssistant(conversation.assistantId);
   const picked = findModel(assistant.chatModelId ?? state.settings.chatModelId);
-  // T1:路由在入口一次判定并贯穿本次生成(与 P1-4 配置快照同理)——引擎选择收敛为
-  // 注册表 resolveEngine(pi 命中工作区三道闸即接管,否则 chat 兜底)。续跑/暂停语义
-  // 不再写死 "!piRuntime",改读 adapter.resumeSemantics。
+  // T1: resolve engine once at entry for this generation; read adapter.resumeSemantics.
   const adapter = resolveEngine(ENGINE_REGISTRY, conversation, assistant);
   const isRunAndSuspend = adapter.resumeSemantics === "run-and-suspend";
-  // 重新生成 ASSISTANT:调用方已在该 node 追加空占位 message 并把 selectIndex 指向它,
-  // 直接复用,绕开 ensureAssistantGenerationNode(它会复用末尾 assistant 或新建 node,
-  // 都不是"在指定 node 上新增分支")。find 不到时安全回退到默认逻辑。
+  // Regenerate ASSISTANT: reuse the caller-appended placeholder message on targetNodeId if found.
   let assistantNode: MessageNode;
   if (regenerateAtNodeId) {
     const found = conversation.messages.find((n) => n.id === regenerateAtNodeId);
@@ -1074,30 +966,18 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
     assistantNode = ensureAssistantGenerationNode(conversation, picked.model.id);
   }
   const currentMessage = assistantNode.messages[assistantNode.selectIndex];
-  // Steer 边界节点分裂：本次生成的流式落点句柄。初始 = ai_1；steer 边界由 steerBoundary
-  // 经 retarget 换绑到 ai_2。下方 sink/applyEvent/finalization/abort/失败/审批判定全部改读
-  // session 当前值，不再硬编码 assistantNode/currentMessage——steer 后延续输出自然落进新节点。
-  // 所有权记录(activeGenerationMessages)由 session 内部随落点维护。
+  // Generation session handle for steer-boundary node splitting (starts at ai_1, retargets to ai_2).
   const session = createGenerationSession(conversation.id, { node: assistantNode, message: currentMessage });
-  // P1-3:四条出口路径(pending/done/aborted/failed)的共同收尾序列。差异只在 parts 与
-  // finishedAt 处理,由 applyParts 注入。completeConversationGeneration 幂等,finally 兜底。
-  // 落点读 session 当前值:无 steer 时=ai_1,有 steer 时=ai_2——四条路径同正确。
+  // P1-3: shared finalization sequence for all four exit paths (pending/done/aborted/failed).
   const finalizeOutcome = (applyParts: () => void) => {
-    // 批6复审 G2:接管守卫——被新流接管且新流复用同一消息对象时,旧流的收尾若继续执行,
-    // 会对新流正在写的回答做 transforms/盖 finishedAt/写估算 usage,失败分支甚至把
-    // "请求失败"文本和 model_call_error 注解追加进去。此时静默退出(消息已易主,由新流
-    // 负责收尾);新流用的是新消息对象时,旧流仍照常收尾自己的消息,行为不变。
+    // Batch 6 G2: takeover guard — exit silently if taken over and the new stream reused this message.
     const owner = generating.get(conversation.id);
     if (owner && owner !== controller && activeGenerationMessages.get(conversation.id) === session.message) return;
     applyOutputTransforms(session.message, assistant);
     finishReasoningParts(session.message);
-    // #59 补完:工具卡与思维链同规则收口——本流终局仍无终点戳的已执行工具在此定格
-    // (停止/失败路径的卡不走 applier 的 tool_result 终局,不补则前端按孤儿卡隐藏时长)。
-    // pending 待审批卡由 finishToolParts 自行跳过(等待期间照走表)。
+    // #59: finalize timestamps for completed tool cards (pending cards are skipped by finishToolParts).
     finishToolParts(session.message);
-    // 终局一律摘 loading 占位:正常路径由首个 delta 摘,但空回复 / 首个 delta 前中止 /
-    // 删会话接管等路径没人摘,前端"打字点"会永久残留在已完结消息上。四条出口统一在此收口
-    // (stop 端点因不经本函数仍自行摘除)。
+    // Always strip loading placeholders on finalization so typing dots never stick on finished messages.
     stripLoadingPlaceholder(session.message);
     applyParts();
     ensureUsage(session.message, conversation);
@@ -1106,14 +986,10 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
     broadcastNodeUpdate(conversation, session.node);
     broadcastConversation(conversation);
   };
-  // T1:续跑语义读 adapter 声明——仅 pause-resume 引擎(聊天)有"整批暂停→逐卡批准→
-  // 重触发续跑";run-and-suspend 引擎(pi)的工具审批由 approval-gate 挂起汇合,不重触发。
+  // T1: only pause-resume engines (chat) resume pending tool batches here; pi uses approval-gate.
   const resumingApprovedTools = adapter.resumeSemantics === "pause-resume" && hasResumableToolParts(currentMessage);
   currentMessage.finishedAt = null;
-  // R7-2:重入生成(续写/重试复用同一消息对象)时清掉上一轮的失败标记,
-  // 本轮成功后前端错误横幅不再残留;本轮再失败会在 catch 里重新落标记。
-  // 异常数据容忍:annotations 缺失(手改/极老数据)不能让生成入口崩死整个会话——
-  // 这里顺手自愈为数组,后续 push 同样安全(用户数据安全优先)。
+  // R7-2: clear previous model_call_error on retry/resume; initialize annotations array if missing.
   currentMessage.annotations = (currentMessage.annotations ?? []).filter(
     (item) => !(typeof item === "object" && item !== null && (item as { type?: unknown }).type === "model_call_error"),
   );
@@ -1121,9 +997,7 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
   // supports regenerate, which reuses the same message object.
   streamStartedMessages.delete(currentMessage);
   if (!resumingApprovedTools) {
-    // 专题11复审:非续跑的重入生成(重试等复用同一消息对象)清掉上一代 usage——
-    // mergeTokenUsage 的“新值>0 才覆盖”会把上一代的 cachedTokens/completionTokens
-    // 带进本轮统计。续跑(工具审批恢复)是同一请求的延续,保留。
+    // Topic 11: clear prior tokenUsage on non-resume retries so mergeTokenUsage does not carry stale counts.
     currentMessage.usage = null;
     // Show a loading placeholder immediately so the UI has visual feedback during the
     // upstream first-token wait. addStreamText / replaceLoadingReasoningWithTool will
@@ -1136,18 +1010,15 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
     if (resumingApprovedTools) {
       await resumeApprovedToolParts(conversation, assistant, currentMessage, assistantNode, false, controller.signal);
     }
-    // 工具执行闭包：把 server.ts 里的 executeToolCall 包装成 ToolExecutor 接口。
-    // 这里保留对全局 state 的读写（如 saveToolBinaryContent），因为协调器仍然是唯一拥有
-    // state 写权限的层；后续 Phase 会再把文件落盘拆到 files/ 模块。
+    // ToolExecutor closure wrapping executeToolCall; orchestrator retains global state write ownership.
     const executeTool: ToolExecutor = async (toolCall, context) => {
-      // 注入生成级 signal（工作区工具据此取消，bash 连杀进程树）与部分输出回写
-      // （bash 执行中把尾部输出写进 tool part，走现有 touchStream 合帧管线）。
+      // Inject generation signal (cancels workspace tools / bash process tree) and partial output callback.
       const raw = await executeToolCall(toolCall, assistant, {
         ...context,
         signal: controller.signal,
         onToolPartialOutput: (output) => applyEvent({ kind: "tool_result", toolCallId: toolCall.id, output, final: false }),
       });
-      // ask_user / MCP 审批等 pending 状态直接作为单 output 载荷返回，让协调器走暂停路径。
+      // Return pending status (ask_user / MCP approval) directly as output so orchestrator pauses.
       if (isRecord(raw) && "pending" in raw) {
         return { output: [raw as unknown as ToolPendingOutput] };
       }
@@ -1155,9 +1026,7 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
       const output = await realizeToolResult(normalized);
       return { output };
     };
-    // P2(pi 引擎):内联 applyEvent 抽取为共享应用器(conversations/generation-apply.ts,
-    // 逐字搬迁行为零变)——聊天引擎与 pi 事件桥共用同一份"事件→parts"写入字典。
-    // 落点 = session 活视图:steer 换绑后,后续事件自动应用到 ai_2(应用器每事件现读)。
+    // P2: shared event applier (conversations/generation-apply.ts) reading session live target.
     const applyEvent = createGenerationEventApplier({
       conversation,
       get node() {
@@ -1168,8 +1037,7 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
       },
     });
     const sink: GenerationEventSink = (event) => {
-      // P5:引擎瞬态状态(压缩中/自动重试)不落库不产 part,直通会话 SSE 状态条;
-      // 其余事件照走应用器。generateAnswer finally 兜底 busy:false,中途 abort 不挂条。
+      // P5: forward transient engine_status directly to SSE (cleared in finally); apply all other events.
       if (event.kind === "engine_status") {
         broadcastEngineStatus(conversation.id, event.status);
         return;
@@ -1184,11 +1052,7 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
         provider: picked.provider,
         model: picked.model,
         executeTool,
-        // steering 轮边界(用户问题②):唯一装配点。聊天引擎在工具循环轮边界与最终轮调用;
-        // pi 引擎在 turn_end 调用;未来引擎在「即将构建下一模型请求前」调用同一回调即自动
-        // 继承分裂能力(收口当前节点、落库 steer user、新开 continuation 节点并换绑)。
-        // 声明 steering:"none" 的引擎不下发——排水即分裂,不能注入的引擎不该有机会排水;
-        // 其补发留在队列由收尾派发兜底。
+        // Steering boundary callback (omitted for engines declaring steering: "none").
         ...(adapter.steering === "boundary" ? { onSteerBoundary: () => steerBoundary(conversation.id, session) } : {}),
         adapter,
       },
@@ -1197,9 +1061,7 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
     );
     if (controller.signal.aborted) throw new DOMException("Generation stopped", "AbortError");
     if (adapter.resumeSemantics === "pause-resume" && hasPendingToolApproval(session.message)) {
-      // 注:hasPendingToolApproval 判定在 applyOutputTransforms 之前与旧实现一致——
-      // 旧实现先 transform 再判定,但 transform 只改 text/reasoning parts,不触碰 tool
-      // parts 的 approvalState,判定结果不受影响;两分支的 transform 都由 finalize 统一做。
+      // Note: hasPendingToolApproval is unaffected by applyOutputTransforms (which only touches text/reasoning).
       finalizeOutcome(() => {
         session.message.finishedAt = null;
       });
@@ -1218,8 +1080,7 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
     });
     const snapshot = cloneConversation(conversation);
     void runPostGenerationTasks(conversation.id, snapshot, session.message.id);
-    // 语音模式回复通道:本条若源自「等回复的排队生成」,把该轮 assistant 文本交付等待方。
-    // 空正文交付 null(语音模式据此跳过播报)。已交付集合防「同消息被接管重跑」重复交付。
+    // Voice mode reply channel: deliver assistant text (or null if empty) to waiting caller once.
     const replySourceId = queuedGenerationSource.get(conversation.id);
     if (replySourceId && !deliveredQueuedGenerations.has(replySourceId)) {
       deliveredQueuedGenerations.add(replySourceId);
@@ -1230,17 +1091,10 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
       completeConversationGeneration(conversation.id, controller);
       return;
     }
-    // 批6复审 G3:abort 意图支配错误分类——部分 fetch 实现/上游在 abort 时抛的是普通
-    // 网络错误而非 AbortError,若走失败分支会给用户主动停止的回答追加"请求失败"+错误
-    // 注解并弹全局错误。只要本流已被要求中止,一律按中止收尾。
+    // Batch 6 G3: treat any error as abort if controller.signal.aborted (some fetch impls throw network errors on abort).
     if (controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError")) {
-      // 终局三态之 Interrupted:本流以中止收尾。队列命运由中止方声明的意图决定(见
-      // generation-state GenerationAbortReason):interrupted(用户 stop)→ 冻结,等显式
-      // resume(对齐 Codex Interrupted 不派发);replaced(写入口接管)→ 不冻结,新流收尾
-      // 照常派发(对齐 Codex 新输入开 turn 后 Completed 续跑);deleted → 队列随会话已清,
-      // 无事可做。无意图的中止(外部/未知来源)按最保守的 interrupted 处理——宁停勿乱跑。
-      // 此前靠「登记在册是否另一个 controller」推断接管,在 OCR 续体窗口里旧流的 catch
-      // 会抢在新流登记前执行,把接管误判成打断并冻结队列(2026-09-20 用户测试 1 症状)。
+      // Interrupted exit: queue fate follows GenerationAbortReason (interrupted -> hold; replaced -> keep running;
+      // deleted -> already cleared; unknown -> conservatively hold).
       const reason = abortReasonOf(controller.signal) ?? "interrupted";
       if (reason === "interrupted") {
         holdMessageQueue(conversation.id);
@@ -1251,7 +1105,7 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
       });
       return;
     }
-    // 匿名遥测:只记"发生了一次 provider 失败",不采集错误内容/模型/服务商。
+    // Anonymous telemetry: record only that a provider failure occurred (no error text/model/provider).
     bumpAnalyticsErrCount();
     const rawContent = err instanceof Error ? err.message : String(err);
     const proxyHint = classifyProxyError(err, state.settings.proxyConfig);
@@ -1259,54 +1113,36 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
       proxyHint
       ?? classifyContextOverflowError(err)
       ?? classifyOutputCapError(err)
-      // 限流排在凭证失效之前:refresh 撞上游 429 时,错误串同时含 "OAuth refresh failed"
-      // 与 "429",此刻"稍后重试"比"重新登录"准确(transient 不该引导重登)。
+      // Check rate-limit before auth failure: a 429 during OAuth refresh is transient, not expired credentials.
       ?? classifyRateLimitError(err)
       ?? classifyOAuthCredentialError(err)
-      ?? `请求失败：${rawContent}`;
-    // P2-1(N-7 归宿):失败文本除了落在消息注解上(仅会话内可见),还上报全局通道——
-    // 用户不在该会话页时也能收到通知(批2 接前端 toast)。
+      ?? `Request failed: ${rawContent}`;
+    // P2-1: also report failure globally so users away from this conversation still get notified.
     reportError("provider", "error", failureText, err);
-    // 消息发送队列:失败自动暂停(保留全部排队项,待用户手动 resume 续跑)。对齐 APP
-    // onGenerationFinished(cause != null) → pause。仅真失败暂停——用户主动 stop/中止在上面
-    // 已 return,不会到这;故 stop 不会暂停队列,只停在「无下一条自动点火」。
+    // Auto-pause message queue on failure (items kept until manual resume; user stop returned above).
     pauseMessageQueue(conversation.id);
     broadcastQueueState(conversation.id);
     finalizeOutcome(() => {
-      // 错误零污染正文(对齐 Android addError):失败详情只活在 model_call_error 注解的
-      // message 字段,由前端错误卡呈现;正文保留半截真实产出。既无正文也无错误的流
-      // (中止/纯失败)不会走到这里——中止分支已先行返回。
+      // Keep error out of body text (aligned with Android addError): store details in model_call_error annotation.
       session.message.finishedAt = new Date().toISOString();
-      // R7-2:结构化错误标记——前端错误卡由它驱动,详情取注解的 message 字段,
-      // 不再对正文做关键词正则(讨论 HTTP 状态码/超时的正常回答不误报)。
+      // R7-2: structured error annotation driving the UI error card.
       session.message.annotations.push({ type: "model_call_error", message: failureText });
     });
   } finally {
-    // 语音模式回复通道兜底:成功路径已交付;走到 finally 仍未交付 = 本条排队生成以
-    // abort/失败/被接管收尾(均无可播报回复),交付 null 让语音模式跳过播报、直接重开麦。
+    // Voice mode reply fallback: deliver null if stream ended via abort/error/takeover without delivering.
     const replySourceId = queuedGenerationSource.get(conversation.id);
     if (replySourceId && !deliveredQueuedGenerations.has(replySourceId)) {
       deliveredQueuedGenerations.add(replySourceId);
       deliverQueuedReply(conversation.id, replySourceId, null);
     }
-    // 消息发送队列续跑的归属:被 replaced(写入口接管)的旧流不派发——接管方自己的收尾
-    // 负责续跑(compress 无新流,其端点 finally 显式续跑)。若旧流在此派发,慢 OCR 窗口里
-    // 会抢在接管方登记之前点火队首,把排队消息排到用户刚发/刚编辑的消息之前。deleted
-    // 同理无事可做(队列已随会话清除)。interrupted/正常/失败收尾照常尝试派发,由
-    // dispatchMessageQueue 的门控(占用/压缩/失败暂停/打断冻结)各自停稳。
+    // Only non-replaced, non-deleted streams attempt queue dispatch on exit (gated by dispatchMessageQueue).
     const abortReason = controller.signal.aborted ? abortReasonOf(controller.signal) ?? "interrupted" : null;
     const continuationOwnedByReplacer = abortReason === "replaced" || abortReason === "deleted";
-    // P5:生成终局兜底清引擎状态条——压缩/重试进行中 abort/失败时,end 事件可能永远
-    // 不来,不清会挂死"压缩中"。幂等,聊天引擎路径广播空集合无副作用。T1:判定改读
-    // resumeSemantics——只有 run-and-suspend 引擎(pi)会发瞬态状态条,聊天引擎不发。
+    // P5: clear transient engine status bar on exit for run-and-suspend engines (prevents stuck indicator).
     if (isRunAndSuspend) broadcastEngineStatus(conversation.id, { busy: false });
-    // 域4-1:审批等待注册表兜底清除——gateToolApproval 的正常路径(决定/中止)已注销,
-    // 这里是"生成终局但审批仍挂着"的防御(引擎 run 因故结束而 execute 未走到注销)。
-    // 幂等(delete 不存在键无副作用),与 busy:false 同点收口。
+    // Domain 4-1: leak guard clearing any remaining approval waiters on generation exit.
     awaitingApproval.delete(conversation.id);
-    // steering 通道残留清扫:生成收尾时仍未被注入的补发(引擎无轮边界可注入:纯文本
-    // 流无工具轮、pi 会话收束竞态等)直接作废——FIFO 队列仍持有同一条消息,上方
-    // dispatchMessageQueue 派发兜底,零丢失。不清扫会让残留漂到下一轮生成被误注入。
+    // Clear any uninjected steering items on exit (still held in FIFO queue for dispatchMessageQueue).
     clearSteeringChannel(conversation.id);
     if (conversationStillExists(conversation.id)) {
       broadcastNodeUpdate(conversation, session.node);
@@ -1314,13 +1150,7 @@ export async function generateAnswer(conversation: Conversation, regenerateAtNod
     }
     completeConversationGeneration(conversation.id, controller);
     releaseConversation(conversation.id);
-    // 生成真正结束(登记已清)→ 派发队列下一条。终局三态门控(对齐 Codex
-    // ThreadIdleCause):失败已在 catch 里 pause、用户中止已在 abort 分支 hold——
-    // dispatchMessageQueue 的门控让它们各自停稳;正常收尾则接续点火。被接管时跳过
-    // (接管方自会续跑)。审批暂停(pause-resume 引擎的 pending 工具卡)也拦住:
-    // 审批中的 turn 在 Codex 语义里仍是 active turn(start_turn_if_idle 返回 NotIdle),
-    // 用户批准/拒绝后重触发的 generateAnswer 再走到这里时续派发。pi 引擎的审批在
-    // execute 内挂起(generating 仍在册),generating 门已天然拦住,不到此判。
+    // Dispatch next queued message once generation fully ends (skipped on takeover or pending approval).
     if (!continuationOwnedByReplacer && !hasPendingToolApproval(session.message)) dispatchMessageQueue(conversation.id);
   }
 }
@@ -1338,9 +1168,7 @@ export function ensureAssistantGenerationNode(conversation: Conversation, modelI
     selectIndex: 0,
   };
   conversation.messages.push(assistantNode);
-  // 新节点立即标脏:节点创建到第一个 chunk 之间存在窗口,若此窗口内导出/统计(DB-first
-  // 读活库)或进程崩溃,未标脏的节点不在任何落库计划里。标脏后 flushConvDirtyNow 可见,
-  // 与旧"读内存必含该节点"行为对齐。
+  // Mark new node dirty immediately so DB-first reads/exports see it even before the first chunk arrives.
   markMessageNodeDirty(conversation.id, assistantNode.id);
   scheduleThrottledConvFlush();
   return assistantNode;

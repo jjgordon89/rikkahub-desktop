@@ -1,6 +1,6 @@
-// media/asr.ts — 语音识别（OpenAI Realtime / DashScope / 火山引擎实时会话与文件转写）
-// 纪律：负责 ASR Provider 默认值/归一化、WebSocket 实时会话与转写实现，不处理路由。
-// 请求日志暂经 ../server 的 addLog 记录（3.5 拆 api/ 时收敛）。
+// media/asr.ts — Speech recognition (OpenAI Realtime / DashScope / Volcengine realtime sessions & file transcription)
+// Rule: handles ASR provider defaults/normalization, WebSocket realtime sessions, and transcription; no routes.
+// Request logs temporarily go through ../server's addLog (to be consolidated when splitting api/).
 
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { AsrProvider, AsrRealtimeSession } from "../foundation/types";
@@ -12,9 +12,9 @@ import { textBody } from "../model-providers";
 import { addLog } from "../api/logs";
 import { reportError } from "../observability/app-errors";
 
-/** 桌面端「认识且能跑」的 ASR 类型守卫(单一判定入口)。mimo/step 等 APP 独家类型
- *  返回 false——存储层必须原样保留它们的判别符(见 normalizeAsrProviders),消费点靠
- *  本守卫显式拒绝/兜底,绝不静默当别家跑。 */
+/** Type guard for ASR providers supported on desktop (single source of truth). Mobile-only types
+ *  like mimo/step return false — storage preserves them verbatim (see normalizeAsrProviders),
+ *  and consumers explicitly reject/fallback instead of silently running another provider. */
 export function isPcKnownAsrType(type: unknown): boolean {
   return (PC_KNOWN_ASR_TYPES as readonly string[]).includes(String(type));
 }
@@ -64,22 +64,22 @@ export function defaultAsrProvider(type: AsrProvider["type"] = "openai_realtime"
 export function normalizeAsrProviders(value: unknown): AsrProvider[] {
   if (!Array.isArray(value)) return [];
   const records = value.filter(isRecord);
-  // backup C4/B2 联动:存在「本端未实现、跨端保留」的类型时上报一次(warn),让用户在错误中心
-  // 看到「这个语音识别服务来自移动端,桌面端暂不支持」——保留 ≠ 静默(30s 风暴合并防刷屏)。
+  // backup C4/B2: warn once when unimplemented mobile-only types are preserved so the user sees it
+  // in the error center (30s deduplication prevents spam).
   const preservedTypes = [...new Set(records.map((i) => String(i.type ?? "")).filter((t) => t && !isPcKnownAsrType(t)))];
   if (preservedTypes.length > 0) {
-    reportError("media", "warn", `检测到 ${preservedTypes.length} 类来自 APP端的语音识别服务，桌面端暂不支持，已原样保留以便回传：${preservedTypes.join("、")}`, undefined, "voice_provider_preserved", { kind: "asr", types: preservedTypes.join(",") });
+    reportError("media", "warn", `Detected ${preservedTypes.length} mobile-only ASR provider type(s) not yet supported on desktop; preserved for sync: ${preservedTypes.join(", ")}`, undefined, "voice_provider_preserved", { kind: "asr", types: preservedTypes.join(",") });
   }
   return records
     .map((item) => {
       const rawType = String(item.type ?? "");
-      // 跨端往返保真(backup C4):APP 有 5 家 ASR(openai_realtime/dashscope/volcengine/
-      // mimo/step),桌面端只实现前 3 家。mimo/step 在存储层必须原样保留 type——若在此收敛成
-      // openai_realtime,用户精心配的 MiMo/阶跃 ASR 会在 APP→PC→APP 往返里被无声没收(这正是
-      // "导入了一点反应都没有"的实锤之一)。保留后消费点显式降级(见 isPcKnownAsrType 守卫)。
+      // Cross-platform round-trip fidelity (backup C4): mobile has 5 ASR providers (openai_realtime/dashscope/volcengine/
+      // mimo/step), desktop implements the first 3. Preserve mimo/step types verbatim in storage instead of
+      // coercing to openai_realtime so mobile configs survive APP->PC->APP round-trips.
+      // Consumers explicitly reject them via isPcKnownAsrType.
       const type = isPcKnownAsrType(rawType) ? rawType : rawType || "openai_realtime";
-      // 本端认识的类型套默认模板补全缺省字段;不认识的类型不套模板(避免 openai 默认
-      // websocketUrl/model 污染),仅补 ASR 必填骨架,其余字段原样透传待 APP 取回。
+      // Known types get default templates; unknown types only get required skeleton fields
+      // (avoiding openai default websocketUrl/model pollution) and pass remaining fields through.
       const base = isPcKnownAsrType(type) ? defaultAsrProvider(type) : null;
       return {
         ...base,
@@ -115,10 +115,10 @@ function openAiAsrTranscriptionEndpoint(provider: AsrProvider) {
 export async function transcribeAudioWithAsrProvider(file: File) {
   const provider = selectedAsrProvider();
   if (!provider) throw new Error("No ASR provider configured");
-  // 消费点降级(backup C4):mimo/step 等桌面端未实现的类型在存储层被原样保留(见
-  // normalizeAsrProviders),这里显式拒绝并告知,绝不能落进 else 分支当 volcengine 跑。
+  // Consumer fallback (backup C4): reject unimplemented mobile-only types explicitly instead of
+  // falling into the else branch as volcengine.
   if (!isPcKnownAsrType(provider.type)) {
-    throw new Error(`当前桌面端尚不支持「${provider.name}」(${provider.type})语音识别——该配置来自 APP端，请改用 OpenAI / DashScope / 火山引擎，或在 APP端使用`);
+    throw new Error(`Desktop does not yet support ASR provider "${provider.name}" (${provider.type}) from mobile. Please use OpenAI, DashScope, or Volcengine, or use it on mobile.`);
   }
   if (!provider.apiKey.trim()) throw new Error("ASR API Key is empty");
   const endpoint = provider.type === "openai_realtime"
@@ -151,7 +151,7 @@ export async function transcribeAudioWithAsrProvider(file: File) {
     method: "POST",
     headers,
     body: form,
-    timeoutMs: 120_000, // 长音频转写偏慢,30s 默认会误杀
+    timeoutMs: 120_000, // long audio transcription is slow; 30s default would time out
   });
   const rawText = await response.text();
   addLog({
@@ -205,9 +205,9 @@ function asrPublishTranscript(session: AsrRealtimeSession) {
   asrSendClient(session, { type: "transcript", transcript });
 }
 
-/** 服务端 VAD 判停信号(语音模式专用):一句话说完、转写定稿时推一次。携带该句最终文本,
- *  前端据此收尾当前 utterance 并触发发送。去抖——同一句只推一次(Volcengine definite 会随
- *  累积全文重复到达;OpenAI/DashScope completed 本就一次)。 */
+/** Server-side VAD end-of-turn signal (voice mode): emitted once when an utterance finalizes.
+ *  Frontend finalizes the utterance and sends. Debounced once per utterance (Volcengine definite
+ *  repeats with cumulative text; OpenAI/DashScope completed already fires once). */
 function asrSendTurnEnd(session: AsrRealtimeSession, text: string) {
   const trimmed = text.trim();
   if (!trimmed || trimmed === session.lastTurnEndText) return;
@@ -316,7 +316,7 @@ function handleTextAsrEvent(session: AsrRealtimeSession, text: string) {
       session.partialTranscripts.delete(itemId);
       if (transcript) session.completedTranscripts.push(transcript);
       asrPublishTranscript(session);
-      // 一句话定稿 = 服务端 VAD 判停;通知语音模式收尾(听写模式忽略此消息)。
+      // Finalized utterance = server VAD turn end; notify voice mode (dictation mode ignores this).
       if (transcript) asrSendTurnEnd(session, transcript);
       break;
     }
@@ -384,8 +384,8 @@ function handleVolcAsrEvent(session: AsrRealtimeSession, data: ArrayBuffer) {
       session.lastText = text;
       asrSendClient(session, { type: "transcript", transcript: text });
     }
-    // 火山 VAD 判停:utterances[*].definite=true 表示该句经二遍纠错定稿。取定稿句文本推 turn_end;
-    // definite 句会随累积全文重复到达,靠 asrSendTurnEnd 的去抖(lastTurnEndText)只推一次。
+    // Volcengine VAD turn end: utterances[*].definite=true marks a finalized utterance; emit turn_end.
+    // Repeated definite updates are deduplicated by asrSendTurnEnd (lastTurnEndText).
     const utterances = (raw.result?.utterances ?? []) as Array<Record<string, any>>;
     const definiteText = utterances
       .filter((u) => u?.definite === true)
@@ -430,10 +430,10 @@ export function startAsrRealtimeSession(client: any, providerId?: string) {
     client.send(JSON.stringify({ type: "error", error: "ASR API Key is empty" }));
     return;
   }
-  // 消费点降级(backup C4):未实现的跨端类型(mimo/step 等)显式拒绝,不落进下方
-  // else 分支被当 volcengine 端点连上错误的 WebSocket。
+  // Consumer fallback (backup C4): explicitly reject unimplemented cross-platform types (mimo/step)
+  // instead of falling through to the volcengine WebSocket branch.
   if (!isPcKnownAsrType(provider.type)) {
-    client.send(JSON.stringify({ type: "error", error: `当前桌面端尚不支持「${provider.name}」(${provider.type})语音识别，请在 APP端使用` }));
+    client.send(JSON.stringify({ type: "error", error: `Desktop does not yet support ASR provider "${provider.name}" (${provider.type}); please use it on mobile.` }));
     return;
   }
   const endpoint = provider.type === "openai_realtime"
@@ -467,8 +467,8 @@ export function startAsrRealtimeSession(client: any, providerId?: string) {
         Authorization: `Bearer ${provider.apiKey}`,
         ...(provider.type === "dashscope" ? { "OpenAI-Beta": "realtime=v1" } : {}),
       };
-  // Bun 的 WebSocket 不自动读 HTTPS_PROXY env (跟 fetch 不同), 必须显式传 proxy 选项,
-  // 否则 ASR/TTS 的 wss 请求在配了代理的环境下会绕过代理直连失败。
+  // Bun's WebSocket does not auto-read HTTPS_PROXY (unlike fetch); must pass proxy explicitly
+  // or ASR/TTS wss connections will bypass the proxy and fail.
   const wsProxy: string | undefined = (() => {
     const cfg = state?.settings?.proxyConfig;
     const mode = cfg?.mode ?? "auto";

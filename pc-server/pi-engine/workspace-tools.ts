@@ -1,25 +1,9 @@
-// pi-engine/workspace-tools.ts — 我们的七个工作区工具注册为 pi customTools(P3)
+// pi-engine/workspace-tools.ts — Registers our seven workspace tools as pi customTools (P3).
 //
-// 方案 §4.3 裁决:pi 的大脑 + 我们已 pi 化的手。pi 内建工具不启用(noTools:"builtin",
-// 它们绕开我们的审批与边界壳);本模块把 workspace/ 的守卫+执行内核
-// (executeWorkspaceToolCore:三道闸/危险命令拦截/宽严边界/K3 shell)包装成 pi
-// ToolDefinition。名称/描述/JSON Schema 复用移植层(与 pi 原版逐字一致,模型无感);
-// promptSnippet/promptGuidelines 逐字镜像 pi 内建工具(coding-agent/src/core/tools/*.ts),
-// 系统提示词的 Available tools/Guidelines 措辞与 pi 原生体验等同(§七-3 实证:
-// 有 snippet 才进 Available tools)。
-//
-// 审批内化(方案 §4.4):execute 里查三档矩阵(tools/approval.initialApprovalState,
-// 与聊天引擎同一判定函数)→ 生命周期(挂卡/等待/放行/拒绝/中止收敛)在共享状态机
-// approval-flow.gateToolApproval 里,与 MCP 桥/通用工具(general-tools)同一份。
-//
-// executionMode 全部 "sequential":pi 默认并行执行工具批(agent.ts:230),批内任一
-// sequential 即整批顺序(agent-loop.ts:422)——审批卡"执行到哪个弹哪个"的节奏、
-// bash 输出不交错、与聊天引擎顺序执行心智,三者都靠它。
-//
-// 参数校验:pi 对 JSON Schema(非 TypeBox)参数走 coerceWithJsonSchema 官方分支
-// (pi/packages/ai/src/utils/validation.ts:283),我们的 OpenAI 形状 schema 原样可用;
-// edit 与 pi 原版一样挂 prepareArguments,legacy 形状(顶层 oldText/JSON 字符串 edits)
-// 在校验前修复。
+// Wraps workspace/ executeWorkspaceToolCore (guards, dangerous command blocking, boundaries, K3 shell)
+// into pi ToolDefinitions while disabling pi built-in tools (noTools: "builtin").
+// Approval is internalized via approval-flow.gateToolApproval, and executionMode is "sequential"
+// so approval cards and bash output stay ordered.
 
 import type { ToolDefinition } from "../../pi/packages/coding-agent/src/core/extensions/types.ts";
 import type { Assistant, Conversation, JsonValue } from "../foundation/types";
@@ -34,7 +18,7 @@ import { gateToolApproval } from "../inference-engine/approval-flow";
 type PiToolParameters = ToolDefinition["parameters"];
 type PiToolResult = Awaited<ReturnType<ToolDefinition["execute"]>>;
 
-/** pi 内建工具的 Available tools 一行摘要,逐字镜像(来源 file:line 见各行尾)。 */
+/** One-line Available tools summaries mirrored verbatim from pi built-in tools. */
 const PROMPT_SNIPPETS: Record<WorkspaceToolName, string> = {
   read: "Read file contents", // tools/read.ts:213
   bash: "Execute bash commands (ls, grep, find, etc.)", // tools/bash.ts:328
@@ -45,9 +29,7 @@ const PROMPT_SNIPPETS: Record<WorkspaceToolName, string> = {
   ls: "List directory contents", // tools/ls.ts:104
 };
 
-/** pi 内建工具的 Guidelines 追加条目,逐字镜像。bash 的 PI_* 环境变量条目不镜像
- *  (它以 exposeSessionEnvironment 为前提,我们不暴露 pi 会话环境变量);grep/find/ls
- *  与 pi 一致无条目。 */
+/** Guidelines entries mirrored from pi built-in tools (omitting PI_* env vars for bash). */
 const PROMPT_GUIDELINES: Partial<Record<WorkspaceToolName, string[]>> = {
   read: ["Use read to examine files instead of cat or sed."], // tools/read.ts:214
   write: ["Use write only for new files or complete rewrites."], // tools/write.ts:192
@@ -60,18 +42,15 @@ const PROMPT_GUIDELINES: Partial<Record<WorkspaceToolName, string[]>> = {
 };
 
 export interface PiWorkspaceToolsContext {
-  /** 会话对象(审批矩阵的 workspaceId/workspaceCwd 语境 + 执行内核的会话归属守卫)。 */
+  /** Conversation instance (provides workspaceId/workspaceCwd context and ownership guard). */
   conversation: Conversation;
-  /** 生成快照里的助手(initialApprovalState 签名;工作区工具的判定实际只依赖会话)。 */
+  /** Assistant snapshot (for initialApprovalState signature). */
   assistant: Assistant;
-  /** 审批状态迁移事件下沉(pending/approved/denied 卡状态,与桥共用同一应用器)。 */
+  /** Sink for approval state transition events (pending/approved/denied). */
   sink: GenerationEventSink;
 }
 
-/** 内核产出 → pi AgentToolResult。content 形状与 pi TextContent/ImageContent 同构
- *  (移植层 types.ts 就是按 pi 形状定义的);details 打上 {workspace:{tool,details}}
- *  标记,事件桥据此还原 part metadata(前端 diff/exitCode 渲染契约,与聊天引擎
- *  runtime.toToolResult 同源同截断)。 */
+/** Map core tool output to pi AgentToolResult with {workspace:{tool,details}} metadata for event-bridge. */
 function toPiToolResult(name: WorkspaceToolName, output: WorkspaceToolOutput<unknown>): PiToolResult {
   const details = jsonSafeDetails(output.details);
   return {
@@ -87,7 +66,7 @@ function buildTool(
 ): ToolDefinition {
   return {
     name,
-    // pi 内建工具的 label 就是小写工具名(tools/*.ts);label 仅 TUI 用,保持同构。
+    // Match pi built-in tool label (lowercase tool name).
     label: name,
     description: declaration.description,
     promptSnippet: PROMPT_SNIPPETS[name],
@@ -97,11 +76,9 @@ function buildTool(
     executionMode: "sequential",
     async execute(toolCallId, params, signal, onUpdate) {
       const args = (params ?? {}) as Record<string, JsonValue>;
-      // —— 审批内化:参数齐备的终局判定(与聊天引擎 initialApprovalState 同一函数),
-      // 生命周期走共享状态机;返回 true = 用户对 pending 卡显式批准,是危险命令
-      // 拦截的知情同意放行门(workspace/runtime.ts),仅此路径可置 true。 ——
+      // Internalized approval gate via shared state machine; returns true only on explicit user approval.
       const approval = initialApprovalState(name, ctx.assistant, ctx.conversation, JSON.stringify(args));
-      // 域4-1:通知摘要取审批对象本体(bash=command,write/edit/read=path),截断防爆通知体。
+      // Domain 4-1: truncated summary of the approval target for notifications.
       const approvalTarget = args.command ?? args.path;
       const approvalSummary = typeof approvalTarget === "string" && approvalTarget.trim() ? approvalTarget.trim().slice(0, 120) : undefined;
       const userApproved = await gateToolApproval(approval, {
@@ -116,8 +93,7 @@ function buildTool(
         conversationId: ctx.conversation.id,
         userApproved,
         signal,
-        // 执行中部分输出走 pi 原生 onUpdate 通道(→ tool_execution_update → 桥 →
-        // tool_result 快照;bash 内核 100ms 自节流,SSE 33ms 合帧,无双重节流迟滞)。
+        // Stream partial output via pi native onUpdate channel.
         onUpdate: onUpdate ? (partial) => onUpdate(toPiToolResult(name, partial)) : undefined,
       });
       return toPiToolResult(name, result);
@@ -125,9 +101,7 @@ function buildTool(
   };
 }
 
-/** 会话装配入口:按 K3 挂载矩阵(bash 可用: read/bash/edit/write;不可用: read/edit/
- *  write/grep/find/ls)产出 pi customTools。声明(名称/描述/schema)复用挂载层
- *  openAiWorkspaceTools——与聊天引擎进模型的声明同源,逐字一致。 */
+/** Assemble pi customTools per K3 mount matrix (reusing openAiWorkspaceTools declarations). */
 export function createPiWorkspaceTools(ctx: PiWorkspaceToolsContext): ToolDefinition[] {
   const declarations = openAiWorkspaceTools(ctx.conversation);
   return declarations.map((decl) => {

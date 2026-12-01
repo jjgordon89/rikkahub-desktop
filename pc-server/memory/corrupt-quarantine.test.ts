@@ -1,4 +1,4 @@
-// 9-1/6-3 回归:记忆文件损坏时隔离原件而非留在原地等着被空数据覆写。
+// 9-1/6-3 regression: quarantine corrupt memory files instead of overwriting with empty data.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,8 +6,8 @@ import { join } from "node:path";
 
 import { memoryStore } from "./index";
 
-describe("记忆损坏隔离(6-3)", () => {
-  test("解析失败 → 返回 fallback,原件改名 .corrupt-<ts> 保住字节", () => {
+describe("memory corruption quarantine (6-3)", () => {
+  test("parse failure returns fallback and renames original to .corrupt-<ts>", () => {
     const dir = mkdtempSync(join(tmpdir(), "rikka-mem-"));
     try {
       const filePath = join(dir, "global_memory.json");
@@ -22,7 +22,7 @@ describe("记忆损坏隔离(6-3)", () => {
     }
   });
 
-  test("文件缺失 → 直接 fallback,不产生隔离文件", () => {
+  test("missing file returns fallback without creating quarantine file", () => {
     const dir = mkdtempSync(join(tmpdir(), "rikka-mem-"));
     try {
       const result = memoryStore.readFile(join(dir, "missing.json"), { ok: true });

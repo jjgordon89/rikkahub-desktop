@@ -1,19 +1,17 @@
-// foundation/startup-gate.ts — 启动就绪闸门(全面审查 R1-1)
-// 服务端现在"先绑端口、再跑迁移":Bun.serve 先启动,bootstrap(状态装载+一次性迁移链)
-// 在后台异步执行,期间 fetch 入口按本模块的就绪位把 /api 挡成 503,前端据
-// /api/startup/status 渲染迁移进度页。引导失败不退进程(release 壳下 stderr 不可见,
-// exit 只会留下一扇死窗口),markStartupFailed 让前端把原因呈现给用户。
+// foundation/startup-gate.ts — Startup readiness gate (Audit R1-1).
+// Server binds port first and runs bootstrap/migrations asynchronously while /api returns 503;
+// frontend polls /api/startup/status for progress or failure reason.
 
 export interface StartupStatus {
   ready: boolean;
-  /** 引导抛出未捕获异常。迁移链内部的可预期失败均已自捕获降级,走到这说明是未知故障。 */
+  /** Uncaught bootstrap error (unexpected failure outside handled migration fallbacks). */
   failed: boolean;
-  /** 阶段键(前端翻译):starting | load-state | migrate-conversations | file-dedup | finalize | ready */
+  /** Phase key (localized on frontend): starting | load-state | migrate-conversations | file-dedup | finalize | ready */
   phase: string;
-  /** current/total 均为 0 表示该阶段无计数语义。 */
+  /** Both current and total are 0 when the phase has no item count. */
   current: number;
   total: number;
-  /** failed 时的用户可读信息。 */
+  /** User-readable error message when state is failed. */
   error: string;
 }
 
@@ -49,7 +47,7 @@ export function getStartupStatus(): StartupStatus {
   return { ...status };
 }
 
-/** 仅测试用:模块级单例状态在用例间需要复位。 */
+/** Test-only: reset module singleton state between test cases. */
 export function resetStartupGateForTests(): void {
   status.ready = false;
   status.failed = false;

@@ -1,12 +1,7 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/read.ts(v0.83.0)。schema/description/execute
-// 逐字保留(offset/limit 语义、截断与续读提示文案、图片魔数嗅探);TUI 渲染弃用。
-// PC 适配:
-// - schema 从 TypeBox 转写为等价 OpenAI JSON Schema(字段/描述原文);
-// - pi 的 processImage(2000x2000 自适应缩放)依赖 pi 自带图像栈,不移植——图片原样
-//   base64 返回,超过 maxImageBytes(默认 10MB)报错引导模型换文本方式;
-// - 非视觉模型提示由 options.modelSupportsImages 驱动(pi 从 ctx.model 取,PC 在
-//   M1-4 接线时从 dispatch 上下文传入),提示文案原文。
+// Source: packages/coding-agent/src/core/tools/read.ts (v0.83.0).
+// PC adaptations: OpenAI JSON Schema, raw base64 images capped by maxImageBytes (default 10MB),
+// and options.modelSupportsImages passed from dispatch context.
 
 import { constants } from "node:fs";
 import { access as fsAccess, readFile as fsReadFile } from "node:fs/promises";
@@ -28,7 +23,7 @@ export interface ReadToolDetails {
 /**
  * Pluggable operations for the read tool.
  * Override these to delegate file reading to remote systems (for example SSH).
- * PC:边界校验层(M1-3)从这里注入。
+ * PC: boundary validation layer (M1-3) is injected here.
  */
 export interface ReadOperations {
   /** Read file contents as a Buffer */
@@ -50,9 +45,9 @@ const DEFAULT_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export interface ReadToolOptions {
   /** Custom operations for file reading. Default: local filesystem */
   operations?: ReadOperations;
-  /** 当前模型是否支持图像输入(false 时附 pi 原文提示)。Default: true */
+  /** Whether the current model supports image input. Default: true */
   modelSupportsImages?: boolean;
-  /** 图片体积硬上限(PC 适配,替代 pi 的缩放管线)。Default: 10MB */
+  /** Hard image size limit (replaces pi image resizing pipeline). Default: 10MB */
   maxImageBytes?: number;
 }
 
@@ -101,7 +96,7 @@ export function createReadTool(
         const buffer = await ops.readFile(absolutePath);
         throwIfAborted();
         if (buffer.length > maxImageBytes) {
-          // PC 适配:无缩放管线,超限直接报错(pi 会缩放到 2000x2000)
+          // PC adaptation: no resize pipeline; error when exceeding maxImageBytes
           let textNote = `Read image file [${mimeType}]\nImage is ${formatSize(buffer.length)}, exceeds ${formatSize(maxImageBytes)} limit and cannot be attached.`;
           if (nonVisionImageNote) textNote += `\n${nonVisionImageNote}`;
           content = [{ type: "text", text: textNote }];

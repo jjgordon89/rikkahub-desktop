@@ -1,20 +1,6 @@
-// foundation/json-expression.ts — 余额取值表达式求值器(对齐 Android common/http/JsonExpression.kt)。
-// 纪律:纯函数,零依赖,不读业务状态。供 model-providers/checks.ts 的余额取值与前端的
-// resultPath 合法性校验(isJsonExprValid)共用。
-//
-// 支持的语法:
-//   - 路径导航:  field、field.sub、array[0](缺失字段/越界索引解析为空字符串)
-//   - 字符串字面量:"text",支持 \n \r \t \\ \" 转义
-//   - 数字:      整数与小数(1、3.14)
-//   - 一元:      +expr、-expr
-//   - 算术:      + - * /(x/X 作为 * 的别名)
-//   - 字符串拼接:++(操作数强转为字符串)
-//   - 括号:      ( expr )
-//
-// 解析与强转规则:
-//   - JSON 基本类型:字符串原样;数字最小化格式化(3.0 -> "3")
-//   - JSON 对象/数组:以其 JSON 字符串表示返回
-// 语法错误或不支持的运算符抛 ParseError。
+// foundation/json-expression.ts — Balance expression evaluator (aligned with Android JsonExpression.kt).
+// Pure, zero-dependency evaluator supporting path navigation, string/number literals, unary/arithmetic ops,
+// string concatenation (++), and parentheses. Throws ParseError on syntax errors.
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
@@ -29,23 +15,22 @@ type Expr =
 
 type PathPart = { kind: "field"; name: string } | { kind: "index"; index: number };
 
-/** 校验表达式是否可解析,供前端/保存前红标提示用。 */
+/** Validate whether an expression is syntactically valid. */
 export function isJsonExprValid(input: string): boolean {
   return parseExpression(input) !== null;
 }
 
-/** 解析表达式;失败返回 null(不抛),供校验类调用。 */
+/** Parse expression; returns null on failure without throwing. */
 function parseExpression(input: string): Expr | null {
   try {
     const lexer = new Lexer(input);
     return new Parser(lexer).parse();
   } catch {
-    return null; // 解析失败属预期分支(校验/兜底),不抛
+    return null; // expected on invalid syntax
   }
 }
 
-/** 针对给定的根 JSON 值评估表达式,返回字符串结果。语法错误抛 ParseError。
- *  空表达式返回 ""(无任何字段可取,下游按「未命中」处理),对齐旧 getByPath("") 的宽容行为。 */
+/** Evaluate expression against a root JSON value; returns "" for empty expressions, throws ParseError on syntax error. */
 export function evaluateJsonExpr(input: string, root: unknown): string {
   if (!input.trim()) return "";
   const lexer = new Lexer(input);
@@ -57,8 +42,7 @@ export function evaluateJsonExpr(input: string, root: unknown): string {
 // ── Lexer ────────────────────────────────────────────────────────────────────
 
 type Token = { type: TokType; lexeme: string };
-// 用普通 string 枚举而非 const enum:本模块同时被 bun test(bun 自转译)与 bun build --compile
-// 打包,普通枚举在两种转译器下行为一致,消除 const enum 内联差异的任何隐患。成员量小,零开销。
+// Use regular string enum instead of const enum for consistent behavior across bun test and bun build --compile.
 enum TokType {
   Ident = "Ident",
   Number = "Number",
@@ -167,7 +151,7 @@ function isDigit(c: string) { return c >= "0" && c <= "9"; }
 function isIdentStart(c: string) { return c === "_" || /[A-Za-z]/.test(c); }
 function isIdentPart(c: string) { return c === "_" || /[A-Za-z0-9]/.test(c); }
 
-// ── Parser(优先级:concat > additive > multiplicative > unary > primary)──────────
+// -- Parser (precedence: concat > additive > multiplicative > unary > primary) --
 
 class Parser {
   private current: Token;
@@ -335,7 +319,7 @@ function fromJson(elem: unknown): Value {
   if (elem === null || elem === undefined) return "";
   if (typeof elem === "string") return elem;
   if (typeof elem === "number") {
-    // 对齐 Android:先两位小数再化简("0.00"->0->"0",3.5->3.5)
+    // Align with Android: round to 2 decimals then strip trailing zeros
     return Number(elem.toFixed(2));
   }
   if (typeof elem === "boolean") return String(elem);

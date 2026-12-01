@@ -1,6 +1,6 @@
-// 批次三 R3-3 回归:normalizeState 必须一次性剥除持久化的 mcpServers[].ssePostEndpoint。
-// 该字段是运行时会话缓存(常带 sessionId),曾被误写进 settings;服务器重启即失效,留在
-// 磁盘会让重启 PC 也救不回来。每次加载无条件剥除,天然覆盖备份恢复带回的旧值。
+// Batch 3 R3-3 regression: normalizeState must strip persisted mcpServers[].ssePostEndpoint.
+// This field is a runtime session cache (often with sessionId) that was mistakenly saved to settings;
+// it becomes invalid on restart. Stripping unconditionally on load also covers values restored from backups.
 import { describe, expect, test } from "bun:test";
 import { normalizeState } from "./state-load";
 import type { JsonValue } from "../foundation/types";
@@ -9,8 +9,8 @@ function servers(state: ReturnType<typeof normalizeState>) {
   return state.settings.mcpServers as Array<Record<string, JsonValue>>;
 }
 
-describe("R3-3 mcpServers.ssePostEndpoint 剥离", () => {
-  test("持久化的 ssePostEndpoint 被剥除,其余字段原样保留", () => {
+describe("R3-3 mcpServers.ssePostEndpoint stripping", () => {
+  test("persisted ssePostEndpoint is stripped while other fields are preserved", () => {
     const state = normalizeState({
       settings: {
         mcpServers: [
@@ -31,7 +31,7 @@ describe("R3-3 mcpServers.ssePostEndpoint 剥离", () => {
     expect((s.commonOptions as Record<string, JsonValue>).name).toBe("X");
   });
 
-  test("无该字段的 streamable_http 服务器原样通过", () => {
+  test("streamable_http server without this field passes through unchanged", () => {
     const state = normalizeState({
       settings: {
         mcpServers: [{ id: "s2", type: "streamable_http", url: "https://mcp.example/mcp", commonOptions: { enable: true } }],

@@ -1,6 +1,4 @@
-// tools/skills-copy.test.ts — copySkillTree 行为锁(复制技能=整棵目录树 + frontmatter name 同步改新名)。
-// 用户拍板的两条纪律:①skill 复制是整树复制(SKILL.md 之外随附脚本/资料一并带走);
-// ②新名必须落在 pi 命名规则内,复制出自带告警的技能不是用户要的。
+// tools/skills-copy.test.ts — Tests for copySkillTree (full directory tree copy + frontmatter name update + pi naming rules).
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,11 +19,11 @@ function makeSkillTree(name: string, skillMd: string, extras: Array<[string, str
   }
 }
 
-describe("copySkillTree(整树复制)", () => {
-  test("复制 SKILL.md + 随附脚本/资料,frontmatter name 改新名,正文不动", () => {
+describe("copySkillTree (full tree copy)", () => {
+  test("copies SKILL.md and bundled files, updates frontmatter name, preserves body", () => {
     makeSkillTree(
       "demo-skill",
-      "---\nname: demo-skill\ndescription: demo\n---\n\n正文保持原样。\n",
+      "---\nname: demo-skill\ndescription: demo\n---\n\nBody stays intact.\n",
       [
         ["scripts/run.py", "print('hi')"],
         ["assets/data/nested.txt", "nested"],
@@ -35,16 +33,16 @@ describe("copySkillTree(整树复制)", () => {
     const result = copySkillTree("demo-skill", "demo-skill-1");
     expect(result).toBe("demo-skill-1");
     expect(readFileSync(join(skillsDir, "demo-skill-1", "SKILL.md"), "utf8"))
-      .toBe("---\nname: demo-skill-1\ndescription: demo\n---\n\n正文保持原样。\n");
+      .toBe("---\nname: demo-skill-1\ndescription: demo\n---\n\nBody stays intact.\n");
     expect(readFileSync(join(skillsDir, "demo-skill-1", "scripts", "run.py"), "utf8")).toBe("print('hi')");
     expect(readFileSync(join(skillsDir, "demo-skill-1", "assets", "data", "nested.txt"), "utf8")).toBe("nested");
     expect(existsSync(join(skillsDir, "demo-skill-1", ".hidden-junk.tmp"))).toBe(false);
-    // 源目录不动(复制非移动)。
+    // Source directory remains untouched (copy, not move).
     expect(readFileSync(join(skillsDir, "demo-skill", "SKILL.md"), "utf8"))
-      .toBe("---\nname: demo-skill\ndescription: demo\n---\n\n正文保持原样。\n");
+      .toBe("---\nname: demo-skill\ndescription: demo\n---\n\nBody stays intact.\n");
   });
 
-  test("name 带引号时替换仍落在 name: 行上", () => {
+  test("preserves replacement on name: line when quoted", () => {
     makeSkillTree("quoted", '---\nname: "quoted"\ndescription: d\n---\nbody');
     expect(copySkillTree("quoted", "quoted-1")).toBe("quoted-1");
     const copied = readFileSync(join(skillsDir, "quoted-1", "SKILL.md"), "utf8");
@@ -52,16 +50,16 @@ describe("copySkillTree(整树复制)", () => {
     expect(copied.endsWith("---\nbody")).toBe(true);
   });
 
-  test("拒绝:目标已存在 / 新名违反 pi 命名规则 / 源不存在", () => {
+  test("rejects existing target, invalid pi name, or missing source", () => {
     makeSkillTree("taken", "---\nname: taken\ndescription: d\n---\nb");
-    expect(copySkillTree("taken", "taken")).toBeNull(); // 目标=源已存在
-    expect(copySkillTree("taken", "Bad_Name")).toBeNull(); // 大写下划线
-    expect(copySkillTree("taken", "-lead")).toBeNull(); // 连字符开头
-    expect(copySkillTree("taken", "a--b")).toBeNull(); // 连续连字符
-    expect(copySkillTree("no-such-skill", "any-name")).toBeNull(); // 源不存在
+    expect(copySkillTree("taken", "taken")).toBeNull(); // target already exists
+    expect(copySkillTree("taken", "Bad_Name")).toBeNull(); // uppercase/underscore
+    expect(copySkillTree("taken", "-lead")).toBeNull(); // leading hyphen
+    expect(copySkillTree("taken", "a--b")).toBeNull(); // consecutive hyphens
+    expect(copySkillTree("no-such-skill", "any-name")).toBeNull(); // missing source
   });
 
-  test("SKILL.md 无 frontmatter 时整树照复制、内容不动", () => {
+  test("copies full tree unchanged when SKILL.md has no frontmatter", () => {
     makeSkillTree("plain", "no frontmatter here", [["note.txt", "n"]]);
     expect(copySkillTree("plain", "plain-1")).toBe("plain-1");
     expect(readFileSync(join(skillsDir, "plain-1", "SKILL.md"), "utf8")).toBe("no frontmatter here");

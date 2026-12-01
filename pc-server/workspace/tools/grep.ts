@@ -1,11 +1,11 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/grep.ts(v0.83.0)。schema/description、
-// 输出格式(匹配行 path:line: text、上下文行 path-line- text)、上限与提示文案逐字保留。
-// PC 适配:pi 默认 shell 出 ripgrep 二进制(ensureTool 联网下载);兜底场景(无 bash 的
-// 机器)不引入外部二进制,引擎换 fs-walk 遍历器 + JS RegExp 逐行匹配。
-// 引擎差异如实声明:正则方言是 JS RegExp(非 rust regex);单文件超过 maxFileBytes
-// (默认 512KB,对齐 read 硬闸)与二进制文件(前 8KB 含 NUL)静默跳过。
-// 挂载策略(2026-08-01):仅在 bash 不可用时挂载。
+// Source: packages/coding-agent/src/core/tools/grep.ts (v0.83.0). schema/description,
+// output format (path:line: text, context path-line- text), limits, and hints preserved verbatim.
+// PC adaptation: pi shells out to ripgrep (ensureTool downloads it); fallback (no bash)
+// avoids external binaries, using fs-walk + JS RegExp line-by-line matching.
+// Engine differences: JS RegExp (not Rust regex); files over maxFileBytes
+// (default 512KB, matching read limit) and binary files (NUL in first 8KB) are silently skipped.
+// Mount policy (2026-08-01): mounted only when bash is unavailable.
 
 import { readFile as fsReadFile, stat as fsStat } from "node:fs/promises";
 import { basename } from "node:path";
@@ -33,7 +33,7 @@ export interface GrepToolInput {
 }
 
 const DEFAULT_LIMIT = 100;
-const DEFAULT_MAX_FILE_BYTES = 512 * 1024; // 对齐 boundary.READ_HARD_LIMIT_BYTES
+const DEFAULT_MAX_FILE_BYTES = 512 * 1024; // matches boundary.READ_HARD_LIMIT_BYTES
 const BINARY_SNIFF_BYTES = 8192;
 
 export interface GrepToolDetails {
@@ -45,7 +45,7 @@ export interface GrepToolDetails {
 
 /**
  * Pluggable operations for the grep tool.
- * PC:边界校验层从这里注入。
+ * PC: boundary validation layer is injected here.
  */
 export interface GrepOperations {
   /** Check if path is a directory. Throws if path does not exist. */
@@ -65,7 +65,7 @@ const defaultGrepOperations: GrepOperations = {
 export interface GrepToolOptions {
   /** Custom operations for grep. Default: local filesystem */
   operations?: GrepOperations;
-  /** 单文件体积上限(超过静默跳过)。Default: 512KB */
+  /** Per-file size limit (larger files silently skipped). Default: 512KB */
   maxFileBytes?: number;
 }
 
@@ -87,9 +87,9 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// rg --glob 语义近似:不含 / 的按 basename 任意深度过滤;含 / 的按相对路径。
-// 全路径模式同时保留原样与补通配前缀两个 glob(不同实现对 `**` 匹配零层目录的
-// 语义有分歧,任一命中即命中)。
+// Approximate rg --glob semantics: patterns without / match basename at any depth; with / match relative path.
+// Full-path patterns keep both raw and wildcard-prefixed globs (implementations differ on
+// whether `**` matches zero directory levels; either match succeeds).
 function compileGlobFilter(glob: string): { globs: Glob[]; fullPath: boolean } {
   if (glob.includes("/")) {
     const effective = glob.startsWith("/") ? glob.slice(1) : glob;
@@ -111,7 +111,7 @@ function looksBinary(buffer: Buffer): boolean {
 interface GrepMatch {
   relativePath: string;
   lineNumber: number;
-  /** 全文件行数组(上下文渲染用;同文件共享同一引用) */
+  /** All lines of the file (for context rendering; shared reference within a file) */
   lines: string[];
 }
 
@@ -136,7 +136,7 @@ export function createGrepTool(
       try {
         isDirectory = await ops.isDirectory(searchPath);
       } catch (e: any) {
-        // 仅文件系统"不存在"映射为 Path not found;边界错误等其他异常原样透传
+        // Only map filesystem ENOENT to Path not found; rethrow boundary errors and others as-is
         if (e?.code === "ENOENT" || e?.code === "ENOTDIR") throw new Error(`Path not found: ${searchPath}`);
         throw e;
       }
@@ -174,7 +174,7 @@ export function createGrepTool(
             }
           }
         } catch {
-          // 不可读文件跳过,不让单点故障终止全局搜索
+          // Skip unreadable files so a single failure does not abort global search
         }
         return true;
       };
@@ -183,7 +183,7 @@ export function createGrepTool(
       if (!isDirectory) {
         await searchFile(searchPath, basename(searchPath));
       } else {
-        // 同步遍历器 + 异步文件读取:先收集候选文件,再逐个搜索(遍历器有 maxVisited 安全罩)
+        // Sync walker + async file read: collect candidate files first (walker has maxVisited cap), then search
         const candidates: Array<{ absolutePath: string; relativePath: string }> = [];
         const walk = walkDirectory(searchPath, {
           signal,
@@ -206,7 +206,7 @@ export function createGrepTool(
         return { content: [{ type: "text", text: "No matches found" }], details: undefined };
       }
 
-      // 输出格式与 pi 逐字一致:匹配行 path:line: text;上下文行 path-line- text
+      // Output format matches pi verbatim: match path:line: text; context path-line- text
       const outputLines: string[] = [];
       for (const match of matches) {
         const start = contextValue > 0 ? Math.max(1, match.lineNumber - contextValue) : match.lineNumber;

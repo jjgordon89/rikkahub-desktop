@@ -1,10 +1,4 @@
-// backup/zip.ts 单元测试(专题3 Z-1)。
-// 锁死三件事:
-// 1. createZipFromDirectory 产物条目名永远是正斜杠(安卓端按 "upload/" 前缀匹配,
-//    反斜杠 = 附件/skills/fonts 全部静默丢失);
-// 2. normalizeZipEntrySeparators 能把 PowerShell 风格的反斜杠条目名原地修好
-//    (中央目录与 local header 成对),修完仍可被导入链解析;
-// 3. 解析器 zip64 感知(多 GB 备份的 EOCD/offset 占位符走 64 位真值)。
+// backup/zip.ts unit tests (Topic 3 Z-1): forward-slash entry names, separator normalization, and zip64.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +16,7 @@ function makeStage(): string {
   return stage;
 }
 
-// ── 最小 zip 构造器(仅测试用):可指定反斜杠条目名与 zip64 布局 ────────────────
+// ── Minimal test zip builder (supports backslash names and zip64) ───────────
 function buildZipFile(path: string, entries: { name: string; data: Buffer }[], opts?: { zip64?: boolean }): void {
   const localChunks: Buffer[] = [];
   const centralChunks: Buffer[] = [];
@@ -94,8 +88,8 @@ function buildZipFile(path: string, entries: { name: string; data: Buffer }[], o
   writeFileSync(path, Buffer.concat([...localChunks, centralDir, ...tail]));
 }
 
-describe("createZipFromDirectory(Z-1 载体契约)", () => {
-  test("产物条目名全部正斜杠、无 ./ 前缀,upload/ 前缀可被安卓式匹配命中,内容完整", () => {
+describe("createZipFromDirectory (Z-1 carrier contract)", () => {
+  test("entries use forward slashes without ./ prefix and match Android upload/ prefix", () => {
     const stage = makeStage();
     const zipPath = join(mkdtempSync(join(tmpdir(), "zip-test-out-")), "backup.zip");
     try {
@@ -106,7 +100,7 @@ describe("createZipFromDirectory(Z-1 载体契约)", () => {
         expect(name).not.toContain("\\");
         expect(name.startsWith("./")).toBe(false);
       }
-      // 安卓 WebDavSync/本地恢复的匹配方式:zipEntry.name.startsWith("upload/")
+      // Android matching: zipEntry.name.startsWith("upload/")
       const uploadFiles = names.filter((n) => n.startsWith("upload/") && !n.endsWith("/"));
       expect(uploadFiles.sort()).toEqual(["upload/nested/b.txt", "upload/图 片.png"]);
       const entries = readZipEntries(Buffer.from(require("node:fs").readFileSync(zipPath)));
@@ -122,7 +116,7 @@ describe("createZipFromDirectory(Z-1 载体契约)", () => {
 });
 
 describe("normalizeZipEntrySeparators", () => {
-  test("反斜杠条目名被成对修补(中央目录+local header),数据仍可解出", () => {
+  test("backslash entry names are patched in both central directory and local header", () => {
     const dir = mkdtempSync(join(tmpdir(), "zip-test-norm-"));
     const zipPath = join(dir, "bad.zip");
     try {
@@ -137,14 +131,14 @@ describe("normalizeZipEntrySeparators", () => {
       const entries = readZipEntries(Buffer.from(require("node:fs").readFileSync(zipPath)));
       expect(entries.find((e) => e.name === "upload/a.txt")?.data.toString()).toBe("hello");
       expect(entries.find((e) => e.name === "upload/nested/b.txt")?.data.toString()).toBe("deep");
-      // 幂等:再跑一次无事发生
+      // Idempotent: second run is a no-op
       expect(normalizeZipEntrySeparators(zipPath)).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test.skipIf(process.platform !== "win32")("真实 PowerShell CreateFromDirectory 产物可被归一化并解析", () => {
+  test.skipIf(process.platform !== "win32")("real PowerShell CreateFromDirectory archive normalizes and parses", () => {
     const stage = makeStage();
     const dir = mkdtempSync(join(tmpdir(), "zip-test-ps-"));
     const zipPath = join(dir, "ps.zip");
@@ -171,8 +165,8 @@ describe("normalizeZipEntrySeparators", () => {
   });
 });
 
-describe("zip64 感知", () => {
-  test("EOCD 占位符 + 0x0001 扩展字段里的 local offset 都走 64 位真值", () => {
+describe("zip64 support", () => {
+  test("EOCD placeholders and 0x0001 extra field local offset use 64-bit values", () => {
     const dir = mkdtempSync(join(tmpdir(), "zip-test-64-"));
     const zipPath = join(dir, "big.zip");
     try {

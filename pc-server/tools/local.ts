@@ -1,5 +1,5 @@
-// tools/local.ts — 本地工具执行实现
-// 纪律：实现具体工具业务，不直接读写 state；依赖通过参数注入。
+// tools/local.ts — Local tool execution implementations
+// Discipline: implement tool logic with injected dependencies; do not read/write state directly.
 
 import { formatKeyLocal } from "../foundation/utils";
 import type { JsonValue } from "../foundation/types";
@@ -43,8 +43,7 @@ export async function runTextToSpeechTool(args: Record<string, JsonValue>) {
 }
 
 export function runAskUserTool(args: Record<string, JsonValue>) {
-  // 归一化(题数钳制/selection_type 校验)在共享模块;失败抛错由 execution 转 tool_result
-  // 回灌模型重试,而不是静默挂一张空卡。
+  // Normalization lives in the shared module; validation errors throw so the model can retry.
   const pending = buildAskUserPending(args);
   if ("error" in pending) throw new Error(pending.error);
   return pending;

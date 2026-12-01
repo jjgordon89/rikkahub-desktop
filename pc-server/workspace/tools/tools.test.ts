@@ -1,7 +1,6 @@
-// workspace/tools/tools.test.ts — pi 移植层回归(M1-2)
-// 目标不是重测 pi(上游自有测试),而是验证移植后行为完好:schema/文案锚点、
-// edit 的 BOM/CRLF 往返与错误文案、read 的截断续读提示、write 回执、
-// mutation queue 串行化、truncate 边界、bash 冒烟(本机有 bash 才跑)。
+// workspace/tools/tools.test.ts — pi tool port regression tests (M1-2)
+// Verifies schema/message anchors, edit BOM/CRLF round-trip, read truncation hints,
+// write receipts, mutation queue serialization, truncate bounds, and bash smoke tests.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,8 +21,8 @@ function textOf(result: { content: Array<{ type: string }> }): string {
   return (result.content.filter((c) => c.type === "text") as ToolTextContent[]).map((c) => c.text).join("\n");
 }
 
-describe("read(pi 语义)", () => {
-  test("offset/limit 与续读提示文案", async () => {
+describe("read (pi semantics)", () => {
+  test("offset/limit and continuation hint", async () => {
     const file = join(dir, "read-target.txt");
     writeFileSync(file, Array.from({ length: 100 }, (_, i) => `line-${i + 1}`).join("\n"));
     const tool = createReadTool(dir);
@@ -34,14 +33,14 @@ describe("read(pi 语义)", () => {
     expect(text).toContain("[86 more lines in file. Use offset=15 to continue.]");
   });
 
-  test("offset 越界报 pi 原文错误", async () => {
+  test("out-of-bounds offset reports pi error", async () => {
     const file = join(dir, "read-short.txt");
     writeFileSync(file, "only\n");
     const tool = createReadTool(dir);
     await expect(tool.execute({ path: "read-short.txt", offset: 99 })).rejects.toThrow("beyond end of file");
   });
 
-  test("超限文件截断并给续读 offset", async () => {
+  test("truncates oversized file with continuation offset", async () => {
     const file = join(dir, "read-big.txt");
     writeFileSync(file, Array.from({ length: 3000 }, (_, i) => `L${i}`).join("\n"));
     const tool = createReadTool(dir);
@@ -51,8 +50,8 @@ describe("read(pi 语义)", () => {
   });
 });
 
-describe("write(pi 语义)", () => {
-  test("自动建父目录 + 字节数回执", async () => {
+describe("write (pi semantics)", () => {
+  test("creates parent dirs and returns byte count", async () => {
     const tool = createWriteTool(dir);
     const result = await tool.execute({ path: "nested/deep/new.txt", content: "hello" });
     expect(textOf(result)).toBe("Successfully wrote 5 bytes to nested/deep/new.txt");
@@ -60,8 +59,8 @@ describe("write(pi 语义)", () => {
   });
 });
 
-describe("edit(pi 语义)", () => {
-  test("多处编辑 + BOM/CRLF 往返保持", async () => {
+describe("edit (pi semantics)", () => {
+  test("multiple edits preserve BOM and CRLF", async () => {
     const file = join(dir, "edit-crlf.txt");
     writeFileSync(file, "﻿alpha\r\nbeta\r\ngamma\r\n");
     const tool = createEditTool(dir);
@@ -75,11 +74,11 @@ describe("edit(pi 语义)", () => {
     expect(textOf(result)).toBe("Successfully replaced 2 block(s) in edit-crlf.txt.");
     expect(result.details?.diff).toContain("+");
     expect(result.details?.patch).toContain("@@");
-    // BOM 与 CRLF 都要原样保留
+    // Preserve both BOM and CRLF
     expect(readFileSync(file, "utf-8")).toBe("﻿ALPHA\r\nbeta\r\nGAMMA\r\n");
   });
 
-  test("找不到/多处出现/重叠的 pi 原文错误文案", async () => {
+  test("not-found / multiple-matches / overlapping pi error messages", async () => {
     const file = join(dir, "edit-errors.txt");
     writeFileSync(file, "dup\ndup\nunique\n");
     const tool = createEditTool(dir);
@@ -96,7 +95,7 @@ describe("edit(pi 语义)", () => {
     })).rejects.toThrow(/overlap|unique/);
   });
 
-  test("fuzzy 匹配:智能引号归一后命中", async () => {
+  test("fuzzy match: normalizes smart quotes", async () => {
     const file = join(dir, "edit-fuzzy.txt");
     writeFileSync(file, "it’s a smart quote\nplain line\n");
     const tool = createEditTool(dir);
@@ -108,7 +107,7 @@ describe("edit(pi 语义)", () => {
     expect(readFileSync(file, "utf-8")).toContain("fixed");
   });
 
-  test("legacy oldText/newText 与 edits 字符串参数修复", () => {
+  test("legacy oldText/newText and stringified edits repair", () => {
     const fromLegacy = prepareEditArguments({ path: "a.txt", oldText: "x", newText: "y" });
     expect(fromLegacy.edits).toEqual([{ oldText: "x", newText: "y" }]);
     const fromString = prepareEditArguments({ path: "a.txt", edits: '[{"oldText":"x","newText":"y"}]' });
@@ -117,7 +116,7 @@ describe("edit(pi 语义)", () => {
 });
 
 describe("file-mutation-queue", () => {
-  test("同文件串行、异文件并行", async () => {
+  test("serializes same-file mutations and parallelizes different files", async () => {
     const order: string[] = [];
     const gate = Promise.withResolvers<void>();
     const first = withFileMutationQueue(join(dir, "queue-a.txt"), async () => {
@@ -133,7 +132,7 @@ describe("file-mutation-queue", () => {
     });
     await other;
     expect(order).toContain("b");
-    expect(order).not.toContain("a2"); // 同文件第二个必须等第一个
+    expect(order).not.toContain("a2"); // Second edit on same file must wait for first
     gate.resolve();
     await Promise.all([first, second]);
     expect(order.indexOf("a1-end")).toBeLessThan(order.indexOf("a2"));
@@ -141,7 +140,7 @@ describe("file-mutation-queue", () => {
 });
 
 describe("truncate", () => {
-  test("head/tail 行数与字节双限", () => {
+  test("head/tail line and byte limits", () => {
     const content = Array.from({ length: 10 }, (_, i) => `l${i}`).join("\n");
     const head = truncateHead(content, { maxLines: 3 });
     expect(head.truncated).toBe(true);
@@ -153,23 +152,23 @@ describe("truncate", () => {
   });
 });
 
-describe("bash(冒烟,本机有 bash 才跑)", () => {
+describe("bash (smoke, runs if bash available)", () => {
   let hasBash = true;
   try { getShellConfig(); } catch { hasBash = false; }
 
-  test.if(hasBash)("echo 往返 + exitCode 结构化", async () => {
+  test.if(hasBash)("echo round-trip + structured exitCode", async () => {
     const tool = createBashTool(dir);
     const result = await tool.execute({ command: "echo workspace-smoke" });
     expect(textOf(result)).toContain("workspace-smoke");
     expect(result.details?.exitCode).toBe(0);
   });
 
-  test.if(hasBash)("非零退出码走 pi 报错文案", async () => {
+  test.if(hasBash)("non-zero exit code reports pi error", async () => {
     const tool = createBashTool(dir);
     await expect(tool.execute({ command: "exit 7" })).rejects.toThrow("Command exited with code 7");
   });
 
-  test.if(hasBash)("abort 杀进程树", async () => {
+  test.if(hasBash)("abort kills process tree", async () => {
     const tool = createBashTool(dir);
     const controller = new AbortController();
     const pending = tool.execute({ command: "sleep 30" }, controller.signal);

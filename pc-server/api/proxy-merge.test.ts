@@ -1,5 +1,4 @@
-// api/proxy-merge.test.ts — settings/proxy 是字段级合并:只提交 UA 不清空代理配置,只提交代理
-// 字段不清空 UA;显式发空串才清空。代理页与「端口与请求」页靠这条契约各自保存互不覆盖。
+// api/proxy-merge.test.ts — Field-level merge contract for settings/proxy (explicit empty string clears).
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,8 +35,8 @@ beforeEach(() => {
   } as unknown as State);
 });
 
-describe("settings/proxy 字段级合并", () => {
-  test("只发 userAgent:代理字段保持", async () => {
+describe("settings/proxy field-level merge", () => {
+  test("sending only userAgent preserves proxy fields", async () => {
     const res = await postProxy({ userAgent: "Other/2.0" });
     expect(res?.status).toBe(200);
     expect(state.settings.proxyConfig).toEqual({
@@ -50,20 +49,20 @@ describe("settings/proxy 字段级合并", () => {
     });
   });
 
-  test("只发代理字段:userAgent 保持", async () => {
+  test("sending only proxy fields preserves userAgent", async () => {
     await postProxy({ mode: "auto", url: "", username: "", password: "", bypassRules: "" });
     expect(state.settings.proxyConfig.mode).toBe("auto");
     expect(state.settings.proxyConfig.url).toBe("");
     expect(state.settings.proxyConfig.userAgent).toBe("Custom/1.0");
   });
 
-  test("显式空串清空字段", async () => {
+  test("explicit empty string clears field", async () => {
     await postProxy({ username: "" });
     expect(state.settings.proxyConfig.username).toBe("");
     expect(state.settings.proxyConfig.password).toBe("secret");
   });
 
-  test("SOCKS 地址仍被拒绝且不改动状态", async () => {
+  test("SOCKS URL is rejected without mutating state", async () => {
     const res = await postProxy({ url: "socks5://127.0.0.1:1080" });
     expect(res?.status).toBe(400);
     expect(state.settings.proxyConfig.url).toBe("http://127.0.0.1:7890");

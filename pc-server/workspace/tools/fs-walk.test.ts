@@ -1,6 +1,5 @@
-// workspace/tools/fs-walk.test.ts — walkDirectory 跳过语义回归(E2-①)
-// 锁定"产物目录跳过 + .gitignore 可取回 + 安全边界恒跳"三条不变式,
-// 为将来调整 SKIPPED_ARTIFACT_DIRS(含回退 A)提供测试护栏。
+// workspace/tools/fs-walk.test.ts — walkDirectory skip semantics regression (E2-1)
+// Locks three invariants: artifact dirs skipped, .gitignore negation re-includes them, security boundary dirs always skipped.
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +7,7 @@ import { join } from "node:path";
 
 import { walkDirectory } from "./fs-walk";
 
-/** 造一棵目录树并返回收集到的相对路径(files only)。 */
+/** Build a directory tree and return collected relative file paths. */
 function collect(files: Record<string, string>, gitignore?: string): string[] {
   const root = mkdtempSync(join(tmpdir(), "rkh-fswalk-"));
   for (const [rel, content] of Object.entries(files)) {
@@ -21,28 +20,28 @@ function collect(files: Record<string, string>, gitignore?: string): string[] {
   const visited: string[] = [];
   walkDirectory(root, {
     onEntry: (entry) => {
-      // .gitignore 是 fixture 元数据,不参与跳过语义的断言
+      // .gitignore is fixture metadata, excluded from skip assertions
       if (!entry.isDirectory && entry.relativePath !== ".gitignore") visited.push(entry.relativePath);
     },
   });
   return visited.sort();
 }
 
-describe("walkDirectory 跳过语义", () => {
-  test(".git 与 node_modules 恒跳(安全边界,不可被 .gitignore 取回)", () => {
+describe("walkDirectory skip semantics", () => {
+  test(".git and node_modules are always skipped (security boundary, unaffected by .gitignore)", () => {
     const visited = collect(
       {
         ".git/config": "x",
         "node_modules/pkg/index.js": "x",
         "src/index.ts": "x",
       },
-      // 即便 .gitignore 显式取反也不应救回安全边界目录
+      // Even explicit .gitignore negation must not re-include security boundary dirs
       "!node_modules/\n",
     );
     expect(visited).toEqual(["src/index.ts"]);
   });
 
-  test("公认产物目录默认跳过", () => {
+  test("well-known artifact directories are skipped by default", () => {
     const visited = collect({
       "target/debug/app.bin": "x",
       "dist/bundle.js": "x",
@@ -55,19 +54,19 @@ describe("walkDirectory 跳过语义", () => {
     expect(visited).toEqual(["src/main.ts"]);
   });
 
-  test("产物目录可被 .gitignore 的 !name/ 取回", () => {
+  test("artifact directories can be re-included via .gitignore !name/", () => {
     const visited = collect(
       {
         "build/keep.ts": "x",
         "dist/bundle.js": "x",
       },
-      // 取回 build/(dist 仍按产物跳过)
+      // Re-include build/ (dist remains skipped)
       "!build/\n",
     );
     expect(visited).toEqual(["build/keep.ts"]);
   });
 
-  test("普通源码目录不误伤", () => {
+  test("normal source directories are not skipped", () => {
     const visited = collect({
       "src/components/Button.tsx": "x",
       "docs/guide.md": "x",

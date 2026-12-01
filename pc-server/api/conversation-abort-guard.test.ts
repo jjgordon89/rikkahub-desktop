@@ -1,8 +1,5 @@
-// 2-1 回归:regenerate / messages/edit / compress 三入口开头必须对齐 send 的 abort
-// 序列——中止进行中的旧流并从 generating 摘除,否则 generateAnswer 的 generating.set
-// 会顶掉旧 controller,旧流成为无主流(双流写同节点/幽灵广播)。
-// 经 compress 路由驱动 handleConversationRoutes(三入口共享同一段守卫):压缩本身
-// 因消息不足返回 400,但守卫必须已经生效。
+// 2-1 regression: regenerate / messages/edit / compress must abort any in-flight stream and
+// remove it from generating (matching send), preventing orphaned streams.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import type { Conversation, State } from "../foundation/types";
@@ -67,8 +64,8 @@ async function postCompress(conversationId: string): Promise<Response | null> {
   return handleConversationRoutes(request, url, `conversations/${conversationId}/compress`);
 }
 
-describe("三入口 abort 守卫(2-1)", () => {
-  test("compress 入口:进行中的旧流被 abort 并从 generating 摘除", async () => {
+describe("abort guard across entry points (2-1)", () => {
+  test("compress aborts in-flight stream and removes it from generating", async () => {
     const conv = makeConversation("c-abort-1");
     registerConversation(conv);
     const controller = new AbortController();
@@ -82,7 +79,7 @@ describe("三入口 abort 守卫(2-1)", () => {
     expect(generating.has(conv.id)).toBe(false);
   });
 
-  test("无进行中旧流时守卫是幂等 no-op,请求正常走到业务逻辑", async () => {
+  test("no-op when no stream is in flight", async () => {
     const conv = makeConversation("c-abort-2");
     registerConversation(conv);
 
@@ -94,10 +91,9 @@ describe("三入口 abort 守卫(2-1)", () => {
   });
 });
 
-// 审计修复:压缩落库是"按开头快照整体覆盖 messages"的破坏性替换,压缩窗口内经
-// send/regenerate/edit 写入的消息会在覆盖时被静默吞掉(数据丢失)。三写入口在压缩
-// 进行中(compressing 注册表)一律 409 + compress_in_progress 业务码,不触碰会话。
-describe("压缩窗口写互斥", () => {
+// Audit fix: compaction overwrites messages from snapshot; reject send/regenerate/edit with
+// 409 + compress_in_progress while compaction is active.
+describe("compaction write exclusion", () => {
   async function postJson(conversationId: string, subPath: string, body: object): Promise<Response | null> {
     const url = new URL(`http://127.0.0.1/api/conversations/${conversationId}/${subPath}`);
     const request = new Request(url, {
@@ -109,13 +105,13 @@ describe("压缩窗口写互斥", () => {
   }
 
   const entries: Array<[label: string, subPath: (conv: Conversation) => string, body: object]> = [
-    ["send", () => "messages", { parts: [{ type: "text", text: "压缩中溜进来的消息" }] }],
+    ["send", () => "messages", { parts: [{ type: "text", text: "message during compaction" }] }],
     ["regenerate", () => "regenerate", { messageId: "whatever" }],
-    ["edit", (conv) => `messages/${conv.id}-m1/edit`, { parts: [{ type: "text", text: "改" }] }],
+    ["edit", (conv) => `messages/${conv.id}-m1/edit`, { parts: [{ type: "text", text: "edited" }] }],
   ];
 
   for (const [label, subPathOf, body] of entries) {
-    test(`压缩进行中 ${label} 返回 409 + 业务码,会话未被触碰`, async () => {
+    test(`${label} returns 409 + compress_in_progress during compaction without mutating conversation`, async () => {
       const conv = makeConversation(`c-mutex-${label}`);
       registerConversation(conv);
       compressing.set(conv.id, Date.now());
@@ -125,7 +121,7 @@ describe("压缩窗口写互斥", () => {
         expect(response!.status).toBe(409);
         const payload = (await response!.json()) as { errorCode?: string };
         expect(payload.errorCode).toBe("compress_in_progress");
-        // 会话结构原样:未写入新节点,也未启动生成。
+        // Conversation unchanged: no new node written and no generation started.
         expect(conv.messages.length).toBe(1);
         expect(generating.has(conv.id)).toBe(false);
       } finally {

@@ -1,7 +1,5 @@
-// A1 回归(专题9复查):开启"会话级注入绑定"的助手,新会话必须从助手级播种生效集。
-// 病灶:PC 会话在首条消息才创建(不提前建,防死会话),home 页的勾选只能落在助手级;
-// 而 override 语义是"会话集(含空集)完全取代助手级"(对齐安卓 collectInjections),
-// 不播种则新会话诞生即空集 → 用户在新聊天页的勾选静默失效。
+// A1 regression (Topic 9): new conversations for assistants with conversation-level injection bindings
+// must seed their initial active sets from the assistant defaults.
 import { describe, expect, test } from "bun:test";
 
 import type { Assistant, Conversation, JsonValue } from "../foundation/types";
@@ -10,7 +8,7 @@ import { getStringArray } from "../foundation/utils";
 import { seedConversationInjectionBinding } from "./helpers";
 
 function assistant(overrides: Record<string, unknown>): Assistant {
-  return { id: "a1", name: "助手", ...overrides } as unknown as Assistant;
+  return { id: "a1", name: "Assistant", ...overrides } as unknown as Assistant;
 }
 
 function freshConversation(): Conversation {
@@ -27,7 +25,7 @@ function freshConversation(): Conversation {
   } as unknown as Conversation;
 }
 
-// 与 conversation-encoding.ts 的 activePromptInjections 一致的 override 构造。
+// Override construction matching conversation-encoding.ts activePromptInjections.
 function overrideOf(conversation: Conversation) {
   return {
     modeInjectionIds: getStringArray(conversation.modeInjectionIds),
@@ -36,11 +34,11 @@ function overrideOf(conversation: Conversation) {
 }
 
 const MODE_INJECTIONS: JsonValue[] = [
-  { id: "m1", enabled: true, content: "注入内容", position: "after_system_prompt" },
+  { id: "m1", enabled: true, content: "Injected content", position: "after_system_prompt" },
 ];
 
 describe("seedConversationInjectionBinding", () => {
-  test("开关开启:从助手级复制两个 id 集(含空集也显式落字段)", () => {
+  test("when enabled: copies both id sets from assistant (including empty sets)", () => {
     const conv = freshConversation();
     seedConversationInjectionBinding(
       conv,
@@ -50,7 +48,7 @@ describe("seedConversationInjectionBinding", () => {
     expect(conv.lorebookIds).toEqual([]);
   });
 
-  test("开关关闭:不落会话字段(会话级绑定不参与生成)", () => {
+  test("when disabled: omits conversation-level fields", () => {
     const conv = freshConversation();
     seedConversationInjectionBinding(conv, assistant({ allowConversationPromptInjection: false, modeInjectionIds: ["m1"] }));
     expect(conv.modeInjectionIds).toBeUndefined();
@@ -58,16 +56,16 @@ describe("seedConversationInjectionBinding", () => {
   });
 });
 
-describe("播种后的生效语义(端到端)", () => {
+describe("effective semantics after seeding (e2e)", () => {
   const flagged = assistant({ allowConversationPromptInjection: true, modeInjectionIds: ["m1"], lorebookIds: [] });
 
-  test("未播种的新会话:override 为空集,助手级勾选被完全取代 → 零注入(病灶形态)", () => {
+  test("unseeded conversation: empty override replaces assistant defaults -> zero injections", () => {
     const conv = freshConversation();
     const active = activePromptInjections(flagged, [], [], MODE_INJECTIONS, overrideOf(conv));
     expect(active).toHaveLength(0);
   });
 
-  test("播种后的新会话:home 页写在助手级的勾选经播种进入会话,注入生效", () => {
+  test("seeded conversation: assistant selections take effect in new conversation", () => {
     const conv = freshConversation();
     seedConversationInjectionBinding(conv, flagged);
     const active = activePromptInjections(flagged, [], [], MODE_INJECTIONS, overrideOf(conv));

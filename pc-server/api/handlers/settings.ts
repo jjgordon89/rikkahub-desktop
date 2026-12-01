@@ -1,6 +1,6 @@
-// api/handlers/settings.ts — 设置路由（settings GET/stream、display/keybindings、assistant/*、mcp-server/*、
-// mode-injection/*、lorebook/*、quick-message/*、search/*、模型与 provider/*、proxy/port）
-// 纪律：纯搬迁自 server.ts routeApi()；settings 数据契约冻结。
+// api/handlers/settings.ts — Settings routes (settings GET/stream, display/keybindings, assistant/*, mcp-server/*,
+// mode-injection/*, lorebook/*, quick-message/*, search/*, models & provider/*, proxy/port)
+// Discipline: moved from server.ts routeApi(); settings data contract is frozen.
 
 import { existsSync } from "node:fs";
 import type { Assistant, JsonValue, Provider, ProxyConfig, SearchService } from "../../foundation/types";
@@ -46,21 +46,15 @@ import { markProviderTestResult, providerAuthChanged } from "../../model-provide
 import { endpointFor, fetchProviderBalance, fetchProviderModels, runProviderCheck } from "../../model-providers/checks";
 import { cancelLogin, currentLoginEvent, loginInProgress, logoutProvider, resumePrompt, startLogin } from "../../model-providers/auth";
 
-// 全面审查 R5-4:MCP 服务器写操作按 id 串行化。detail/sync 在 await 网络同步(秒级)
-// 期间存在并发写窗口——同 id 的第二个写请求先落地后,慢的那个整对象覆盖会吃掉它的改动
-// (多标签页/双窗口下真实可触发);sync 期间的 DELETE 也会被 sync 完成后的 upsert 复活。
-// per-id 队列让同一服务器的 detail/sync/delete 严格排队,彻底关掉窗口。Map 尺寸以用户
-// 配置的 MCP 服务器数为上界,无需清理。不同 id 之间不互斥(各写各的,现读现改,安全)。
-// 搜索服务的鉴权/端点字段。两处消费必须共用同一集合:detail 保存时任一变更即撤销
-// testPassed(R5-3 失效规则);service/test 落章前复核当前配置与被测 body 是否仍一致
-// (飞行竞态守卫)。改这份清单 = 同时改两处语义。
+// R5-4: Serialize MCP server writes per id so concurrent detail/sync/delete calls never clobber each other.
+// Auth/endpoint fields for search services: shared between detail-save invalidation (R5-3) and in-flight test verification.
 const SEARCH_SERVICE_AUTH_FIELDS = ["type", "apiKey", "url", "customUrl", "model", "username", "password", "engines", "mode"] as const;
 
 const mcpServerWriteQueues = new Map<string, Promise<unknown>>();
 function withMcpServerWriteLock(serverId: string, task: () => Promise<Response>): Promise<Response> {
   const prev = mcpServerWriteQueues.get(serverId) ?? Promise.resolve();
   const run = prev.then(task, task);
-  mcpServerWriteQueues.set(serverId, run.catch(() => { /* 失败已由 task 内部/路由层处理 */ }));
+  mcpServerWriteQueues.set(serverId, run.catch(() => { /* error already handled by task/route */ }));
   return run;
 }
 
@@ -70,10 +64,8 @@ export interface AssistantInjectionPatch {
   quickMessageIds?: string[];
 }
 
-/** A1复检终极化:助手注入绑定改"部分更新"——只校验并覆盖 body 中出现的数组。
- *  旧的三数组整体覆盖要求每个调用方回填另外两个数组的正确现值,任何一处取错
- *  作用域(如把会话级集当助手级)都会静默改写助手默认;部分更新让这类交叉污染
- *  在结构上不可能发生。省略字段=不动,显式空数组=清空。 */
+/** Partial update for assistant injection bindings: only validate and overwrite arrays present in body.
+ *  Omitted fields are left untouched; explicit empty arrays clear the binding. */
 export function buildAssistantInjectionPatch(
   settings: { modeInjections?: unknown; lorebooks?: unknown; quickMessages?: unknown },
   body: { modeInjectionIds?: unknown; lorebookIds?: unknown; quickMessageIds?: unknown },
@@ -93,25 +85,21 @@ export function buildAssistantInjectionPatch(
 
 export async function handleSettingsRoutes(request: Request, url: URL, path: string): Promise<Response | null> {
   if (path === "settings" && request.method === "GET") return json(stripAuthSecrets(state.settings));
-  // 各引擎原生压缩 prompt(只读展示,设置页压缩 prompt 对话框的引擎切换标签)。
-  // chat 引擎的 prompt 可编辑、走 settings.compressPrompt,不在此列;此端点只暴露
-  // "引擎自带、不可编辑"的原生 prompt。数组形状留第三引擎拓展。
+  // Read-only native compaction prompts per engine (chat engine uses editable settings.compressPrompt).
   if (path === "settings/engine-compaction-prompts" && request.method === "GET") {
     return json({ engines: [{ engine: "pi", prompt: PI_COMPACTION_PROMPT }] });
   }
-  // settings 快照推送已并入 /api/events 通道(settings 事件)。
+  // Settings snapshot push is unified into the /api/events channel (settings event).
   if (path === "settings/display" && request.method === "POST") {
     const body = await readJson<Record<string, JsonValue>>(request);
     updateSettings({ ...state.settings, displaySetting: { ...state.settings.displaySetting, ...body } });
     return json({ status: "ok" });
   }
-  // 更新单个 action 的快捷键(keys 录制结果)或 enabled 开关。仅接受默认 action 列表内的条目。
+  // Update a single action's shortcut keys or enabled flag (only default actions accepted).
   if (path === "settings/keybindings" && request.method === "POST") {
     const body = await readJson<{ action: string; keys?: string[]; enabled?: boolean }>(request);
     const defaults = defaultSettings().keybindings;
-    // 批次二 R5-6:`in` 含原型链,"__proto__"/"constructor"/"toString" 都能过检——
-    // __proto__ 会把 current 的原型换成请求体(本次写入静默丢失),constructor 等则以
-    // 垃圾键持久化进 settings。Object.hasOwn 只认自有键。
+    // R5-6: Use Object.hasOwn instead of `in` to reject prototype-chain keys like __proto__/constructor.
     if (typeof body.action !== "string" || !Object.hasOwn(defaults, body.action)) {
       return error("Unknown keybinding action", 400);
     }
@@ -124,8 +112,7 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
     updateSettings({ ...state.settings, keybindings: current });
     return json({ status: "ok" });
   }
-  // 重置全部快捷键到默认(设置页「全部恢复默认」)。Enter 发送与快捷键同页,一并恢复;
-  // 一次 updateSettings 原子写入,只广播一次,前端不必发两笔请求。
+  // Reset all keybindings and send-on-Enter to defaults in a single atomic updateSettings call.
   if (path === "settings/keybindings/reset" && request.method === "POST") {
     const defaults = defaultSettings();
     updateSettings({
@@ -150,18 +137,16 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
       assistants: state.settings.assistants.some((item) => item.id === assistant.id)
         ? state.settings.assistants.map((item) => (item.id === assistant.id ? assistant : item))
         : [...state.settings.assistants, assistant],
-      // 保存/重加预置助手 id → 撤销其删除墓碑(同供应商保存语义)。
+      // Saving/re-adding a preset assistant id clears its deletion tombstone.
       dismissedAssistantIds: state.settings.dismissedAssistantIds.filter((item) => item !== assistant.id),
     });
-    // 助手改名后刷新 assistant_memory.json 里的 assistantName 快照(§12.4-22),推前端同步。
+    // Refresh assistantName snapshot in assistant_memory.json after rename and broadcast to frontend.
     memoryStore.refreshAssistantNames(state.settings.assistants);
     broadcastMemoryUpdate();
     return json({ status: "ok", assistant });
   }
-  // 复制助手:克隆配置(新 id、名字由前端算好序号后缀传入)+ 可选一并复制独立记忆。
-  // 一条端点做完两件事是刻意的原子性——拆两条会让"助手落库成功、记忆复制失败"留下
-  // 一个无声缺记忆的副本。克隆永远不携带 oauth 类凭据(助手无此面),头像 Image→Dummy
-  // (对齐 APP copyAssistant:引用同一图片文件的两份助手,删一份会连带删掉另一份的头像)。
+  // Duplicate assistant: clone config with a new id and optionally copy its memories atomically.
+  // Reset Image avatar to Dummy so deleting one copy does not break the other's avatar file.
   if (path === "settings/assistant/copy" && request.method === "POST") {
     const body = await readJson<{ id?: string; name?: string; copyMemories?: boolean }>(request);
     const source = state.settings.assistants.find((item) => item.id === body.id);
@@ -170,8 +155,7 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
       ...source,
       id: id(),
       name: String(body.name ?? "").trim() || source.name,
-      // 头像 Image→Dummy:头像图片是文件系统实体,两份助手引用同一文件,删一份连带
-      // 删文件会让另一份头像裂图(对齐 APP copyAssistant 同款处理)。
+      // Reset Image avatar to Dummy to avoid shared-file deletion issues.
       avatar: source.avatar?.type === "image" ? { type: "dummy" } : source.avatar,
     };
     updateSettings({
@@ -187,13 +171,13 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
     if (state.settings.assistants.length <= 1) return error("At least one assistant is required", 400);
     const deleteMemories = url.searchParams.get("deleteMemories") === "true";
     const assistants = state.settings.assistants.filter((item) => item.id !== idValue);
-    // M4:默认保留记忆为孤儿(防误删助手导致记忆连带丢失);仅 deleteMemories=true 时连带清。
+    // M4: Keep memories as orphans by default; only delete them when deleteMemories=true.
     if (deleteMemories) {
       memoryStore.deleteMemoriesByAssistant(idValue);
       invalidateContextSnapshots();
       broadcastMemoryUpdate();
     }
-    // 删的是预置助手 → 记墓碑(同供应商删除;否则 mergeById 缺省补齐下次启动复活默认助手)。
+    // Record tombstone when deleting a preset assistant so startup defaults do not resurrect it.
     const isPresetAssistant = defaultSettings().assistants.some((item) => item.id === idValue);
     updateSettings({
       ...state.settings,
@@ -412,8 +396,7 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
       const prevCommon = prevServer && isRecord(prevServer.commonOptions) ? prevServer.commonOptions : null;
       const wasEnabled = prevCommon ? prevCommon.enable !== false : false;
       const willEnable = common.enable !== false;
-      // 专题9 MCP OAuth:oauth 状态的权威在服务端(令牌只由后端变更),重建 commonOptions 时
-      // 现读最新值透传,避免前端防抖快照把刚刷新的令牌冲掉;新建/导入时取 body 里的。
+      // MCP OAuth: server is authoritative for oauth tokens; read latest value when rebuilding commonOptions.
       const liveOauth = () => {
         const live = (state.settings.mcpServers as Array<Record<string, JsonValue>>)
           .find((item) => String(item.id) === serverId);
@@ -429,7 +412,7 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
         commonOptions: {
           enable: willEnable,
           name: String(common.name ?? body.name ?? "MCP Server"),
-          // 落盘统一成安卓 Pair 形状({first,second}),历史元组/键值写法在此收敛。
+          // Normalize persisted headers to Android Pair shape ({first, second}).
           headers: normalizeMcpHeaders(common.headers) as unknown as JsonValue[],
           tools: Array.isArray(common.tools) ? common.tools : [],
           lastSyncAt: typeof common.lastSyncAt === "number" ? common.lastSyncAt : null,
@@ -438,21 +421,18 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
           oauth: liveOauth(),
         },
       };
-      // R3-3:ssePostEndpoint 是运行时会话缓存(见 tools/mcp.ts 的 mcpSsePostEndpointCache),
-      // 不再持久化。剥掉前端经 ...body 回传的旧值,避免它又写回 settings。
+      // R3-3: ssePostEndpoint is runtime-only (mcpSsePostEndpointCache); strip it before persisting.
       delete (server as Record<string, JsonValue>).ssePostEndpoint;
       if (isRecord(server.commonOptions) && server.commonOptions.enable !== false && String(server.url ?? "").trim()) {
-        // 专题9 MCP OAuth:同步前补新临期令牌(对齐安卓 ensureFreshToken),刷新后重取现值。
+        // MCP OAuth: refresh expiring token before sync and re-read latest value.
         if (prevServer) {
           await ensureFreshMcpToken(prevServer);
           server.commonOptions = { ...server.commonOptions, oauth: liveOauth() };
         }
         server = await syncMcpServerTools(server, addLog);
-        // 全域复审 H2:上面的内嵌工具同步是长 await,期间备份恢复/导入可整体替换 settings
-        // (不走 per-id 锁)。仅"更新既有服务器"需要防陈旧写回:保存开始时捕获的条目引用
-        // 已不在当前 settings → 结果作废;新建(prevServer 为空)保持创建语义不受影响。
+        // H2: Guard against stale writeback if settings were replaced (e.g., backup restore) during the sync await.
         if (prevServer && !(state.settings.mcpServers as JsonValue[]).includes(prevServer)) {
-          return error("MCP 服务器在保存期间已被删除或替换,本次保存已丢弃", 409);
+          return error("MCP server was deleted or replaced while saving; changes discarded", 409);
         }
       }
       // ── Master/child switch coupling ─────────────────────────────────────────────────
@@ -489,7 +469,7 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
         }
         // Transition 3 needs no action — the tools array is already preserved verbatim.
       }
-      // 落盘前再取一次最新 oauth:同步的长 await 期间可能发生过回调授权/令牌刷新。
+      // Re-read latest oauth before persisting in case an auth callback or refresh occurred during sync.
       if (isRecord(server.commonOptions)) {
         server.commonOptions = { ...server.commonOptions, oauth: liveOauth() };
       }
@@ -523,17 +503,12 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
     return withMcpServerWriteLock(String(body.serverId ?? ""), async () => {
       const server = (state.settings.mcpServers as Array<Record<string, JsonValue>>).find((item) => String(item.id) === body.serverId);
       if (!server) return error("MCP server not found", 404);
-      // 专题9 MCP OAuth:同步前补新临期令牌。persistOauth 原地替换 commonOptions、保留 server
-      // 引用,下方的防陈旧写回守卫(includes(server))不受影响。
+      // MCP OAuth: refresh expiring token before sync (preserves server reference for stale-writeback check).
       await ensureFreshMcpToken(server);
       const nextServer = await syncMcpServerTools(server, addLog);
-      // 全域复审 H1:per-id 写锁只串行化 detail/sync/delete,挡不住备份恢复/导入(它整体替换
-      // settings,不走锁)。同步的长 await 期间若完成了恢复,下面的 upsertById 会把旧世界的
-      // 服务器插回新 settings(复活已删/覆盖已改)。写前身份重查(同批6 G1 会话守卫):
-      // 起始捕获的条目引用已不在当前 settings → 本次结果作废。其余端点保留引用不变
-      // (upsertById/deleteById/reorderByIds 均复用未触及项),不会误伤。
+      // H1: Verify the captured server reference is still in current settings before writing sync results.
       if (!(state.settings.mcpServers as JsonValue[]).includes(server)) {
-        return error("MCP 服务器在同步期间已被删除或替换,同步结果已丢弃", 409);
+        return error("MCP server was deleted or replaced during sync; sync result discarded", 409);
       }
       const result = upsertById(state.settings.mcpServers as JsonValue[], nextServer);
       updateSettings({ ...state.settings, mcpServers: result.items });
@@ -542,11 +517,8 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
       return json({ status: "ok", tools: Array.isArray(common.tools) ? common.tools : [], server: result.item });
     });
   }
-  // 专题9 MCP OAuth 2.1(对齐安卓 McpOAuthCoordinator):发起授权 → 浏览器完成 → 回调落盘。
-  // 回调 redirect_uri 取自发起请求的 origin(本机回环,RFC 8252),DCR 注册与换码保持一致。
-  // 回环主机统一写成 localhost 字面量(APP #1972):部分授权服务器前置的 WAF 拦截请求体里
-  // 带 IPv4 主机的 URL,127.0.0.1 写法会让动态注册直接 403;服务端回环组占满 127.0.0.1 与
-  // ::1(issue #62),localhost 回调一样落回本进程。非回环部署(网页形态)不归一,origin 原样。
+  // MCP OAuth 2.1: start authorization -> browser flow -> callback persist.
+  // Normalize loopback redirect_uri host to literal 'localhost' to avoid WAF rejections of 127.0.0.1.
   if (path === "settings/mcp-server/oauth/start" && request.method === "POST") {
     const body = await readJson<{ serverId: string }>(request);
     const origin = new URL(url.origin);
@@ -568,14 +540,13 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
     }
     return json({ status: "ok" });
   }
-  // 设置页"立即重连"按钮(7.2):清失败计数并立即重探一次,绕开重连退避等待。
+  // Settings 'Reconnect now' button: clear failure count and probe immediately, bypassing backoff.
   if (path === "settings/mcp-server/reconnect" && request.method === "POST") {
     const body = await readJson<{ serverId: string }>(request);
     retryMcpServerNow(String(body.serverId ?? ""));
     return json({ status: "ok" });
   }
-  // 浏览器重定向目标(GET,无鉴权 token —— 在 api/auth.ts 白名单豁免)。state 一次性校验 +
-  // PKCE verifier 只存服务端内存,泄露面仅限展示性 HTML。
+  // Browser OAuth callback target (GET, auth-exempt in api/auth.ts; one-time state + in-memory PKCE verifier).
   if (path === "mcp/oauth/callback" && request.method === "GET") {
     let outcome: { ok: boolean; message: string; serverName?: string };
     try {
@@ -589,14 +560,14 @@ export async function handleSettingsRoutes(request: Request, url: URL, path: str
       outcome = { ok: false, message: err instanceof Error ? err.message : String(err) };
     }
     const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const title = outcome.ok ? "授权成功" : "授权失败";
+    const title = outcome.ok ? "Authorization Succeeded" : "Authorization Failed";
     const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title} - RikkaHub</title>
 <style>body{font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f6f6f7;color:#1c1c1e}
 .card{background:#fff;border-radius:12px;padding:32px 40px;box-shadow:0 4px 24px rgba(0,0,0,.08);text-align:center;max-width:28rem}
 h1{font-size:1.25rem;margin:0 0 8px}p{margin:4px 0;color:#6b6b70;font-size:.9rem}</style></head>
 <body><div class="card"><h1>${outcome.ok ? "✅" : "❌"} ${title}</h1>
 ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
-<p>${esc(outcome.message)}</p><p>${outcome.ok ? "现在可以关闭此页面,回到 RikkaHub 继续使用。" : "请回到 RikkaHub 重新发起授权。"}</p></div></body></html>`;
+<p>${esc(outcome.message)}</p><p>${outcome.ok ? "You can close this page and return to RikkaHub." : "Please return to RikkaHub and try authorizing again."}</p></div></body></html>`;
     return new Response(html, { headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
   if (path === "settings/mode-injection/detail" && request.method === "POST") {
@@ -733,9 +704,9 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     }
     updateSettings({
       ...state.settings,
-      // 新建只追加,不改对话正在用的搜索服务:当前服务只在主界面搜索选择器里切换。
+      // Append new search service without changing the active selection.
       searchServices: existing ? services.map((item) => (String(item.id) === String(service.id) ? service : item)) : [...services, service],
-      // R1-12:手动保存/重加某 type → 撤销其删除墓碑(之后再删会重新记录)。
+      // R1-12: Saving/re-adding a search service type clears its deletion tombstone.
       dismissedSearchServiceTypes: state.settings.dismissedSearchServiceTypes
         .filter((t) => t !== String(service.type ?? "").toLowerCase()),
     });
@@ -745,14 +716,12 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     const body = await readJson<SearchService>(request);
     try {
       const result = await testSearchService(body);
-      // 多 key 服务全量测试后始终返回结构化结果(含每个 key 的状态),不再用 502 表达"某个 key 失败"。
-      // 只有 status=ok(至少一个 key 可用,或无 key 服务直连成功)才标 testPassed,让搜索 picker 放行。
+      // Return structured per-key test results; mark testPassed only when status=ok.
       if (result.status === "ok") {
         const services = state.settings.searchServices as SearchService[];
         const targetId = String(body.id ?? "");
         if (targetId) {
-          // R5-3 同型竞态:测试飞行期间用户改了该服务的鉴权/端点字段 → 结论属于旧配置,
-          // 不盖章。字段集合与 detail 保存路径的失效规则共用 SEARCH_SERVICE_AUTH_FIELDS。
+          // R5-3: Skip stamping testPassed if auth/endpoint fields changed while the test was in flight.
           updateSettings({
             ...state.settings,
             searchServices: services.map((item) =>
@@ -775,8 +744,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     const services = state.settings.searchServices as SearchService[];
     const removed = services.find((item) => String(item.id) === idValue) ?? null;
     const nextServices = services.filter((item) => String(item.id) !== idValue);
-    // 全面审查 R1-12:被删 type 已无存活实例 → 记删除墓碑。state-load 的内置服务补齐
-    // 与空列表回填都豁免墓碑,且墓碑随 settings 进备份——重启/备份恢复均不复活。
+    // R1-12: Record deletion tombstone when no instances of the deleted type remain.
     const removedType = removed ? String(removed.type ?? "").toLowerCase() : "";
     const typeStillPresent = removedType !== "" && nextServices.some((item) => String(item.type ?? "").toLowerCase() === removedType);
     updateSettings({
@@ -795,7 +763,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       ...state.settings,
       chatModelId: String(body.chatModelId ?? state.settings.chatModelId),
       fastModelId: String(body.fastModelId ?? state.settings.fastModelId),
-      // 快速模型子功能开关:缺省不动现值(老前端/部分调用不回传布尔)。
+      // Fast-model feature toggles: preserve existing value when omitted.
       enableSuggestion: typeof body.enableSuggestion === "boolean" ? body.enableSuggestion : state.settings.enableSuggestion,
       titleGenerationEnabled: typeof body.titleGenerationEnabled === "boolean" ? body.titleGenerationEnabled : state.settings.titleGenerationEnabled,
       translateModeId: String(body.translateModeId ?? state.settings.translateModeId),
@@ -837,24 +805,18 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     return json({ status: "ok" });
   }
   if (path === "settings/provider" && request.method === "POST") {
-    // oauthStatus 是 stripAuthSecrets 下发给前端的派生视图,前端 draft 整对象回传时会带上它;
-    // 落进 state 就成了不随 oauth 同步的僵尸字段(登出后仍 signedIn:true)。入口即剥。
+    // Strip derived oauthStatus sent back by frontend drafts so it never becomes a stale persisted field.
     const { oauthStatus: _view, ...body } = await readJson<Provider & { oauthStatus?: unknown }>(request);
     updateSettings({
       ...state.settings,
       providers: state.settings.providers.some((item) => item.id === body.id)
         ? state.settings.providers.map((item) => {
           if (item.id !== body.id) return item;
-          // 订阅供应商(方案 §3):前端只见 oauthStatus 安全视图,绝不会回传 credential;
-          // 若直接 {...item, ...body},body 缺 oauth 会把服务端凭证清空。这里强制保留现凭证,
-          // 登录/注销只能走 oauth/start|logout 端点(它们才是凭证写路径)。
+          // Preserve server-side oauth credentials (frontend only receives oauthStatus, never credentials).
           const preservedOAuth = item.oauth;
-          // 订阅供应商的 authMode 由服务端唯一写路径(登录/注销端点)管理,前端 draft 的
-          // authMode 可能滞后于 SSE 同步(如登录成功后 draft 仍是旧值),直接采信会丢登录态。
+          // Keep server-managed authMode for subscription providers so stale frontend drafts cannot overwrite it.
           const preservedAuthMode = item.authMode === "oauth" ? item.authMode : body.authMode;
-          // 全面审查 R5-3:凭据/端点字段变更即撤销"已验证"(对齐 search/service/detail 的
-          // 失效规则)——apiKey/baseUrl 都换了,旧测试结论不再成立,徽章不能继续绿着。
-          // 未变更时保持既有语义:测过一次即保留,防止无关字段编辑抖掉测试状态。
+          // R5-3: Invalidate testPassed when credential/endpoint fields change; preserve it for unrelated edits.
           if (providerAuthChanged(item, body)) return { ...item, ...body, oauth: preservedOAuth, authMode: preservedAuthMode, testPassed: false, testPassedAt: 0 };
           return {
             ...item,
@@ -866,8 +828,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
           };
         })
         : [...state.settings.providers, { ...body, id: body.id || id(), builtIn: false }],
-      // 保存/重加预置 id → 撤销其删除墓碑(同搜索服务 detail 的 R1-12 语义;新增的自定义
-      // id 从未进过墓碑,filter 为天然 no-op)。
+      // Clear deletion tombstone when saving/re-adding a preset provider id.
       dismissedProviderIds: state.settings.dismissedProviderIds.filter((item) => item !== body.id),
     });
     return json({ status: "ok" });
@@ -876,8 +837,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
   if (providerDelete && request.method === "DELETE") {
     const idValue = decodeURIComponent(providerDelete[1]);
     if (state.settings.providers.length <= 1) return error("At least one provider is required", 400);
-    // 删的是预置供应商 → 记墓碑,防 state-load 的缺省补齐在下次启动复活它(同 R1-12
-    // 搜索服务)。自定义供应商 id 不在默认清单,不产生墓碑。
+    // Record tombstone when deleting a preset provider so startup defaults do not resurrect it.
     const isPresetProvider = defaultSettings().providers.some((item) => item.id === idValue);
     updateSettings({
       ...state.settings,
@@ -896,17 +856,16 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     updateSettings({ ...state.settings, providers: [...ordered, ...rest] });
     return json({ status: "ok" });
   }
-  // ── 订阅供应商 OAuth(方案 §4.3)────────────────────────────────────────────
-  // 凭据写路径只在 login.ts;这里只做编排转发。凭据永不下发前端(stripAuthSecrets
-  // 剥成 oauthStatus),前端经 SSE provider_auth 事件跟踪三态进度。
+  // -- Subscription provider OAuth --
+  // Credential writes live in login.ts; progress is streamed via SSE provider_auth events.
   if (path === "settings/provider/oauth/start" && request.method === "POST") {
     const body = await readJson<{ providerId: string }>(request);
-    // startLogin 只等到尝试登记完成即返回;授权流本身在后台跑、进度与终局全走 SSE。
+    // startLogin returns once the attempt is registered; auth flow runs in background via SSE.
     const result = await startLogin(String(body.providerId ?? ""));
     if (!result.ok) return error(result.error, 400);
     return json({ status: "ok" });
   }
-  // 面板挂载/刷新后对齐:进行中的尝试把最近一帧原样给回去,前端据此恢复三态视图。
+  // Return latest frame for in-progress login attempts so UI can recover state after refresh.
   if (path === "settings/provider/oauth/status" && request.method === "GET") {
     const providerId = url.searchParams.get("providerId") ?? "";
     return json({ inProgress: loginInProgress(providerId), event: currentLoginEvent(providerId) });
@@ -980,8 +939,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       ?? (providerItem.models ?? []).find((item) => (item.type as string) === "IMAGE")
       ?? null;
     if (!modelItem) return error("No image model available for this provider", 400);
-    // 4-4:显式 modelId 覆盖复用生图管线;此前临时改写全局 imageGenerationModelId
-    // 再 finally 还原,测试期间的真实生图/并发的另一个测试会读到被测模型(多标签页下必现)。
+    // 4-4: Pass explicit modelId override instead of temporarily mutating global imageGenerationModelId.
     try {
       const prompt = String(body.prompt ?? "A red apple on a white background").trim() || "A red apple on a white background";
       const images = await callImageGeneration({ prompt, numberOfImages: 1, aspectRatio: "square", overrideModelUuid: modelItem.id });
@@ -1006,7 +964,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       async start(controller) {
         const send = (event: string, payload: JsonValue | object) => controller.enqueue(sseFrame(event, payload));
         try {
-          send("progress", { message: "正在读取模型列表..." });
+          send("progress", { message: "Fetching model list..." });
           const result = await fetchProviderModels(providerItem);
           const selectedModel = firstProviderModel(providerItem, body.modelId, result.models);
           send("models", {
@@ -1019,7 +977,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
           });
           const checks = [];
           for (const mode of ["non_stream", "stream", "tools"] as const) {
-            send("progress", { message: `正在测试 ${mode}...` });
+            send("progress", { message: `Testing ${mode}...` });
             const check = await runProviderCheck(providerItem, mode, selectedModel, result.models).catch((err) => ({
               mode,
               ok: false,
@@ -1054,10 +1012,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     const body = await readJson<{ providerId: string; save?: boolean }>(request);
     const providerItem = state.settings.providers.find((item) => item.id === body.providerId);
     if (!providerItem) return error("Provider not found", 404);
-    // 用户主动获取模型列表——大概率是想试新模型。顺带刷新 models.dev 缓存,让新模型
-    // 的 context 上限与官方显示名立即可用(不用等每日 TTL)。fire-and-forget 列表返回
-    // 不被阻塞;刷新完成后回填未认领行,前端经 SSE 静默收到规整名(第一帧已由渲染层
-    // 启发式兜底,此处是权威真值落地)。
+    // Refresh models.dev cache in the background when fetching models so new context limits and display names appear immediately.
     void loadModelsDev(true).then(() => backfillModelDisplayNames(modelsDevCache));
     try {
       const result = await fetchProviderModels(providerItem);
@@ -1076,8 +1031,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
   }
   if (path === "settings/proxy" && request.method === "POST") {
     const body = await readJson<Partial<ProxyConfig>>(request);
-    // P0-2: Bun fetch 静默丢弃 SOCKS 代理(表现为直连失败), 这里显式拒绝。
-    // 前端 save() 也有同样校验, 此处为防御性(防止其它调用方绕过前端直接 POST)。
+    // P0-2: Explicitly reject SOCKS proxies (Bun fetch silently ignores them).
     const trimmedUrl = String(body?.url ?? "").trim();
     if (/^socks/i.test(trimmedUrl)) {
       return json(
@@ -1085,8 +1039,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
         { status: 400 },
       );
     }
-    // 字段级合并:代理页与「端口与请求」页各只提交自己的字段(代理五项 / UA),两页先后保存
-    // 不会拿旧值互相覆盖。要清空某字段须显式发 ""(不发 = 保留原值)。
+    // Field-level merge so proxy and port/UA settings pages do not overwrite each other's fields.
     const proxyConfig = normalizeProxyConfig({
       ...state.settings.proxyConfig,
       ...(body && typeof body === "object" ? body : {}),
@@ -1096,19 +1049,17 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     return json({ status: "ok", config: proxyConfig, ...proxyStatusPayload(state.settings.proxyConfig) });
   }
   if (path === "web-auth/status" && request.method === "GET") {
-    // 只回布尔(enabled/configured/lockedByDeployment),不含哈希。供暴露横幅与设置页状态卡。
+    // Return boolean flags only (no password hash) for exposure banner and settings status card.
     return handleWebAuthStatus();
   }
   if (path === "settings/web-password" && request.method === "POST") {
-    // 访问密码设/改/清(P1)。鉴权在 handler 内:部署者锁定(argv/env)→ 拒;已设密码 →
-    // 验 currentPassword;容器首设(无密码)→ 放行。改/清令旧 token 全失效。
+    // Set/change/clear access password (P1). Rejects if locked by deployment; verifies currentPassword if set.
     return await handleSetWebPassword(request);
   }
   if (path === "settings/port" && request.method === "POST") {
-    // D6(复查):容器内端口固定且启动时跳过该设置——静默接受会给用户"改了会生效"的
-    // 假象,直接拒写并说明出路。
+    // D6: Reject port changes in container deployments where port mapping is controlled by docker run -p.
     if (RUNNING_IN_CONTAINER) {
-      return error("容器部署的端口由 docker run -p 宿主机映射决定,应用内端口设置不生效。", 400);
+      return error("In container deployments, the port is controlled by docker run -p; in-app port settings do not apply.", 400);
     }
     const body = await readJson<{ port?: number | null }>(request).catch(
       () => ({}) as { port?: number | null },
@@ -1121,35 +1072,32 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     return json({ status: "ok", preferredPort, requiresRestart: true });
   }
   if (path === "settings/shell-path" && request.method === "POST") {
-    // shellPath 是 Windows 机器级 bash 路径;容器部署是 Linux,无此概念,直接拒写(同 port)。
+    // shellPath is a Windows-only bash path; reject in container deployments.
     if (RUNNING_IN_CONTAINER) {
-      return error("容器部署使用系统自带 shell,应用内 bash 路径设置不生效。", 400);
+      return error("Container deployments use the system shell; in-app bash path settings do not apply.", 400);
     }
     const body = await readJson<{ shellPath?: string | null }>(request).catch(
       () => ({}) as { shellPath?: string | null },
     );
     const shellPath = String(body?.shellPath ?? "").trim();
-    // 非空则需指向真实存在的 .exe;空串 = 清除,回到自动探测。校验挡掉脏数据锁死 bash 的坑。
+    // Non-empty shellPath must point to an existing .exe; empty string clears it back to auto-detect.
     if (shellPath) {
       if (!/\.exe$/i.test(shellPath)) {
-        return error("请指向 bash 可执行文件(.exe)", 400);
+        return error("Please specify a bash executable (.exe)", 400);
       }
       if (!existsSync(shellPath)) {
-        return error(`路径不存在: ${shellPath}`, 400);
+        return error(`Path does not exist: ${shellPath}`, 400);
       }
     }
     updateSettings({ ...state.settings, shellPath });
-    // shellPath 变了必须重探(清 shellAvailability 与 shell.ts 两级缓存),返回最新状态。
+    // Re-probe shell availability after shellPath changes and return updated status.
     refreshShellAvailability();
     return json({ status: "ok", shellPath, shell: shellStatusPayload() });
   }
   if (path === "settings/proxy/detect" && request.method === "POST") {
-    // R1-7:探测函数已异步化;detectSystemProxy 按平台分发(Windows 注册表 / GNOME
-    // gsettings),此前只探 Windows,Linux 桌面点"检测"永远返回空。
+    // R1-7: Async cross-platform system proxy detection (Windows registry / GNOME gsettings).
     const detected = await detectSystemProxy();
-    // 专题10-②:常规系统代理未检出时补测 PAC。只配了 PAC 的用户此前得到"未检测到系统
-    // 代理"且毫无线索;现在前端据此提示去代理工具查 HTTP 端口手动填写。检出常规代理时
-    // PAC 无关紧要(手动填的就是它),跳过探测少一次子进程调用。
+    // Fall back to PAC detection only when no standard system proxy is found.
     const pac = detected ? null : ((await detectSystemPacUrl()) ?? null);
     return json({ detected: detected ?? null, pac });
   }
@@ -1157,8 +1105,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     return json(proxyStatusPayload(state.settings.proxyConfig));
   }
   if (path === "settings/proxy/test" && request.method === "POST") {
-    // 测试当前生效代理能否真的连通。显式传 proxy 选项绕过 env —— 否则降级态下 env 已清,
-    // fetch 会直连成功, 误判成"代理通了"。用户可指定测试 URL (默认 generate_204 轻量快速)。
+    // Test active proxy connectivity with explicit proxy option (bypassing env); defaults to generate_204.
     const { url } = resolveEffectiveProxy(state.settings.proxyConfig);
     if (!url) return json({ ok: false, error: "no_proxy" });
     let testUrl = "https://www.gstatic.com/generate_204";
@@ -1166,12 +1113,11 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
       const body = await request.json();
       if (typeof body?.url === "string") {
         let u = body.url.trim();
-        // 用户可能填 "example.com" 不带协议 — 自动补 https://, 否则下面的正则会拒绝,
-        // 回退到默认 gstatic, 表现为"改了测试 URL 但梯子日志仍 ping gstatic"。
+        // Prepend https:// if the user entered a bare hostname like "example.com".
         if (u && !/^https?:\/\//i.test(u)) u = `https://${u}`;
         if (/^https?:\/\//i.test(u)) testUrl = u;
       }
-    } catch { /* 空 body 用默认 */ }
+    } catch { /* empty body uses default */ }
     const t0 = Date.now();
     try {
       const resp = await fetch(testUrl, {
@@ -1179,7 +1125,7 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
         signal: AbortSignal.timeout(8000),
         redirect: "manual",
       });
-      // 2xx/3xx 都算通 (代理能回应 = 通; 5xx 可能是代理报错或目标不可达, 算不通)
+      // Treat 2xx/3xx as reachable; 5xx indicates proxy error or unreachable target
       const ok = resp.status >= 200 && resp.status < 400;
       return json({ ok, status: resp.status, latencyMs: Date.now() - t0 });
     } catch (e) {

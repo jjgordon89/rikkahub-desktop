@@ -1,7 +1,7 @@
-// workspace/agents-file.test.ts — P4 AGENTS.md 编辑入口(方案 §3.3)
+// workspace/agents-file.test.ts — P4 AGENTS.md editing entry point (spec §3.3)
 //
-// 领域不变式:读写"pi 实际加载的那个候选文件"(loadContextFileFromDir 同序),
-// 无则模板引导新建 AGENTS.md;超限拒写;API 面 GET/PUT 全链路。
+// Domain invariants: read/write the exact candidate file pi loads (same order as loadContextFileFromDir),
+// provide starter template for new AGENTS.md when absent, reject oversized writes, and verify GET/PUT API.
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,23 +16,23 @@ const { DEFAULT_AGENTS_TEMPLATE, readWorkspaceAgentsFile, writeWorkspaceAgentsFi
 const { handleWorkspaceRoutes } = await import("../api/handlers/workspaces");
 
 afterAll(() => {
-  // 独占 mkdtemp 数据目录,无需清理。
+  // Dedicated mkdtemp data dir; no cleanup needed.
 });
 
-describe("AGENTS.md 领域操作", () => {
-  test("无文件:exists=false 且带默认模板;写入即创建标准名 AGENTS.md", () => {
+describe("AGENTS.md domain operations", () => {
+  test("missing file: exists=false with default template; writing creates standard AGENTS.md", () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "agents-blank" });
     const initial = readWorkspaceAgentsFile(workspace);
     expect(initial).toMatchObject({ fileName: "AGENTS.md", exists: false, content: "" });
     expect(initial.template).toBe(DEFAULT_AGENTS_TEMPLATE);
 
-    const written = writeWorkspaceAgentsFile(workspace, "# 我的项目指引\n");
+    const written = writeWorkspaceAgentsFile(workspace, "# My Project Guidelines\n");
     expect(written.fileName).toBe("AGENTS.md");
-    expect(readFileSync(join(workspace.root, "AGENTS.md"), "utf-8")).toBe("# 我的项目指引\n");
-    expect(readWorkspaceAgentsFile(workspace)).toMatchObject({ exists: true, content: "# 我的项目指引\n" });
+    expect(readFileSync(join(workspace.root, "AGENTS.md"), "utf-8")).toBe("# My Project Guidelines\n");
+    expect(readWorkspaceAgentsFile(workspace)).toMatchObject({ exists: true, content: "# My Project Guidelines\n" });
   });
 
-  test("已有 CLAUDE.md:读写就地跟随 pi 的候选序,不产生被遮蔽的第二份", () => {
+  test("existing CLAUDE.md: reads/writes in place following pi candidate order without shadowing", () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "agents-claude" });
     writeFileSync(join(workspace.root, "CLAUDE.md"), "claude instructions", "utf-8");
     expect(readWorkspaceAgentsFile(workspace)).toMatchObject({ fileName: "CLAUDE.md", exists: true, content: "claude instructions" });
@@ -41,14 +41,14 @@ describe("AGENTS.md 领域操作", () => {
     expect(readFileSync(join(workspace.root, "CLAUDE.md"), "utf-8")).toBe("updated");
   });
 
-  test("超限拒写(512KB)", () => {
+  test("rejects writes exceeding 512KB", () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "agents-limit" });
     expect(() => writeWorkspaceAgentsFile(workspace, "x".repeat(512 * 1024 + 1))).toThrow("too large");
   });
 });
 
 describe("AGENTS.md API", () => {
-  test("GET/PUT 全链路;工作区不存在 404", async () => {
+  test("GET/PUT end-to-end; returns 404 for missing workspace", async () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "agents-api" });
     const base = `workspaces/${workspace.id}/agents-file`;
     const url = new URL(`http://localhost/api/${base}`);

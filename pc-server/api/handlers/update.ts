@@ -1,5 +1,5 @@
-// api/handlers/update.ts — 应用更新路由（update/check|download|apply|skip）
-// 纪律：纯搬迁自 server.ts routeApi()；GitHub Releases 检查/下载/覆盖安装流程原样保留。
+// api/handlers/update.ts — App update routes (update/check|download|apply|skip)
+// Rule: moved verbatim from server.ts routeApi(); GitHub Releases check/download/in-place install preserved.
 
 import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -30,13 +30,13 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
   if (path === "update/check" && request.method === "GET") {
     const repo = "pyth0nkod3r/rikkahub-desktop";
 
-    // 按当前运行平台挑选 release asset。命名约定：
-    //   Windows: Rikkahub_<tag>_x64-setup.exe   (NSIS 安装器,含 exe+web-ui+icons)
-    //   Linux:   Rikkahub_<tag>_linux_x64.tar.gz (二进制 + 前端资源一起打包,
-    //            因为前端由 routeStatic 在运行时从文件系统读取,不嵌入二进制)
-    //   macOS:   暂未发布 —— 返回 undefined,前端引导用户去 Release 页手动下载。
-    // 容器化部署(Docker 等)无法通过替换二进制持久更新,直接返回 undefined,
-    // 前端会提示用 docker pull 升级镜像。
+    // Pick release asset for current platform. Naming conventions:
+    //   Windows: Rikkahub_<tag>_x64-setup.exe   (NSIS installer, includes exe+web-ui+icons)
+    //   Linux:   Rikkahub_<tag>_linux_x64.tar.gz (binary + frontend assets bundled,
+    //            since routeStatic reads frontend from disk at runtime rather than embedding it)
+    //   macOS:   not yet published — return undefined so frontend directs user to Releases page.
+    // Containerized deployments (Docker, etc.) cannot persist binary replacement; return undefined
+    // so frontend prompts user to upgrade via docker pull.
     const pickAsset = (assets: NonNullable<GithubRelease["assets"]>): NonNullable<GithubRelease["assets"]>[number] | undefined => {
       if (RUNNING_IN_CONTAINER) return undefined;
       if (RUNTIME_PLATFORM === "linux") {
@@ -50,7 +50,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
         ?? assets.find((a) => /\.exe$/i.test(a.name ?? ""));
     };
 
-    // API 不可用(rate limit)时的兜底:按命名约定直接拼 asset URL。
+    // Fallback when API is unavailable (rate limit): construct asset URL from naming convention.
     const predictAssetName = (tag: string): string =>
       RUNTIME_PLATFORM === "linux" ? `Rikkahub_${tag}_linux_x64.tar.gz`
       : RUNTIME_PLATFORM === "mac" ? `Rikkahub_${tag}_mac_x64.dmg`
@@ -66,13 +66,13 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
       fields.isSkipped = isNewer && latest === skipped;
       fields.platform = RUNTIME_PLATFORM;
       fields.containerized = RUNNING_IN_CONTAINER;
-      // 缓存探测只对 Windows 有意义(.exe 安装器可直接启动)。Linux 下 download 需要先解压
-      // tar.gz 才能得到 apply 用的二进制路径,缓存的 tar.gz 不能直接 apply,所以跳过。
+      // Cache probing only applies to Windows (.exe installer can launch directly). On Linux, download must extract
+      // tar.gz to get the binary path for apply, so cached tar.gz cannot be applied directly — skip.
       if (!RUNNING_IN_CONTAINER && RUNTIME_PLATFORM === "win") {
         fields.cachedInstallerPath = probeCachedInstaller(String(fields.fileName ?? ""), latest, isNewer && !fields.isSkipped);
       }
-      // Windows 下载源改走 R2 镜像(国内/全球都快,与官网同源);fileName 即 R2 对象名。
-      // Linux R2 无预编译包,保留 GitHub Release 直链。
+      // Windows downloads use R2 mirror (fast globally, same origin as website); fileName is the R2 object key.
+      // Linux has no prebuilt package on R2; keep direct GitHub Release link.
       if (!RUNNING_IN_CONTAINER && RUNTIME_PLATFORM === "win" && String(fields.fileName ?? "")) {
         fields.downloadUrl = `${UPDATE_R2_BASE}/${fields.fileName}`;
       }
@@ -120,7 +120,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
         });
       } catch {
         // API failed (rate limit etc.) — use the version from redirect + predicted asset URL.
-        // 容器化或 macOS(无发布物)时不预测 URL,让前端引导用户手动处理。
+        // Do not predict URL for containers or macOS (no release artifact); let frontend guide manual update.
         if (RUNNING_IN_CONTAINER || RUNTIME_PLATFORM === "mac") {
           return buildResponse({
             latest: redirect.tag,
@@ -147,7 +147,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
       }
     } catch {
       // Both redirect and API failed — very rare (network down, DNS failure, etc.)
-      return error("检查更新失败：无法连接 GitHub，请检查网络连接", 502);
+      return error("Update check failed: unable to connect to GitHub. Please check your network connection.", 502);
     }
   }
   // Downloads a release asset to the temp dir's rikkahub-updates subfolder and returns the
@@ -155,9 +155,9 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
   // Linux: the UI calls update/apply to swap the running binary. The user explicitly confirms
   // the restart so we don't race a process that's about to be replaced.
   if (path === "update/download" && request.method === "POST") {
-    // 流式下载:响应是 text/event-stream,边下载边写盘边推 progress 事件,完成推 done(含
-    // 本地路径)/error。前端用 fetch + ReadableStream 解析——之前用 arrayBuffer 一次性下完
-    // 才返回,前端 XHR onprogress 下载期间收不到任何字节,进度条纹丝不动。
+    // Streaming download: text/event-stream response, writes to disk while pushing progress events, then done (with
+    // local path) or error. Frontend reads via fetch + ReadableStream — previously arrayBuffer buffered everything
+    // before returning, leaving the progress bar frozen during download.
     let body: { url?: string; fileName?: string };
     try {
       body = await readJson<{ url?: string; fileName?: string }>(request);
@@ -166,11 +166,11 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
     }
     const url = String(body.url ?? "").trim();
     if (!/^https:\/\//i.test(url)) return error("Invalid download URL", 400);
-    // 只放行 GitHub 与自建 R2 镜像,缩小 URL 被篡改时的攻击面。
-    // 批次二 R5-5:R2 侧此前用 pub-[a-f0-9]+\.r2\.dev 泛匹配,等于放行【任何人】的 R2
-    // 公共桶——配合 probeCachedInstaller"文件名含版本号的 .exe 即缓存安装器",已授权
-    // 客户端可诱导下载任意 exe 并在下次检查更新时被当作"直接安装"候选。收紧为
-    // UPDATE_R2_BASE 的精确 host。
+    // Only allow GitHub and our R2 mirror to reduce tampered-URL attack surface.
+    // Batch 2 R5-5: R2 previously matched any pub-[a-f0-9]+.r2.dev bucket —
+    // combined with probeCachedInstaller treating any versioned .exe as a cached installer, an authorized
+    // client could trick it into downloading an arbitrary exe as an install candidate. Tightened to
+    // the exact host of UPDATE_R2_BASE.
     const host = (() => {
       try {
         return new URL(url).host.toLowerCase();
@@ -183,18 +183,18 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
       return error(`Refusing to download from untrusted host: ${host}`, 400);
     }
     const sanitized = String(body.fileName ?? "").replace(/[^A-Za-z0-9._\-]/g, "") || "rikkahub-update";
-    // Windows: launch_installer 只认 .exe(lib.rs 路径检查);Linux: asset 是 tar.gz,保留原名。
+    // Windows: launch_installer only accepts .exe (lib.rs path check); Linux: asset is tar.gz, keep original name.
     const fileName = RUNTIME_PLATFORM === "win"
       ? (/\.exe$/i.test(sanitized) ? sanitized : `${sanitized}.exe`)
       : sanitized;
     mkdirSync(updatesCacheDir, { recursive: true });
     const targetPath = join(updatesCacheDir, fileName);
 
-    // 批次二 R5-5:下载流补 cancel 处理。此前客户端断开后 fetch/写盘循环只能靠 enqueue
-    // 抛错间接终止,Bun 的 file writer 不走 end(),半截文件+句柄一直留到 GC。现在:
-    //   cancel → abort 上游 fetch → 读循环立刻抛 AbortError → finally 统一收尾。
-    // 半截文件必须删:probeCachedInstaller 把"文件名含版本号且 size>0 的 .exe"当作可
-    // 直接安装的缓存安装器,残留的半截安装包会在下次检查更新时被当成完整品提供给用户。
+    // Batch 2 R5-5: add cancel handling to download stream. Previously client disconnect only stopped the loop when
+    // enqueue threw, leaving Bun's file writer unclosed and partial files/handles until GC. Now:
+    //   cancel -> abort upstream fetch -> read loop throws AbortError -> finally cleans up.
+    // Partial files must be deleted: probeCachedInstaller treats any versioned .exe with size>0 as a
+    // ready-to-install cached installer, so leftovers would be offered as complete on next update check.
     const abort = new AbortController();
     const stream = new ReadableStream({
       async start(controller) {
@@ -202,22 +202,22 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
         const send = (obj: Record<string, unknown>) => {
           try {
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(obj)}\n\n`));
-          } catch { /* 客户端已断开(cancel 已触发),丢弃事件 */ }
+          } catch { /* Client disconnected (cancel fired), drop event */ }
         };
         let writer: ReturnType<ReturnType<typeof Bun.file>["writer"]> | null = null;
         let downloadComplete = false;
         try {
-          // 专题7:下载流空闲看门狗。CDN 静默挂死(TCP 通但不回字节)时,若无上限,
-          // 响应头等待或 reader.read() 永久悬挂,前端进度条永久卡住且无错误提示。
-          // 超时抛错后走下方 catch:推 error 事件、abort 掉底层连接、finally 删半截文件。
+          // Topic 7: download stream idle watchdog. If CDN stalls silently (TCP open, no bytes), without a cap
+          // header wait or reader.read() hangs forever, freezing the progress bar with no error.
+          // On timeout, catch pushes error event, aborts connection, and finally removes the partial file.
           const res = await readWithIdleTimeout(
             () => fetch(url, { redirect: "follow", headers: { "User-Agent": "RikkaHub-PC" }, signal: abort.signal }),
             30_000,
-            "下载连接超时：30s 内未收到服务器响应",
+            "Download connection timed out: no response from server within 30s",
           );
           if (!res.ok || !res.body) {
-            // D2(复查):错误分支的正文读取同样要看门狗——非 2xx 头到达后服务器悬挂不回
-            // 正文时 res.text() 会永久挂起,进度条卡死且无报错。超时/失败都按空文案处理。
+            // D2 (audit): guard error body read with watchdog too — if server stalls after non-2xx headers,
+            // res.text() hangs forever. Treat timeout/failure as empty text.
             const text = res.ok
               ? "no response body"
               : await readWithIdleTimeout(() => res.text(), 10_000, "error body timeout").catch(() => "");
@@ -232,7 +232,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
             const { done, value } = await readWithIdleTimeout(
               () => reader.read(),
               60_000,
-              "下载停滞：60s 未收到任何数据，已中断（网络或下载源异常，请重试）",
+              "Download stalled: no data received for 60s, aborted (network or mirror error, please retry)",
             );
             if (done) break;
             await writer.write(value);
@@ -245,41 +245,41 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
           downloadComplete = true;
 
           if (RUNTIME_PLATFORM === "win") {
-            // targetPath 指向 .exe 安装器,前端交给 Tauri launch_installer。
+            // targetPath points to the .exe installer; frontend hands it to Tauri launch_installer.
             send({ type: "done", path: targetPath, size: received });
             return;
           }
-          // Linux: 下载的是 tar.gz(二进制 + 前端资源),解压后返回内部二进制路径,
-          // update/apply 据此连同同目录的 web-ui 一起替换。
+          // Linux: downloaded tar.gz (binary + frontend assets); extract and return inner binary path
+          // so update/apply can replace it along with sibling web-ui.
           const extractBase = fileName.replace(/\.tar\.gz$/i, "") || "rikkahub-pc";
           const extractDir = join(updatesCacheDir, `extracted-${extractBase}`);
-          try { rmSync(extractDir, { recursive: true, force: true }); } catch { /* 清理上一次解压残留 */ }
+          try { rmSync(extractDir, { recursive: true, force: true }); } catch { /* Clean up previous extraction leftover */ }
           mkdirSync(extractDir, { recursive: true });
           const tar = Bun.spawnSync(["tar", "xzf", targetPath, "-C", extractDir]);
           if (tar.exitCode !== 0) {
-            send({ type: "error", message: `解压更新包失败：${tar.stderr?.toString().trim() || `tar exited ${tar.exitCode}`}` });
+            send({ type: "error", message: `Failed to extract update package: ${tar.stderr?.toString().trim() || `tar exited ${tar.exitCode}`}` });
             return;
           }
-          // 解压后约定结构:extractDir/rikkahub-pc/rikkahub-pc (+ extractDir/rikkahub-pc/web-ui/)
+          // Expected extracted layout: extractDir/rikkahub-pc/rikkahub-pc (+ extractDir/rikkahub-pc/web-ui/)
           const innerExe = join(extractDir, "rikkahub-pc", "rikkahub-pc");
           if (!existsSync(innerExe) || statSync(innerExe).size === 0) {
-            send({ type: "error", message: "解压后未找到可执行文件（更新包结构异常）" });
+            send({ type: "error", message: "Executable not found after extraction (invalid update package structure)" });
             return;
           }
           try { chmodSync(innerExe, 0o755); } catch { /* best-effort */ }
           send({ type: "done", path: innerExe, size: received });
         } catch (err) {
-          // 看门狗超时后底层 fetch 仍挂着(race 无法取消 promise),显式 abort 释放连接。
-          try { abort.abort(); } catch { /* 已 abort 或未发起 */ }
+          // Underlying fetch may still be pending after watchdog timeout (race cannot cancel promises); abort explicitly.
+          try { abort.abort(); } catch { /* Already aborted or not started */ }
           send({ type: "error", message: err instanceof Error ? err.message : String(err) });
         } finally {
           if (writer) {
-            try { await writer.end(); } catch { /* 尽力关句柄 */ }
+            try { await writer.end(); } catch { /* Best-effort close handle */ }
           }
           if (!downloadComplete) {
-            try { unlinkSync(targetPath); } catch { /* 可能尚未创建 */ }
+            try { unlinkSync(targetPath); } catch { /* May not have been created yet */ }
           }
-          try { controller.close(); } catch { /* cancel 后流已关闭 */ }
+          try { controller.close(); } catch { /* Stream already closed after cancel */ }
         }
       },
       cancel() {
@@ -288,51 +288,51 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
     });
     return new Response(stream, { headers: sseHeaders({ "Cache-Control": "no-store" }) });
   }
-  // Linux only: 把刚下载并解压的新版本(二进制 + 前端资源)原地替换到当前应用目录。
-  // download 已把 tar.gz 解压到 <tmp>/rikkahub-updates/extracted-*/rikkahub-pc/,其中含新
-  // 二进制和 web-ui。这里:
-  //   1. 用 staging + rename 原子替换 web-ui 目录(routeStatic 每次请求重读,换完立即生效)
-  //   2. rename 新二进制覆盖正在运行的二进制(Linux 允许,旧进程继续用旧 inode 直到退出)
-  // 替换成功后前端提示用户重启;systemd 配 Restart=always 的会自动拉起新版本。
+  // Linux only: replace current app directory in-place with newly downloaded & extracted version (binary + frontend).
+  // download extracted tar.gz to <tmp>/rikkahub-updates/extracted-*/rikkahub-pc/ containing the new
+  // binary and web-ui. Here we:
+  //   1. Atomically replace web-ui via staging + rename (routeStatic re-reads per request, effective immediately)
+  //   2. Rename new binary over running binary (allowed on Linux; old process keeps old inode until exit)
+  // After replacement, frontend prompts user to restart; systemd Restart=always restarts automatically.
   //
-  // Windows 走 Tauri NSIS 安装器,macOS 暂不支持原地更新 —— 都在此拒绝。Docker 也不行
-  // (容器重建即丢失替换),应 docker pull。
+  // Windows uses Tauri NSIS installer, macOS does not support in-place updates — both rejected here. Docker too
+  // (container rebuild loses replacement; use docker pull).
   if (path === "update/apply" && request.method === "POST") {
-    if (RUNTIME_PLATFORM !== "linux") return error("仅 Linux 支持原地更新", 400);
-    if (RUNNING_IN_CONTAINER) return error("容器化部署无法原地更新，请通过 docker pull 升级镜像", 400);
+    if (RUNTIME_PLATFORM !== "linux") return error("In-place update is only supported on Linux", 400);
+    if (RUNNING_IN_CONTAINER) return error("In-place update is not supported in containers; upgrade via docker pull", 400);
     try {
       const body = await readJson<{ path?: string }>(request);
       const srcExe = String(body.path ?? "").trim();
-      if (!srcExe) return error("缺少更新文件路径", 400);
+      if (!srcExe) return error("Missing update file path", 400);
       const resolvedSrcExe = resolve(srcExe);
-      if (!existsSync(resolvedSrcExe)) return error("更新文件不存在", 404);
-      if (statSync(resolvedSrcExe).size === 0) return error("更新文件为空", 400);
+      if (!existsSync(resolvedSrcExe)) return error("Update file does not exist", 404);
+      if (statSync(resolvedSrcExe).size === 0) return error("Update file is empty", 400);
 
-      // Security: srcExe 必须在我们的受信任更新目录树内(download 解压到这里),否则一个构造
-      // 的请求可能让我们把任意文件拷到可执行路径上。
+      // Security: srcExe must reside under our trusted update directory (where download extracts), otherwise a crafted
+      // request could copy an arbitrary file onto the executable path.
       const updatesDir = resolve(updatesCacheDir);
       const rel = relative(updatesDir, resolvedSrcExe);
       if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
-        return error("更新文件路径不在受信任目录内", 400);
+        return error("Update file path is outside the trusted directory", 400);
       }
 
       const currentExe = resolve(process.execPath);
       const currentAppDir = dirname(currentExe);
-      if (!existsSync(currentExe)) return error(`当前可执行文件路径无效：${currentExe}`, 500);
+      if (!existsSync(currentExe)) return error(`Invalid current executable path: ${currentExe}`, 500);
 
-      // 新应用目录 = 解压出的 rikkahub-pc/(新二进制的同级目录,含新 web-ui)。
+      // New app dir = extracted rikkahub-pc/ (sibling of new binary, contains new web-ui).
       const newAppDir = dirname(resolvedSrcExe);
 
-      // ── 1. 替换随包资源目录 (web-ui / icons / fonts) ────────────────────
-      // 拷到 .<name>.new 再原子 rename 覆盖。cp 失败不致命(新版本可能没改该目录):记
-      // warning 后继续 —— 避免资源替换的小问题阻塞整个更新;但 rename 交换半途失败意味着
-      // 旧目录已被挪走、状态不确定,必须回滚。返回值区分这两种失败,由调用侧决定后果:
-      // web-ui 交换失败要中止更新(二进制换了前端没换,重启后前后端版本错位);
-      // icons/fonts 是 8-5 起随包分发的品牌图标/内置字体,失败只降级显示,不阻塞。
+      // ── 1. Replace bundled asset directories (web-ui / icons / fonts) ──
+      // Copy to .<name>.new then atomically rename over. cp failure is non-fatal (new release may not touch it): log
+      // warning and continue — avoid blocking the update over minor asset issues; but mid-swap rename failure means
+      // the old dir was moved and state is uncertain, so roll back. Return value distinguishes both for caller:
+      // web-ui swap failure aborts update (mismatched binary/frontend after restart);
+      // icons/fonts are bundled brand icons/fonts since 8-5; failure degrades display without blocking.
       const swapAppResourceDir = (name: string): "ok" | "copy_failed" | "swap_failed" => {
         const currentDir = join(currentAppDir, name);
         const newDir = join(newAppDir, name);
-        if (!existsSync(newDir)) return "ok"; // 更新包不带该目录(老包):跳过
+        if (!existsSync(newDir)) return "ok"; // Package omits this directory (older release): skip
         const staging = join(currentAppDir, `.${name}.new`);
         const bak = join(currentAppDir, `.${name}.bak`);
         try {
@@ -344,7 +344,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
           }
           if (existsSync(currentDir)) {
             if (existsSync(bak)) rmSync(bak, { recursive: true, force: true });
-            try { renameSync(currentDir, bak); } catch { /* 首次安装可能没有旧目录 */ }
+            try { renameSync(currentDir, bak); } catch { /* First install may have no existing directory */ }
             try {
               renameSync(staging, currentDir);
               try { rmSync(bak, { recursive: true, force: true }); } catch { /* */ }
@@ -354,7 +354,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
               return "swap_failed";
             }
           } else {
-            // 当前没有该目录(异常状态或老部署),直接把 staging 就位。
+            // No existing directory (unusual or older deploy); move staging directly into place.
             renameSync(staging, currentDir);
           }
           return "ok";
@@ -365,23 +365,23 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
       };
 
       if (swapAppResourceDir("web-ui") === "swap_failed") {
-        return error("替换前端资源失败，更新未完成", 500);
+        return error("Failed to replace frontend assets; update aborted", 500);
       }
       swapAppResourceDir("icons");
       swapAppResourceDir("fonts");
 
-      // ── 2. 备份 + 原子替换二进制 ───────────────────────────────────────
-      // 必须同时绕开两个 Linux 约束:
-      //   (a) currentExe 正在运行:Linux 禁止 write/open 它(ETXTBSY),但同文件系统内的
-      //       rename(2) 可以覆盖它——rename 只改目录项,旧 inode 留给运行中的进程直到退出,
-      //       下次启动即用新版本。这是 Linux 自更新二进制的标准机制。
-      //   (b) 下载的新二进制在 /tmp,常与安装目录(/home/...)不在同一文件系统,跨设备
-      //       rename 直接 EXDEV。
-      // 旧逻辑"rename(源→目标),失败 fallback copy"两头堵死:跨设备 rename→EXDEV,
-      // fallback 直接 copy 目标→ETXTBSY(运行中)。正解:先 copy 到安装目录下的临时文件
-      // (跨设备 copy 合法,目标是新文件不触发 ETXTBSY),再在同文件系统内 rename 覆盖当前
-      // 二进制(同设备不 EXDEV,且能覆盖运行中的二进制)。与上面 web-ui 的 staging+rename
-      // 同构。
+      // ── 2. Backup + atomic binary replacement ──────────────────────────
+      // Must satisfy two Linux constraints simultaneously:
+      //   (a) currentExe is running: Linux forbids write/open (ETXTBSY), but same-filesystem
+      //       rename(2) can replace it — rename only updates the dir entry, keeping the old inode until exit,
+      //       and next launch runs the new version. Standard Linux self-update pattern.
+      //   (b) Downloaded binary in /tmp is often on a different filesystem than install dir (/home/...), so cross-device
+      //       rename fails with EXDEV.
+      // Old "rename(src->dst) fallback copy" hit both: cross-device rename -> EXDEV,
+      // fallback copy -> ETXTBSY (running). Fix: copy to temp file in install dir
+      // (cross-device copy to new file avoids ETXTBSY), then same-fs rename over current
+      // binary (avoids EXDEV and replaces running binary). Same staging+rename pattern as web-ui.
+      // 
       const backupPath = `${currentExe}.bak`;
       try {
         if (existsSync(backupPath)) unlinkSync(backupPath);
@@ -397,12 +397,12 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
       } catch (swapErr) {
         try { if (existsSync(stagingExe)) unlinkSync(stagingExe); } catch { /* */ }
         console.warn("[update/apply] binary swap failed:", swapErr);
-        return error(`替换二进制失败：${swapErr instanceof Error ? swapErr.message : String(swapErr)}`, 500);
+        return error(`Failed to replace binary: ${swapErr instanceof Error ? swapErr.message : String(swapErr)}`, 500);
       }
 
       return json({ status: "ok", exePath: currentExe, backupPath: existsSync(backupPath) ? backupPath : null, needRestart: true });
     } catch (err) {
-      return error(`应用更新失败：${err instanceof Error ? err.message : String(err)}`, 500);
+      return error(`Failed to apply update: ${err instanceof Error ? err.message : String(err)}`, 500);
     }
   }
   if (path === "update/skip" && request.method === "POST") {

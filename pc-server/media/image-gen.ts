@@ -1,6 +1,6 @@
-// media/image-gen.ts — 图像生成（OpenAI images API / Gemini、生成图落盘与元数据登记）
-// 纪律：负责图像生成请求与 state.generatedImages / files 落盘，不处理路由。
-// 请求日志暂经 ../server 的 addLog 记录（3.5 拆 api/ 时收敛）。
+// media/image-gen.ts — Image generation (OpenAI images API / Gemini, disk persistence & metadata ledger)
+// Rule: handles image generation requests and state.generatedImages / files persistence, not routing.
+// Request logs temporarily go through ../server addLog (converge when api/ is split in 3.5).
 
 import { readFileSync, statSync } from "node:fs";
 import { bumpAnalyticsImgCount } from "../app-config/analytics";
@@ -23,7 +23,7 @@ import { modelExists } from "../conversations/auxiliary";
 import { resolveProviderAuthForProvider } from "../model-providers/auth";
 import { addLog } from "../api/logs";
 
-// 6-2:生图 provider 普遍分钟级(尤其批量/高分辨率),默认 30s 会误杀;5 分钟硬上限防永挂。
+// 6-2: image providers often take minutes (especially batch/high-res), so default 30s kills them; 5-minute hard cap prevents hangs.
 const IMAGE_GEN_TIMEOUT_MS = 300_000;
 
 function imageSize(aspectRatio: string) {
@@ -37,30 +37,30 @@ function imageSize(aspectRatio: string) {
   }
 }
 
-// Grok 生图不支持 size 参数(x.ai images API 只认默认尺寸,带 size 即 400)。命中
-// x.ai 系 host 或模型名含 grok 时省略。host 经 hostOfProvider 解析后精确匹配——
-// baseUrl 含 "x.ai" 子串会把 "xxx-max.ai" 之类中转域名误判成 Grok。
+// Grok image gen does not support size (x.ai images API returns 400 if size is sent). Omit when matching
+// x.ai host or model name containing grok. Host is matched strictly via hostOfProvider —
+// substring matching "x.ai" on baseUrl would misclassify relay domains like "xxx-max.ai" as Grok.
 export function isGrokImageHost(base: string, modelId: string): boolean {
   const host = hostOfProvider({ baseUrl: base } as Provider).toLowerCase();
   return host === "x.ai" || host.endsWith(".x.ai") || modelId.toLowerCase().includes("grok");
 }
 
-// size 省略判定:空串或 "auto" 不写入请求体(服务端默认尺寸)。当前调用方传的
-// 三档恒为具体值,该判定为将来自定义分辨率输入预留零成本通路。
+// Omit size if empty or "auto" (use server default). Current callers pass
+// concrete values for the three presets; this reserves a zero-cost path for future custom resolution input.
 export function wantsImageSize(size: string): boolean {
   return size.trim() !== "" && size.toLowerCase() !== "auto";
 }
 
-// OpenRouter 没有 /images/edits 端点,图片编辑改走 /images/generations 的
-// input_references 传参考图。host 判定与 orchestrator 的 session_id 注入共用
-// hostOfProvider 的解析语义,不做第二套 contains 匹配。
+// OpenRouter has no /images/edits endpoint; image editing uses /images/generations with
+// input_references for reference images. Host check shares hostOfProvider parsing with
+// orchestrator's session_id injection instead of duplicating contains checks.
 export function isOpenRouterImageHost(base: string): boolean {
   return hostOfProvider({ baseUrl: base } as Provider).toLowerCase() === "openrouter.ai";
 }
 
-// OpenRouter 编辑请求体(data-URL 形态,对齐安卓 editImageWithInputReferences):
-// 模型/提示词/张数 + input_references[{type:"image_url",image_url:{url:data:...}}]。
-// size 沿用 Grok/auto 同一套省略判定。
+// OpenRouter edit request body (data-URL form, aligned with Android editImageWithInputReferences):
+// model/prompt/n + input_references[{type:"image_url",image_url:{url:data:...}}].
+// size uses the same Grok/auto omission rule.
 export function openRouterImageEditBody(input: {
   modelId: string;
   prompt: string;
@@ -83,7 +83,7 @@ function imageFileExtension(mime: string) {
   return ".png";
 }
 
-// 对齐安卓 toImageMimeType:output_format 字段 → MIME。
+// Aligned with Android toImageMimeType: output_format -> MIME.
 function imageFormatToMime(format: string | undefined): string {
   const f = (format ?? "").toLowerCase();
   if (f === "jpg" || f === "jpeg") return "image/jpeg";
@@ -91,10 +91,10 @@ function imageFormatToMime(format: string | undefined): string {
   return "image/png";
 }
 
-// 对齐安卓 OpenAIProvider.parseImageResponse / downloadImageAsBase64:
-// 单条 data item 优先取 b64_json(按 output_format 推导 MIME);否则取 url,
-// 下载图片并 base64 编码,用响应 Content-Type 作 MIME。
-// 兼容部分 OpenAI 兼容代理(如腾讯云 COS)只返回 url、不返回 b64_json 的情况。
+// Aligned with Android OpenAIProvider.parseImageResponse / downloadImageAsBase64:
+// Prefer b64_json per data item (derive MIME from output_format); otherwise fetch url,
+// download image, base64-encode it, and use response Content-Type as MIME.
+// Compatible with OpenAI-compatible proxies (e.g. Tencent COS) that only return url without b64_json.
 async function parseImageDataItem(
   item: Record<string, JsonValue> | undefined,
   defaultFormat: string,
@@ -153,24 +153,24 @@ export async function callImageGeneration(input: {
   numberOfImages: number;
   aspectRatio: string;
   referenceFileIds?: number[];
-  /** 4-4:显式模型覆盖(provider 测试用)。缺省走全局设置;禁止调用方为复用管线
-   *  临时改写全局 state——并发窗口内其他生图请求会读到串味模型。 */
+  /** 4-4: explicit model override (for provider testing). Defaults to global setting; callers must not
+   *  temporarily mutate global state — concurrent image requests would pick up the wrong model. */
   overrideModelUuid?: string;
-  /** 域10-2:前端取消/断开时中止上游请求,不再空转到自然超时。 */
+  /** Domain 10-2: abort upstream request when frontend cancels/disconnects instead of idling until timeout. */
   signal?: AbortSignal;
 }) {
   bumpAnalyticsImgCount();
-  // 生图是"报错档"功能(用户拍板:不兜底直接报错让用户去配)。findModel 对未知 id 会
-  // 兜底"第一个供应商 + 猜 gpt-image-2",未配置时这里必须显式拦截,不许走到那一步。
-  // provider 测试路径带 overrideModelUuid(modelItem 已在端点里校验过),只拦全局设置。
+  // Image gen is fail-fast (no fallback; tell user to configure). findModel falls back to
+  // first provider + guessed gpt-image-2 for unknown ids, so intercept unconfigured state here.
+  // Provider test path passes overrideModelUuid (validated at endpoint), so only guard global setting.
   if (!input.overrideModelUuid && !modelExists(state.settings.imageGenerationModelId)) {
-    throw new Error("未配置图像生成模型,请在「设置 → 模型 → 场景模型」中指定一个");
+    throw new Error("No image generation model configured. Please select one in Settings -> Models -> Scenario Models");
   }
   const picked = findModel(input.overrideModelUuid || state.settings.imageGenerationModelId);
   const providerItem = picked.provider;
   const modelItem = picked.model;
-  // 订阅供应商感知:oauth 轨经核心解析(可能触发锁内刷新),apiKey 轨返回 providerHeaders()
-  // 原样(行为逐字节不变)。直用 providerHeaders 会对 oauth 供应商发出空 Bearer(§13.3)。
+  // Subscription-provider aware: oauth path resolves via core (may refresh under lock), apiKey path returns providerHeaders()
+  // unchanged. Calling providerHeaders directly would send an empty Bearer for oauth providers (§13.3).
   const resolvedAuth = await resolveProviderAuthForProvider(providerItem, { signal: input.signal });
   const selectedModel = modelItem.modelId === "auto" ? "gpt-image-2" : modelItem.modelId;
   const count = Math.min(4, Math.max(1, Number(input.numberOfImages) || 1));
@@ -228,8 +228,8 @@ export async function callImageGeneration(input: {
   const base = resolvedAuth.baseUrl?.replace(/\/+$/, "") ?? providerItem.baseUrl.replace(/\/+$/, "");
   const headers = applyModelRequestHeaders({ ...resolvedAuth.headers }, providerItem, modelItem);
   if (references.length > 0) {
-    // OpenRouter 没有 /images/edits:参考图经 /images/generations 的 input_references
-    // 以 data-URL 传入,响应仍是 data[] 形态,落盘/溯源与 multipart 编辑一致。
+    // OpenRouter has no /images/edits: reference images go via /images/generations input_references
+    // as data URLs; response is still data[], persisted and tracked identically to multipart edits.
     if (isOpenRouterImageHost(base)) {
       const endpoint = `${base}/images/generations`;
       const body = applyModelCustomBody(
@@ -337,7 +337,7 @@ export async function callImageGeneration(input: {
   return await collectImageResponseItems(text, input.prompt, modelItem, "image_generation");
 }
 
-// OpenAI images 响应尾段(data[] 逐条解析 → 落盘登记)。生成与两条编辑路共用。
+// Tail of OpenAI images response (parse each data[] item -> persist and register). Shared by generation and both edit paths.
 async function collectImageResponseItems(
   text: string,
   prompt: string,

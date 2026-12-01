@@ -1,5 +1,5 @@
-// api/handlers/media.ts — 媒体路由（settings/asr-provider/*、settings/tts-provider/*、tts/*、asr/*、images/*）
-// 纪律：纯搬迁自 server.ts routeApi()；TTS/ASR provider 契约冻结。
+// api/handlers/media.ts — Media routes (settings/asr-provider/*, settings/tts-provider/*, tts/*, asr/*, images/*)
+// Rule: moved verbatim from server.ts routeApi(); TTS/ASR provider contract is frozen.
 
 import type { AsrProvider, TtsProvider } from "../../foundation/types";
 import { saveState, state } from "../../persistence/json-store";
@@ -16,10 +16,10 @@ import { error, json, readJson } from "../request";
 import { updateSettings } from "../../app-config";
 
 /**
- * 删除一组生成图(账本 generatedImages + 关联 StoredFile + 磁盘字节 + 抽取旁车)。
- * 修复既有缺口:原单删只摘 generatedImages 条目,文件字节与 files 账本永久残留(磁盘泄漏)。
- * 与 files.ts 删除纪律一致:历史去重条目共享同一路径时,仅当无其余引用才删字节。
- * 返回实际删除的图片数(已不存在的幂等跳过)。
+ * Delete a set of generated images (generatedImages ledger + linked StoredFile + disk bytes + extracted text sidecar).
+ * Fixes gap: single delete previously only removed the generatedImages entry, leaking disk bytes and files ledger entries.
+ * Consistent with files.ts deletion rule: when deduplicated entries share a path, only delete bytes if no other refs remain.
+ * Returns the number of images actually deleted (idempotently skips missing ones).
  */
 function deleteGeneratedImagesById(ids: string[]): number {
   const idSet = new Set(ids.map(String));
@@ -28,13 +28,13 @@ function deleteGeneratedImagesById(ids: string[]): number {
   state.generatedImages = state.generatedImages.filter((image) => !idSet.has(image.id));
   for (const target of targets) {
     if (target.fileId == null) continue;
-    // 先取路径再摘账本条目——顺序反了会查不到路径,字节就删不掉。
+    // Resolve path before removing ledger entry — reversing the order loses the path and leaks bytes.
     const filePath = state.files.find((file) => file.id === target.fileId)?.path;
     state.files = state.files.filter((file) => file.id !== target.fileId);
     if (filePath && !state.files.some((file) => file.path === filePath)) {
-      try { unlinkSync(filePath); } catch { /* 不存在/被锁,忽略 */ }
+      try { unlinkSync(filePath); } catch { /* Missing/locked, ignore */ }
     }
-    try { unlinkSync(extractedTextPath(target.fileId)); } catch { /* 无旁车 */ }
+    try { unlinkSync(extractedTextPath(target.fileId)); } catch { /* No sidecar */ }
   }
   saveState();
   return targets.length;
@@ -43,9 +43,9 @@ function deleteGeneratedImagesById(ids: string[]): number {
 export async function handleMediaRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
   if (path === "settings/asr-provider/detail" && request.method === "POST") {
     const body = await readJson<Partial<AsrProvider>>(request);
-    // 新增/create 时归一化会套用默认模板,故必须收敛到本端已知类型(前端下拉只给 3 家);
-    // 编辑/save 时 body 携带完整对象,未知跨端类型(mimo/step)必须原样透传——
-    // 在此重置成 openai_realtime 会把用户在设置页的一次保存变成「配置被没收」(backup C4)。
+    // On create, normalization applies default templates so type must be constrained to locally known types (UI dropdown has 3);
+    // on save, body carries the full object and unknown cross-platform types (mimo/step) must pass through unchanged —
+    // resetting to openai_realtime here would silently wipe user config on save (backup C4).
     const requested = String(body.type ?? "");
     const type = isPcKnownAsrType(requested) ? requested : requested || "openai_realtime";
     const base = isPcKnownAsrType(type) ? defaultAsrProvider(type) : ({} as Partial<AsrProvider>);
@@ -91,8 +91,8 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
 
   if (path === "settings/tts-provider/detail" && request.method === "POST") {
     const body = await readJson<Partial<TtsProvider>>(request);
-    // 同 ASR:新增/create 收敛到本端已知类型套默认模板;编辑/save 时未知跨端类型原样透传,
-    // 不在此重置成 system(否则设置页一次保存即没收配置,backup C4)。
+    // Same as ASR: create constrains to locally known types for default templates; save passes unknown cross-platform types through unchanged,
+    // never resetting to system here (otherwise saving in Settings wipes config, backup C4).
     const requested = String(body.type ?? "");
     const type = TTS_PROVIDER_TYPES.includes(requested as TtsProvider["type"]) ? requested : requested || "system";
     const base = TTS_PROVIDER_TYPES.includes(type as TtsProvider["type"]) ? defaultTtsProvider(type as TtsProvider["type"]) : ({} as Partial<TtsProvider>);
@@ -138,7 +138,7 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
   }
 
   // Cancel all currently-running system-TTS PowerShell processes. Called by the floating
-  // play bar's stop button so the "你点了 ✕ 但 Windows TTS 还在念" gap closes within
+  // play bar's stop button so the "clicked X but Windows TTS keeps speaking" gap closes within
   // ~100 ms. Online-TTS providers don't need cancellation server-side — they're already
   // synchronous request/response, and the client aborts its fetch directly.
   if (path === "tts/cancel" && request.method === "POST") {
@@ -160,7 +160,7 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
         },
       });
     } catch (err) {
-      // §4.3:透传真实状态码(408/429/5xx…),客户端据此区分可重试错;非 HTTP 错误回落 502。
+      // §4.3: pass through real HTTP status codes (408/429/5xx...) so client can distinguish retryable errors; non-HTTP errors fall back to 502.
       const status = err instanceof RetryableHttpError && err.statusCode >= 400 && err.statusCode <= 599
         ? err.statusCode
         : 502;
@@ -192,23 +192,23 @@ export async function handleMediaRoutes(request: Request, _url: URL, path: strin
         numberOfImages: Number(body.numberOfImages ?? 1),
         aspectRatio: String(body.aspectRatio ?? "square"),
         referenceFileIds: Array.isArray(body.referenceFileIds) ? body.referenceFileIds.map(Number).filter(Number.isFinite) : [],
-        // 域10-2:客户端取消/断开即中止上游生成,不再空转到自然超时。
+        // Domain 10-2: abort upstream generation when client cancels/disconnects instead of idling until timeout.
         signal: request.signal,
       });
       return json({ status: "ok", images });
     } catch (err) {
-      // 客户端主动取消(AbortError)/断开:不算失败,回 499 与压缩中止同款口径,前端静默忽略。
+      // Client cancel (AbortError)/disconnect: not a failure; return 499 (same as compaction abort), frontend ignores silently.
       if (err instanceof DOMException && err.name === "AbortError") {
         return error("Client cancelled", 499);
       }
-      // 未配置生图模型:400 引导去配置,不是上游故障(502 会误导用户以为服务坏了)。
-      if (err instanceof Error && err.message.includes("未配置图像生成模型")) {
+      // No image generation model configured: return 400 to guide configuration, not 502 (which misleads users into thinking upstream is down).
+      if (err instanceof Error && err.message.includes("No image generation model configured")) {
         return error(err.message, 400);
       }
       return error(friendlyRequestError(err, state.settings.proxyConfig), 502);
     }
   }
-  // 批量删除(图片多选):一次请求一次 saveState,原子;逐张删与单删同纪律(账本+字节+旁车)。
+  // Batch delete (multi-select images): atomic single saveState per request; follows same per-image deletion rule (ledger + bytes + sidecar).
   if (path === "images/batch-delete" && request.method === "POST") {
     const body = await readJson<{ ids?: unknown }>(request);
     const ids = Array.isArray(body.ids) ? body.ids.map(String).filter((s) => s.trim().length > 0) : [];

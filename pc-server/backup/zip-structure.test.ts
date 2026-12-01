@@ -1,9 +1,8 @@
-// 备份 zip 结构与 Android 互导契约单元测试（5.5 测试补强）。
-// - readZipEntries：整个备份导入链的入口解析器（EOCD → central directory → local header），
-//   测试用手工构造的最小合法 zip（stored + deflate），不依赖外部 zip 命令。
-// - rewriteAvatarsInSettings：PC↔Android settings 互转的冻结契约
-//   （avatar FQN 映射、PC-only 字段 strip、role/reasoningLevel 大小写、空 UUID 填充），
-//   方向不对称性是历史事故的修复成果，必须锁死。
+// Backup zip structure and Android interop contract unit tests (5.5).
+// - readZipEntries: entry parser (EOCD -> central directory -> local header) tested with minimal
+//   hand-crafted valid zips (stored + deflate), no external zip binary required.
+// - rewriteAvatarsInSettings: frozen PC<->Android settings conversion contract
+//   (avatar FQN mapping, PC-only field stripping, role/reasoningLevel casing, empty UUID fill).
 import { describe, expect, test } from "bun:test";
 import { deflateRawSync } from "node:zlib";
 
@@ -15,14 +14,14 @@ import {
   wrapToolOutputEntriesForAndroid,
 } from "./export";
 
-// ── 最小 zip 构造器（仅测试用）─────────────────────────────────────────────
-// readZipEntries 不校验 CRC/时间戳，只读结构字段，所以 CRC 填 0 即可。
+// ── Minimal zip builder (test-only) ─────────────────────────────────────────
+// readZipEntries only reads structural fields (no CRC/timestamp check), so CRC=0 suffices.
 
 interface TestZipEntry {
   name: string;
   data: Buffer;
   deflate?: boolean;
-  /** 构造损坏的 local header 签名，验证解析器的跳过容错 */
+  /** Build a corrupted local header signature to test skip tolerance */
   corruptLocalSignature?: boolean;
 }
 
@@ -68,7 +67,7 @@ function buildTestZip(entries: TestZipEntry[]): Buffer {
 }
 
 describe("readZipEntries", () => {
-  test("解析 stored 与 deflate 两种压缩方式的成员", () => {
+  test("parses both stored and deflate entries", () => {
     const zip = buildTestZip([
       { name: "settings.json", data: Buffer.from('{"a":1}') },
       { name: "upload/file.bin", data: Buffer.from("binary-content-here"), deflate: true },
@@ -81,7 +80,7 @@ describe("readZipEntries", () => {
     expect(entries[1].data.toString()).toBe("binary-content-here");
   });
 
-  test("目录成员（以 / 结尾）被跳过", () => {
+  test("skips directory entries (trailing /)", () => {
     const zip = buildTestZip([
       { name: "upload/", data: Buffer.alloc(0) },
       { name: "upload/a.txt", data: Buffer.from("x") },
@@ -90,12 +89,12 @@ describe("readZipEntries", () => {
     expect(entries.map((entry) => entry.name)).toEqual(["upload/a.txt"]);
   });
 
-  test("缺 EOCD 的 buffer 返回空数组而不抛错", () => {
+  test("returns empty array without throwing when EOCD is missing", () => {
     expect(readZipEntries(Buffer.from("definitely not a zip"))).toEqual([]);
     expect(readZipEntries(Buffer.alloc(0))).toEqual([]);
   });
 
-  test("local header 签名损坏的成员被跳过，其余正常解析", () => {
+  test("skips entries with corrupted local header signature and parses the rest", () => {
     const zip = buildTestZip([
       { name: "bad.txt", data: Buffer.from("bad"), corruptLocalSignature: true },
       { name: "good.txt", data: Buffer.from("good") },
@@ -105,8 +104,8 @@ describe("readZipEntries", () => {
   });
 });
 
-describe("wrapToolOutputEntriesForAndroid(安卓对齐批6,审查A P0)", () => {
-  test("{error}/{pending} 无判别符载荷包成 text part,标准 part 与原始值不动", () => {
+describe("wrapToolOutputEntriesForAndroid (Android parity batch 6)", () => {
+  test("wraps bare {error}/{pending} payloads as text parts; leaves standard parts and primitives intact", () => {
     const out = wrapToolOutputEntriesForAndroid([
       { error: "boom" },
       { pending: true, questions: [] },
@@ -124,16 +123,16 @@ describe("wrapToolOutputEntriesForAndroid(安卓对齐批6,审查A P0)", () => {
   });
 });
 
-describe("avatar 类型映射表", () => {
-  test("PC→Android 与 Android→PC 互为反向（url 与 image 共享 Android Image）", () => {
+describe("avatar type mapping tables", () => {
+  test("PC->Android and Android->PC are inverses (url and image share Android Image)", () => {
     expect(PC_AVATAR_TYPE_TO_ANDROID.emoji).toBe("me.rerere.rikkahub.data.model.Avatar.Emoji");
-    // image 与 url 都映射到 Android Image；反向表由 Object.fromEntries 生成，
-    // 后出现的 url 覆盖 image，所以 Android Image 导入回 PC 统一落为 url 类型。
+    // Both image and url map to Android Image; reverse table is built with Object.fromEntries,
+    // so url overwrites image and Android Image imports back to PC as url.
     expect(ANDROID_AVATAR_TYPE_TO_PC["me.rerere.rikkahub.data.model.Avatar.Image"]).toBe("url");
   });
 });
 
-describe("rewriteAvatarsInSettings（to-android 导出方向）", () => {
+describe("rewriteAvatarsInSettings (to-android export)", () => {
   const pcSettings = {
     chatModelId: "",
     proxyConfig: { host: "127.0.0.1" },
@@ -153,15 +152,14 @@ describe("rewriteAvatarsInSettings（to-android 导出方向）", () => {
     displaySetting: { userAvatar: { type: "url", value: "http://x" }, chatFontFamilyCss: "mono", theme: "dark" },
   };
 
-  test("avatar FQN 映射 + 大小写转换 + strip PC-only 字段 + 空 UUID 填充", () => {
+  test("avatar FQN mapping + casing + strip PC-only fields + fill empty UUIDs", () => {
     const out = rewriteAvatarsInSettings(pcSettings, PC_AVATAR_TYPE_TO_ANDROID, "to-android");
     const assistant = out.assistants[0];
     expect(assistant.avatar.type).toBe("me.rerere.rikkahub.data.model.Avatar.Emoji");
     expect(assistant.reasoningLevel).toBe("auto");
     expect(assistant.presetMessages[0].role).toBe("user");
     expect(assistant.mcpToolOverrides).toBeUndefined();
-    // 安卓对齐批6:allowConversationSystemPrompt 已是安卓正式字段(Assistant.kt),必须存活——
-    // 此前误 strip 导致 PC→APP 后所有助手的会话级系统提示词开关归 false。
+    // Android parity batch 6: allowConversationSystemPrompt is a real Android field (Assistant.kt) and must survive.
     expect(assistant.allowConversationSystemPrompt).toBe(true);
     expect(out.modeInjections[0].role).toBe("user");
     expect(out.displaySetting.userAvatar.type).toBe("me.rerere.rikkahub.data.model.Avatar.Image");
@@ -169,18 +167,18 @@ describe("rewriteAvatarsInSettings（to-android 导出方向）", () => {
     expect(out.displaySetting.theme).toBe("dark");
     expect(out.proxyConfig).toBeUndefined();
     expect(out.preferredPort).toBeUndefined();
-    // 机器级 bash 绝对路径随导出剥离(目标机走自动探测,不锁死)
+    // Machine-specific bash path is stripped on export so target auto-detects
     expect(out.shellPath).toBeUndefined();
-    // Android Uuid 反序列化拒空串 → 填随机 UUID
+    // Android Uuid deserialization rejects empty string -> fill random UUID
     expect(out.chatModelId).toMatch(/^[0-9a-f-]{36}$/);
-    // 原对象不被就地修改
+    // Original object is not mutated in place
     expect(pcSettings.assistants[0].reasoningLevel).toBe("AUTO");
     expect(pcSettings.chatModelId).toBe("");
   });
 });
 
-describe("rewriteAvatarsInSettings（to-pc 导入方向）", () => {
-  test("只映射 avatar，不 strip、不填 UUID、不动 role（否则导入会清空 PC 配置）", () => {
+describe("rewriteAvatarsInSettings (to-pc import)", () => {
+  test("maps avatar only; does not strip, fill UUIDs, or alter role", () => {
     const androidSettings = {
       chatModelId: "",
       assistants: [
@@ -188,7 +186,7 @@ describe("rewriteAvatarsInSettings（to-pc 导入方向）", () => {
           id: "a1",
           avatar: { type: "me.rerere.rikkahub.data.model.Avatar.Emoji", value: "🤖" },
           reasoningLevel: "auto",
-          mcpToolOverrides: { x: true }, // PC 端残留字段必须原样保留
+          mcpToolOverrides: { x: true }, // PC-side fields must be preserved verbatim
         },
       ],
       proxyConfig: { host: "127.0.0.1" },
@@ -197,10 +195,10 @@ describe("rewriteAvatarsInSettings（to-pc 导入方向）", () => {
     expect(out.assistants[0].avatar.type).toBe("emoji");
     expect(out.assistants[0].mcpToolOverrides).toEqual({ x: true });
     expect(out.proxyConfig).toEqual({ host: "127.0.0.1" });
-    expect(out.chatModelId).toBe(""); // 不填随机 UUID
+    expect(out.chatModelId).toBe(""); // Does not fill random UUID
   });
 
-  test("非对象输入原样返回", () => {
+  test("returns non-object input unchanged", () => {
     expect(rewriteAvatarsInSettings(null, PC_AVATAR_TYPE_TO_ANDROID)).toBeNull();
     expect(rewriteAvatarsInSettings("junk", PC_AVATAR_TYPE_TO_ANDROID)).toBe("junk");
   });

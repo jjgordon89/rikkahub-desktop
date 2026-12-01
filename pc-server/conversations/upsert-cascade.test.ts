@@ -1,8 +1,5 @@
-// 全面审查 2-0(P0)回归测试:foreign_keys=ON + ON DELETE CASCADE 的真实 schema 下,
-// 会话行 upsert 绝不能触发节点级联清空。历史缺陷:upsertConversationRow 用 INSERT OR
-// REPLACE,REPLACE 的隐式 DELETE 级联删光该会话全部 pc_message_node——流式期间每次
-// flush 都清一次表,进程中途死亡 = 会话历史永久丢失。
-// 测试用生产同款 ensureConversationTables 建表,防止测试 schema 与真实库漂移。
+// Audit 2-0 (P0) regression tests: under foreign_keys=ON + ON DELETE CASCADE,
+// upserting a conversation row must never cascade-delete its pc_message_node rows.
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 
@@ -18,7 +15,7 @@ import type { Conversation, MessageNode } from "../foundation/types";
 
 function realSchemaDb(): Database {
   const db = new Database(":memory:");
-  // 与 openConversationsDbUnsafe 一致:级联行为只有 foreign_keys=ON 才会出现
+  // Matches openConversationsDbUnsafe: cascade only triggers with foreign_keys=ON
   db.exec("PRAGMA foreign_keys = ON");
   ensureConversationTables(db);
   ensureMessageFtsTable(db);
@@ -29,7 +26,7 @@ function node(idValue: string, text: string): MessageNode {
   return { id: idValue, messages: [message("USER", [{ type: "text", text }])], selectIndex: 0 };
 }
 
-function conv(idValue: string, nodes: MessageNode[], title = "会话"): Conversation {
+function conv(idValue: string, nodes: MessageNode[], title = "Conversation"): Conversation {
   return {
     id: idValue,
     assistantId: "a1",
@@ -47,82 +44,82 @@ function nodeCount(db: Database, convId: string): number {
   return (db.prepare("SELECT COUNT(*) AS n FROM pc_message_node WHERE conversation_id = ?").get(convId) as { n: number }).n;
 }
 
-describe("2-0 P0 缺陷复现:INSERT OR REPLACE 会话行会级联清空节点", () => {
-  test("真实 schema 上 REPLACE 已存在的会话行 → 节点全灭(证明本测试环境能暴露原缺陷)", () => {
+describe("2-0 P0 reproduction: INSERT OR REPLACE cascades node deletion", () => {
+  test("REPLACE on existing conversation row wipes all nodes on real schema", () => {
     const db = realSchemaDb();
-    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "一"), node("n2", "二"), node("n3", "三")])]);
+    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "one"), node("n2", "two"), node("n3", "three")])]);
     expect(nodeCount(db, "c1")).toBe(3);
-    // 原缺陷的 SQL 形态:对已存在主键 REPLACE = 隐式 DELETE(触发 CASCADE)+ INSERT
+    // Legacy buggy SQL: REPLACE = implicit DELETE (triggers CASCADE) + INSERT
     db.prepare(
       "INSERT OR REPLACE INTO pc_conversation (id, assistant_id, title, system_prompt, suggestions, is_pinned, create_at, update_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run("c1", "a1", "标题更新", "", "[]", 0, 1000, 3000);
-    expect(nodeCount(db, "c1")).toBe(0); // ← 这就是数据丢失的机制
+    ).run("c1", "a1", "Updated title", "", "[]", 0, 1000, 3000);
+    expect(nodeCount(db, "c1")).toBe(0); // data loss mechanism
   });
 });
 
-describe("upsertConversationRowInto(修复后)", () => {
-  test("对已存在会话行 upsert:节点行原封不动,字段被更新", () => {
+describe("upsertConversationRowInto (fixed)", () => {
+  test("upserting existing conversation preserves nodes and updates fields", () => {
     const db = realSchemaDb();
-    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "一"), node("n2", "二"), node("n3", "三")])]);
+    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "one"), node("n2", "two"), node("n3", "three")])]);
     expect(nodeCount(db, "c1")).toBe(3);
 
-    upsertConversationRowInto(db, conv("c1", [], "流式中改标题"));
-    expect(nodeCount(db, "c1")).toBe(3); // 修复核心:节点不再被级联清空
+    upsertConversationRowInto(db, conv("c1", [], "Title updated mid-stream"));
+    expect(nodeCount(db, "c1")).toBe(3); // nodes preserved
     const row = db.prepare("SELECT title, update_at FROM pc_conversation WHERE id = ?").get("c1") as { title: string; update_at: number };
-    expect(row.title).toBe("流式中改标题");
+    expect(row.title).toBe("Title updated mid-stream");
     expect(row.update_at).toBe(2000);
   });
 
-  test("流式 flush 序列模拟:反复 upsert 会话行 + 只补写脏节点,其余节点存活", () => {
+  test("streaming flush simulation: repeated conversation upsert + dirty node keeps prior nodes", () => {
     const db = realSchemaDb();
-    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "历史一"), node("n2", "历史二")])]);
-    // 模拟流式:第 3 个节点在长,每个 chunk flush 一次(会话行 + 脏节点)
+    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "history-1"), node("n2", "history-2")])]);
+    // Simulate streaming: 3rd node growing, flushed on every chunk
     const growing = node("n3", "");
-    for (const chunk of ["你", "你好", "你好世界"]) {
+    for (const chunk of ["H", "Hi", "Hi world"]) {
       growing.messages[0].parts = [{ type: "text", text: chunk }];
-      upsertConversationRowInto(db, conv("c1", [], "会话"));
+      upsertConversationRowInto(db, conv("c1", [], "Conversation"));
       upsertMessageNodeInto(db, "c1", growing, 2);
     }
-    // 进程此刻死亡:历史节点必须还在盘上(原缺陷下这里只剩 n3)
+    // If process crashes now, history nodes must still be on disk
     expect(nodeCount(db, "c1")).toBe(3);
     const texts = db.prepare("SELECT messages FROM pc_message_node WHERE conversation_id = ? ORDER BY node_index").all("c1") as { messages: string }[];
-    expect(texts[0].messages).toContain("历史一");
-    expect(texts[1].messages).toContain("历史二");
-    expect(texts[2].messages).toContain("你好世界");
+    expect(texts[0].messages).toContain("history-1");
+    expect(texts[1].messages).toContain("history-2");
+    expect(texts[2].messages).toContain("Hi world");
   });
 
-  test("新会话行照常插入", () => {
+  test("inserts new conversation row normally", () => {
     const db = realSchemaDb();
     upsertConversationRowInto(db, conv("c-new", []));
     expect((db.prepare("SELECT COUNT(*) AS n FROM pc_conversation").get() as { n: number }).n).toBe(1);
   });
 });
 
-describe("upsertMessageNodeInto(修复后)", () => {
-  test("对已存在节点 upsert:内容更新且不重复建行", () => {
+describe("upsertMessageNodeInto (fixed)", () => {
+  test("upserting existing node updates content without duplicating rows", () => {
     const db = realSchemaDb();
-    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "旧文本")])]);
-    upsertMessageNodeInto(db, "c1", node("n1", "新文本"), 0);
+    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "old text")])]);
+    upsertMessageNodeInto(db, "c1", node("n1", "new text"), 0);
     expect(nodeCount(db, "c1")).toBe(1);
     const row = db.prepare("SELECT messages FROM pc_message_node WHERE id = ?").get("n1") as { messages: string };
-    expect(row.messages).toContain("新文本");
+    expect(row.messages).toContain("new text");
   });
 });
 
-describe("migrateConversationsIntoDb 幂等(改为显式删节点后语义不回退)", () => {
-  test("同一数据重跑:不重复、不冲突、节点数不变", () => {
+describe("migrateConversationsIntoDb idempotency", () => {
+  test("rerunning same data does not duplicate or conflict", () => {
     const db = realSchemaDb();
-    const data = [conv("c1", [node("n1", "一"), node("n2", "二")])];
+    const data = [conv("c1", [node("n1", "one"), node("n2", "two")])];
     migrateConversationsIntoDb(db, data);
     migrateConversationsIntoDb(db, data);
     expect(nodeCount(db, "c1")).toBe(2);
     expect((db.prepare("SELECT COUNT(*) AS n FROM pc_conversation").get() as { n: number }).n).toBe(1);
   });
 
-  test("重灌节点数变少:陈旧节点被显式删除(不残留孤儿)", () => {
+  test("refilling with fewer nodes removes stale nodes", () => {
     const db = realSchemaDb();
-    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "一"), node("n2", "二"), node("n3", "三")])]);
-    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "仅剩")])]);
+    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "one"), node("n2", "two"), node("n3", "three")])]);
+    migrateConversationsIntoDb(db, [conv("c1", [node("n1", "remaining")])]);
     expect(nodeCount(db, "c1")).toBe(1);
     const ids = db.prepare("SELECT id FROM pc_message_node WHERE conversation_id = ?").all("c1") as { id: string }[];
     expect(ids.map((r) => r.id)).toEqual(["n1"]);

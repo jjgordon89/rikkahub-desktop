@@ -1,4 +1,4 @@
-// snapshot-window 单测(专题2 I-2):窗口化切片、清单对齐、内容戳灵敏度/稳定性。
+// snapshot-window unit tests (Topic 2 I-2): windowed slicing, stamp alignment, and content stamp stability.
 import { describe, expect, test } from "bun:test";
 
 import type { Conversation, Message, MessageNode } from "../foundation/types";
@@ -29,7 +29,7 @@ function conv(nodeCount: number): Conversation {
     assistantId: "a1",
     systemPrompt: null,
     title: "t",
-    messages: Array.from({ length: nodeCount }, (_, i) => node(`n${i}`, `内容 ${i}`)),
+    messages: Array.from({ length: nodeCount }, (_, i) => node(`n${i}`, `Content ${i}`)),
     chatSuggestions: [],
     isPinned: false,
     createAt: 1,
@@ -38,23 +38,23 @@ function conv(nodeCount: number): Conversation {
 }
 
 describe("nodeStamp", () => {
-  test("同内容稳定,任何用户可见变化都换戳", () => {
+  test("stable for identical content, changes on any user-visible mutation", () => {
     const base = node("n1", "hello");
     expect(nodeStamp(base)).toBe(nodeStamp(node("n1", "hello")));
     expect(nodeStamp(base)).not.toBe(nodeStamp(node("n1", "hello!")));
     const branch = node("n1", "hello");
-    branch.messages.push(msg("n1-m1", "另一分支"));
+    branch.messages.push(msg("n1-m1", "Another branch"));
     expect(nodeStamp(branch)).not.toBe(nodeStamp(base));
     const switched = { ...branch, selectIndex: 1 };
     expect(nodeStamp(switched)).not.toBe(nodeStamp(branch));
     const translated = node("n1", "hello");
-    translated.messages[0]!.translation = "你好";
+    translated.messages[0]!.translation = "Hello";
     expect(nodeStamp(translated)).not.toBe(nodeStamp(base));
   });
 });
 
 describe("toSnapshotConversationDto", () => {
-  test("节点数不超窗口:messages 完整、nodesOffset=0、清单与节点一一对应", () => {
+  test("within window: returns all messages, nodesOffset=0, matching stamps", () => {
     const c = conv(5);
     const dto = toSnapshotConversationDto(c, false, 60);
     expect(dto.messages.map((n) => n.id)).toEqual(["n0", "n1", "n2", "n3", "n4"]);
@@ -64,18 +64,18 @@ describe("toSnapshotConversationDto", () => {
     expect(dto.isGenerating).toBe(false);
   });
 
-  test("超窗:只带最近窗口个节点,清单仍覆盖全部节点", () => {
+  test("exceeds window: returns recent nodes while stamps cover all nodes", () => {
     const c = conv(10);
     const dto = toSnapshotConversationDto(c, true, 4);
     expect(dto.messages.map((n) => n.id)).toEqual(["n6", "n7", "n8", "n9"]);
     expect(dto.nodesOffset).toBe(6);
     expect(dto.nodeStamps).toHaveLength(10);
-    // 清单按绝对下标对齐:窗口内第 0 个 = 绝对第 6 个
+    // Stamps align by absolute index: window[0] == absolute[6]
     expect(dto.nodeStamps![6]).toBe(nodeStamp(c.messages[6]!));
     expect(dto.isGenerating).toBe(true);
   });
 
-  test("windowNodes=Infinity 退化为全量 + 清单(REST 详情路径)", () => {
+  test("windowNodes=Infinity returns full list with stamps (REST detail path)", () => {
     const c = conv(10);
     const dto = toSnapshotConversationDto(c, false, Infinity);
     expect(dto.messages).toHaveLength(10);
@@ -83,7 +83,7 @@ describe("toSnapshotConversationDto", () => {
     expect(dto.nodeStamps).toHaveLength(10);
   });
 
-  test("其余会话字段原样透传", () => {
+  test("passes through all other conversation fields unchanged", () => {
     const dto = toSnapshotConversationDto(conv(1), false, 60);
     expect(dto.id).toBe("c1");
     expect(dto.title).toBe("t");

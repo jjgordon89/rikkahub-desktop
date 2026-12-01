@@ -1,6 +1,4 @@
-// model-providers/auth/resolve.test.ts — 锁 resolveProviderAuthForProvider 的双轨语义。
-// apiKey 轨:逐字节对齐 providerHeaders()(不引入任何新口径);oauth 轨:走 pi-ai
-// resolveProviderAuth(读-改-写锁内刷新)+ toAuth 归一成 headers/baseUrl。
+// model-providers/auth/resolve.test.ts — Dual-track tests for resolveProviderAuthForProvider (apiKey vs OAuth).
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { resolveProviderAuthForProvider } from "./resolve";
@@ -45,9 +43,8 @@ describe("resolveProviderAuthForProvider", () => {
     expect(resolved.headers).toEqual({ "x-api-key": "sk-ant", "anthropic-version": "2023-06-01" });
   });
 
-  test("chatCapable:false 的订阅(Claude Pro/Max)在宿主全路径闸门拒绝,人话报错(仅工作区可用)", async () => {
-    // 宿主引擎的凭证都经本函数:对话/辅助/图像/连通性测试在此统一拦下。pi 引擎(工作区)
-    // 走 createPiCredentialStore,不经过本函数——闸门不能误伤工作区。
+  test("chatCapable:false subscription (Claude Pro/Max) is rejected on host path (workspace-only)", async () => {
+    // Host engine paths (chat/auxiliary/image/checks) are gated here; pi workspace uses createPiCredentialStore.
     const provider = makeProvider({
       authMode: "oauth",
       oauth: {
@@ -61,13 +58,12 @@ describe("resolveProviderAuthForProvider", () => {
       await resolveProviderAuthForProvider(provider);
       throw new Error("expected gate rejection");
     } catch (error) {
-      expect((error as Error).message).toContain("仅在工作区可用");
+      expect((error as Error).message).toContain("only available in workspace mode");
     }
   });
 
-  test("oauth provider with credential: resolves via pi-ai (toAuth 不触网)", async () => {
-    // 注入假 toAuth——真实 openai-codex 的 toAuth 会解码 JWT 提 accountId,不触网;
-    // 但为防未来 pi 实现变化引入网络依赖,这里显式替身,测试锁定「解析归一」语义。
+  test("oauth provider with credential: resolves via pi-ai (offline toAuth)", async () => {
+    // Inject fake toAuth to keep test strictly offline.
     overrideOAuthFlow("openai-codex", {
       name: "Test Codex",
       login: async () => { throw new Error("not in test"); },
@@ -89,24 +85,20 @@ describe("resolveProviderAuthForProvider", () => {
   });
 
   test("oauth provider without credential row in state: throws", async () => {
-    // authMode=oauth 但 state.providers 里找不到该 provider(或行内无 oauth)→
-    // readCredential 返回 undefined,resolveProviderAuth 回落 ambient(空)→ undefined → 抛。
+    // authMode=oauth without matching provider/oauth row -> throws.
     const provider = makeProvider({
       authMode: "oauth",
       oauth: { flow: "openai-codex", credential: { type: "oauth", access: "a", refresh: "r", expires: Date.now() + 60000 }, signedInAt: 1 },
       apiKey: "",
     });
-    // 不把 provider 放进 state —— readCredential 找不到行。
+    // Omit provider from state so readCredential returns undefined.
     await expect(resolveProviderAuthForProvider(provider)).rejects.toThrow();
   });
 
-  test("登出的订阅供应商(authMode=oauth 且无 oauth 行):快速失败,不落空 apiKey 轨", async () => {
-    // 登出剥 oauth 行后,用户在对话页直接发消息:此前落回 providerHeaders() 拿空 key
-    // 裸拼 Bearer,把「重新登录」伪装成上游 401 鉴权失败。必须以 OAuth credential
-    // unavailable 形态抛出(classifyOAuthCredentialError 归类为「请重新登录」)。
-    // 用预置固定 UUID——未登录的订阅行只有靠它才反查出 flow(oauthFlowFor)。
+  test("signed-out subscription provider (authMode=oauth, no oauth row): fails fast without apiKey fallback", async () => {
+    // Must throw OAuth credential unavailable rather than falling back to empty Bearer.
     const provider = makeProvider({
-      id: "f9622c8b-5037-4540-b875-3d301521367b", // Kimi Code 预置 id
+      id: "f9622c8b-5037-4540-b875-3d301521367b", // Kimi Code preset id
       authMode: "oauth",
       apiKey: "",
     });
@@ -124,9 +116,8 @@ describe("resolveProviderAuthForProvider", () => {
     await expect(resolveProviderAuthForProvider(provider)).rejects.toThrow("not registered");
   });
 
-  test("凭证进入刷新窗口(<5min):锁内刷新恰好一次,轮换后的 refresh 回写宿主行,后续解析不再刷", async () => {
-    // 长对话跨刷新窗口压测(P1 遗留)的单元锁:临期触发一次自动刷新 → 新 access 立即生效
-    // → 轮换 refresh 落盘(CAS)→ 凭证新鲜后同一请求链不再刷新(无感继续生成)。
+  test("credential in refresh window (<5min): refreshes once under lock, persists rotated refresh token", async () => {
+    // Verifies single locked refresh, CAS persistence of rotated refresh token, and no redundant refresh.
     let refreshCalls = 0;
     overrideOAuthFlow("openai-codex", {
       name: "Test Codex",
@@ -154,7 +145,7 @@ describe("resolveProviderAuthForProvider", () => {
     expect(again.headers.Authorization).toBe("Bearer a-1");
   });
 
-  test("minOAuthValidityMs 要求更长余量:默认窗口内但余量不足 → 同样触发刷新(读即新鲜语义)", async () => {
+  test("minOAuthValidityMs requiring longer margin triggers refresh even outside default 5min window", async () => {
     let refreshCalls = 0;
     overrideOAuthFlow("openai-codex", {
       name: "Test Codex",
@@ -169,7 +160,7 @@ describe("resolveProviderAuthForProvider", () => {
     });
     const provider = makeProvider({
       authMode: "oauth",
-      // 距过期 6 分钟:>默认 5min 窗口,<调用方要求的 10min —— 必须刷新。
+      // 6 min until expiry: > 5min default, < 10min requested -> must refresh.
       oauth: { flow: "openai-codex", credential: { type: "oauth", access: "a-old", refresh: "r-old", expires: Date.now() + 6 * 60_000 }, signedInAt: 1 },
       apiKey: "",
     });

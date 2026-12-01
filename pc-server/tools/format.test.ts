@@ -1,6 +1,4 @@
-// tools/format 纯函数单元测试（5.5 测试补强）。
-// 工具调用的输入解析 / 输出序列化是模型工具循环的契约层：
-// output 优先级（真实输出 > 审批回退）与 {error}/{pending} 历史载荷容错都在这里。
+// tools/format unit tests: input parsing, output serialization, and fallback precedence.
 import { describe, expect, test } from "bun:test";
 
 import {
@@ -16,7 +14,7 @@ import {
 } from "./format";
 
 describe("parseToolInput", () => {
-  test("对象原样返回，JSON 字符串解析，垃圾输入返回空对象", () => {
+  test("returns objects as-is, parses JSON strings, falls back to empty object on garbage", () => {
     expect(parseToolInput({ a: 1 })).toEqual({ a: 1 });
     expect(parseToolInput('{"q":"x"}')).toEqual({ q: "x" });
     expect(parseToolInput("not json")).toEqual({});
@@ -26,11 +24,9 @@ describe("parseToolInput", () => {
   });
 });
 
-// 2026-09-07 内测报障(火山 MissingParameter input.arguments,第二问必炸)的归一化锁:
-// ToolPart.input 是非可选 string,"参数缺失"落库形态是空串而非 undefined —— `?? "{}"`
-// 接不住空串,会把 "" 原样发给上游。
+// Normalization guard: empty/blank ToolPart.input must normalize to "{}" (not pass "" through).
 describe("toolArgumentsJson", () => {
-  test("空串/空白/非串一律归 \"{}\"（?? 接不住的空串正是 400 的直接触发物）", () => {
+  test("empty/blank/non-string normalizes to \"{}\"", () => {
     expect(toolArgumentsJson("")).toBe("{}");
     expect(toolArgumentsJson("   ")).toBe("{}");
     expect(toolArgumentsJson("\n\t")).toBe("{}");
@@ -38,51 +34,51 @@ describe("toolArgumentsJson", () => {
     expect(toolArgumentsJson(null)).toBe("{}");
   });
 
-  test("真实参数原样保留（去首尾空白，不改结构）", () => {
+  test("preserves real arguments (trimmed, structure intact)", () => {
     expect(toolArgumentsJson('{"q":"x"}')).toBe('{"q":"x"}');
     expect(toolArgumentsJson('  {"q":1}  ')).toBe('{"q":1}');
-    // 半成品 JSON 不做修复:参数解析容错归 parseToolInput,本函数只保证"非空"。
+    // Does not repair partial JSON; only guarantees non-empty string.
     expect(toolArgumentsJson('{"q":')).toBe('{"q":');
   });
 });
 
 describe("toolExecutionErrorPayload", () => {
-  test("Error 带名称与消息（历史契约 {error} 裸对象形状）", () => {
+  test("Error includes name and message ({error} legacy shape)", () => {
     const payload = toolExecutionErrorPayload(new Error("boom"));
     expect(payload.error).toContain("[Error] boom");
     expect(payload.type).toBeUndefined();
   });
 
-  test("非 Error 转字符串", () => {
+  test("non-Error converts to string", () => {
     expect(toolExecutionErrorPayload("oops")).toEqual({ error: "oops" });
   });
 });
 
 describe("openAiToolOutput", () => {
-  test("有 text part 时优先返回文本", () => {
+  test("prefers text when text part is present", () => {
     expect(openAiToolOutput([{ type: "text", text: "result" }])).toBe("result");
   });
 
-  test("无文本时 JSON 序列化整个 output，空数组返回空串", () => {
+  test("JSON-serializes output when no text part; empty array returns empty string", () => {
     expect(openAiToolOutput([{ error: "boom" }])).toBe('[{"error":"boom"}]');
     expect(openAiToolOutput([])).toBe("");
   });
 });
 
 describe("toolOutputForApproval / resolvedToolOutput", () => {
-  test("answered 返回答案，denied 返回带理由的错误 JSON，auto 返回空", () => {
+  test("answered returns answer, denied returns error JSON with reason, auto returns empty", () => {
     expect(toolOutputForApproval({ approvalState: { type: "answered", answer: "42" } })).toBe("42");
     const denied = toolOutputForApproval({ approvalState: { type: "denied", reason: "no" } });
     expect(JSON.parse(denied)).toEqual({ error: "Tool execution denied by user. Reason: no" });
     expect(toolOutputForApproval({ approvalState: { type: "auto" } })).toBe("");
   });
 
-  test("denied 无理由时用占位文案", () => {
+  test("denied without reason uses placeholder", () => {
     const denied = toolOutputForApproval({ approvalState: { type: "denied", reason: "" } });
     expect(denied).toContain("No reason provided");
   });
 
-  test("resolvedToolOutput 优先真实 output，无 output 回退审批状态", () => {
+  test("resolvedToolOutput prefers real output, falls back to approval state", () => {
     expect(
       resolvedToolOutput({ output: [{ type: "text", text: "real" }], approvalState: { type: "answered", answer: "x" } }),
     ).toBe("real");
@@ -92,15 +88,14 @@ describe("toolOutputForApproval / resolvedToolOutput", () => {
   });
 });
 
-// 工具结果项发上游前的兜底(与 arguments 空串同源问题):function_call 与其结果项必须成对
-// 且都有内容,空串会被严格端点(火山)按必填拒。占位文案与 pi 引擎中断补录共用常量。
+// Fallback for tool results before sending upstream: never emit empty string.
 describe("toolResultTextForApi", () => {
-  test("有真实输出/审批派生输出时原样透传", () => {
+  test("passes through real or approval-derived output unchanged", () => {
     expect(toolResultTextForApi({ output: [{ type: "text", text: "real" }] })).toBe("real");
     expect(toolResultTextForApi({ output: [], approvalState: { type: "answered", answer: "42" } })).toBe("42");
   });
 
-  test("既无输出又无审批派生时给确定性占位，绝不发空串", () => {
+  test("returns deterministic placeholder when both output and approval are absent", () => {
     expect(toolResultTextForApi({ output: [], approvalState: { type: "auto" } })).toBe(UNRESOLVED_TOOL_RESULT_TEXT);
     expect(toolResultTextForApi({})).toBe(UNRESOLVED_TOOL_RESULT_TEXT);
     expect(toolResultTextForApi({ output: [], approvalState: { type: "pending" } }).length).toBeGreaterThan(0);
@@ -108,7 +103,7 @@ describe("toolResultTextForApi", () => {
 });
 
 describe("apiToolCallFromPart", () => {
-  test("从 tool part 构造 OpenAI 工具调用回显", () => {
+  test("builds OpenAI tool_call echo from tool part", () => {
     const call = apiToolCallFromPart({ toolCallId: "id1", toolName: "search", input: '{"q":"x"}' });
     expect(call).toEqual({
       id: "id1",
@@ -117,12 +112,12 @@ describe("apiToolCallFromPart", () => {
     });
   });
 
-  test("缺 input 时回退到空对象串", () => {
+  test("falls back to empty object string when input is missing", () => {
     const call = apiToolCallFromPart({ toolCallId: "id2", toolName: "t" });
     expect(call.function.arguments).toBe("{}");
   });
 
-  test("input 为空串时同样归 \"{}\"（旧 `?? \"{}\"` 会原样放行空串）", () => {
+  test("normalizes empty string input to \"{}\"", () => {
     expect(apiToolCallFromPart({ toolCallId: "id3", toolName: "t", input: "" }).function.arguments).toBe("{}");
   });
 });

@@ -1,7 +1,7 @@
-// inference-engine/message-builder 纯路径单元测试（5.5 测试补强）。
-// 消息编码是发给上游 Provider 的最终形状（OpenAI chat / Response API / Claude），
-// 契约冻结：text 折叠、tool 边界分组、OCR 降级、data: URL 透传。
-// 注：document part 路径会触 state.files（运行时状态），由端到端 smoke 覆盖，此处不测。
+// inference-engine/message-builder pure-path unit tests (5.5 test hardening).
+// Message encoding is the final wire shape sent to upstream providers (OpenAI chat / Responses API / Claude),
+// frozen contract: text collapsing, tool-boundary grouping, OCR fallback, data: URL passthrough.
+// Note: document part paths touch state.files (runtime state) and are covered by e2e smoke tests, not here.
 import { describe, expect, test } from "bun:test";
 
 import {
@@ -30,25 +30,25 @@ const textModel = { inputModalities: ["TEXT"] } as unknown as Model;
 const visionModel = { inputModalities: ["TEXT", "IMAGE"] } as unknown as Model;
 
 describe("dataUrlForMessageUrl / parseDataUrl", () => {
-  test("data: 与 http(s) URL 直接透传，不查文件表", () => {
+  test("passes data: and http(s) URLs through directly without file lookup", () => {
     expect(dataUrlForMessageUrl("data:image/png;base64,AAAA")).toBe("data:image/png;base64,AAAA");
     expect(dataUrlForMessageUrl("https://x.com/a.png")).toBe("https://x.com/a.png");
     expect(dataUrlForMessageUrl("")).toBe("");
   });
 
-  test("parseDataUrl 解析 mime 与 base64 数据", () => {
+  test("parseDataUrl extracts mime type and base64 payload", () => {
     expect(parseDataUrl("data:image/png;base64,QUJD")).toEqual({ mime: "image/png", data: "QUJD" });
     expect(parseDataUrl("not-a-data-url")).toBeNull();
   });
 });
 
 describe("apiContentFromParts", () => {
-  test("空 parts 返回 fallback，单 text 折叠为字符串", () => {
+  test("empty parts returns fallback, single text collapses to string", () => {
     expect(apiContentFromParts([], "fallback")).toBe("fallback");
     expect(apiContentFromParts([{ type: "text", text: "hi" }])).toBe("hi");
   });
 
-  test("多 part 返回数组，空 text 被丢弃", () => {
+  test("multiple parts return array, empty text is dropped", () => {
     const content = apiContentFromParts([
       { type: "text", text: "a" },
       { type: "text", text: "" },
@@ -60,7 +60,7 @@ describe("apiContentFromParts", () => {
     ]);
   });
 
-  test("模型不支持 IMAGE 且有 OCR 文本时，图片替换为 OCR 文本（Android OcrTransformer 对齐）", () => {
+  test("replaces image with OCR text when model lacks IMAGE capability (matches Android OcrTransformer)", () => {
     const parts: MessagePart[] = [
       { type: "image", url: "data:image/png;base64,AA", metadata: { ocrText: "scanned" } },
     ];
@@ -70,28 +70,28 @@ describe("apiContentFromParts", () => {
     expect(kept.map((p) => p.type)).toEqual(["image_url", "text"]);
   });
 
-  test("audio/video 降级为文本占位", () => {
+  test("degrades audio/video to text placeholder", () => {
     expect(apiContentFromParts([{ type: "audio", url: "u" }])).toBe("[audio: u]");
   });
 });
 
 describe("documentPartsFirst", () => {
-  test("issue6:文档 part 前置(对齐安卓 add(0, prompt)),其余保持稳定顺序", () => {
-    const question = { type: "text", text: "问题" };
+  test("issue6: prepends document parts (matches Android add(0, prompt)) while keeping rest in order", () => {
+    const question = { type: "text", text: "question" };
     const doc1 = { type: "document", url: "/api/files/1/content", fileName: "a.txt" };
     const doc2 = { type: "document", url: "/api/files/2/content", fileName: "b.txt" };
     const image = { type: "image", url: "data:image/png;base64,AA" };
     expect(documentPartsFirst([question, doc1, image, doc2])).toEqual([doc1, doc2, question, image]);
   });
 
-  test("无文档时原样返回(同一引用,零开销)", () => {
+  test("returns original reference unchanged when there are no documents (zero overhead)", () => {
     const parts = [{ type: "text", text: "hi" }];
     expect(documentPartsFirst(parts)).toBe(parts);
   });
 });
 
 describe("groupAssistantPartsByToolBoundary", () => {
-  test("以 tool part 为边界切分 content/tools 组，保持顺序", () => {
+  test("splits content/tools groups on tool part boundaries preserving order", () => {
     const groups = groupAssistantPartsByToolBoundary([
       { type: "text", text: "before" },
       { type: "tool", toolCallId: "1", toolName: "t", input: "{}", output: [], approvalState: { type: "auto" } },
@@ -102,13 +102,13 @@ describe("groupAssistantPartsByToolBoundary", () => {
     expect((groups[1] as { tools: unknown[] }).tools).toHaveLength(2);
   });
 
-  test("空输入返回空组", () => {
+  test("empty input returns empty groups", () => {
     expect(groupAssistantPartsByToolBoundary([])).toEqual([]);
   });
 });
 
 describe("responseApiContentFromUiParts", () => {
-  test("单 text 折叠为字符串，多 part 按角色映射 input_text/output_text", () => {
+  test("single text collapses to string; multiple parts map to input_text/output_text by role", () => {
     expect(responseApiContentFromUiParts([{ type: "text", text: "q" }], "user")).toBe("q");
     expect(responseApiContentFromUiParts([{ type: "text", text: "a" }], "assistant")).toBe("a");
     const multi = responseApiContentFromUiParts(
@@ -121,7 +121,7 @@ describe("responseApiContentFromUiParts", () => {
     ]);
   });
 
-  test("已是 API 形状的 image_url part 透传为 input_image", () => {
+  test("passes API-shaped image_url part through as input_image", () => {
     const content = responseApiContentFromUiParts(
       [{ type: "image_url", image_url: { url: "data:image/png;base64,AA" } }],
       "user",
@@ -129,17 +129,17 @@ describe("responseApiContentFromUiParts", () => {
     expect(content).toEqual([{ type: "input_image", image_url: "data:image/png;base64,AA" }]);
   });
 
-  test("未知 part 被过滤", () => {
+  test("filters out unknown parts", () => {
     expect(responseApiContentFromUiParts([{ type: "mystery" }, "junk"], "user")).toEqual([]);
   });
 });
 
 describe("claudeContentFromApiContent", () => {
-  test("字符串直接透传", () => {
+  test("passes string through unchanged", () => {
     expect(claudeContentFromApiContent("plain")).toBe("plain");
   });
 
-  test("image_url data-url 转 Claude base64 source，text 保留", () => {
+  test("converts image_url data-url to Claude base64 source and preserves text", () => {
     const content = claudeContentFromApiContent([
       { type: "text", text: "look" },
       { type: "image_url", image_url: { url: "data:image/jpeg;base64,QUJD" } },
@@ -150,7 +150,7 @@ describe("claudeContentFromApiContent", () => {
     ]);
   });
 
-  test("非 data-url 图片降级为文本占位，未知 part JSON 兜底", () => {
+  test("degrades non-data-url image to text placeholder and JSON-stringifies unknown parts", () => {
     const content = claudeContentFromApiContent([
       { type: "image_url", image_url: { url: "https://x/a.png" } },
       { type: "weird", x: 1 },
@@ -162,23 +162,23 @@ describe("claudeContentFromApiContent", () => {
 });
 
 describe("supportsInputModality", () => {
-  test("大小写不敏感，缺省为空数组", () => {
+  test("case-insensitive, defaults to empty array", () => {
     expect(supportsInputModality(visionModel, "image")).toBe(true);
     expect(supportsInputModality(textModel, "IMAGE")).toBe(false);
     expect(supportsInputModality({} as Model, "TEXT")).toBe(false);
   });
 });
 
-// Gemini functionDeclarations.parameters 是 OpenAPI 子集,只认少数 JSON Schema 关键字;
-// 开源 MCP 工具 schema 越来越常用高级校验关键字(安卓 4391d5a5 加 propertyNames,#1935),
-// 逐个补齐清单并锁行为——清单缺一个,撞上的工具就整条请求 400。
-describe("googleFunctionDeclarations — 不兼容 schema 关键字剥离", () => {
+// Gemini functionDeclarations.parameters is an OpenAPI subset accepting only a few JSON Schema keywords;
+// open-source MCP tool schemas increasingly use advanced validation keywords (Android 4391d5a5 added propertyNames, #1935);
+// maintain the full strip list and lock behavior — any missing keyword causes 400 on the whole request.
+describe("googleFunctionDeclarations — incompatible schema keyword stripping", () => {
   const mcpTool = (parameters: unknown) => ({
     type: "function",
     function: { name: "run_job", description: "d", parameters },
   });
 
-  test("propertyNames/const/format/additionalProperties/enum 等全清单递归剥除;properties/items 下行", () => {
+  test("recursively strips propertyNames/const/format/additionalProperties/enum etc.; descends into properties/items", () => {
     const declarations = googleFunctionDeclarations([
       mcpTool({
         type: "object",
@@ -205,12 +205,12 @@ describe("googleFunctionDeclarations — 不兼容 schema 关键字剥离", () =
     expect(params.properties.items.items.const).toBeUndefined();
     expect(params.properties.amount.exclusiveMinimum).toBeUndefined();
     expect(params.properties.amount.exclusiveMaximum).toBeUndefined();
-    // 兼容关键字原样保留:模型仍能看到类型与约束语义。
+    // Compatible keywords preserved so model retains type and constraint semantics.
     expect(params.properties.trigger).toEqual({ type: "string", minLength: 3 });
     expect(params.properties.nested.properties.key.type).toBe("string");
   });
 
-  test("无关键字命中的 schema 原样透传;无 parameters 工具落空 schema", () => {
+  test("passes clean schemas through unchanged; tools without parameters get empty schema", () => {
     const clean = { type: "object", properties: { q: { type: "string" } }, required: ["q"] };
     const declarations = googleFunctionDeclarations([mcpTool(clean), { type: "function", function: { name: "no_args", description: "d" } }]);
     expect((declarations[0] as any).parameters).toEqual(clean);
@@ -218,21 +218,21 @@ describe("googleFunctionDeclarations — 不兼容 schema 关键字剥离", () =
   });
 });
 
-// issue10:Gemini 经 OpenAI 兼容层(官方 /openai 端点、各类中转网关)时,必须显式
-// 请求 extra_body.google.thinking_config.include_thoughts,否则上游不回传思维链。
-describe("reasoningPayloadForProvider — Gemini via OpenAI 兼容层", () => {
+// issue10: Gemini via OpenAI-compatible layer (official /openai endpoint or relays) must explicitly
+// request extra_body.google.thinking_config.include_thoughts, otherwise upstream omits thinking.
+describe("reasoningPayloadForProvider — Gemini via OpenAI-compatible layer", () => {
   const relay = { type: "openai", baseUrl: "https://my-relay.example.com/v1", apiKey: "k" } as unknown as Provider;
   const gemini25 = { modelId: "gemini-2.5-pro", abilities: ["REASONING"] } as unknown as Model;
   const gemini25Flash = { modelId: "gemini-2.5-flash", abilities: ["REASONING"] } as unknown as Model;
   const gemini3 = { modelId: "gemini-3-pro-preview", abilities: ["REASONING"] } as unknown as Model;
 
-  test("auto 档也要发 include_thoughts(思维链默认回传是本修复的核心)", () => {
+  test("sends include_thoughts even in auto mode (default thinking return is core of this fix)", () => {
     expect(reasoningPayloadForProvider(relay, gemini25, "auto")).toEqual({
       extra_body: { google: { thinking_config: { include_thoughts: true } } },
     });
   });
 
-  test("2.5 系用 thinking_budget;gemini-3 用 thinking_level", () => {
+  test("uses thinking_budget for 2.5 series and thinking_level for gemini-3", () => {
     expect(reasoningPayloadForProvider(relay, gemini25, "high")).toEqual({
       extra_body: { google: { thinking_config: { include_thoughts: true, thinking_budget: 8000 } } },
     });
@@ -241,24 +241,24 @@ describe("reasoningPayloadForProvider — Gemini via OpenAI 兼容层", () => {
     });
   });
 
-  test("gemini-3 档位按型号查表(对齐 pi getThinkingLevel):Pro 仅 low/high,非 Pro 全值域", () => {
+  test("maps gemini-3 effort by model table (matches pi getThinkingLevel): Pro low/high only, non-Pro full range", () => {
     const gemini35Flash = { modelId: "gemini-3.5-flash", abilities: ["REASONING"] } as unknown as Model;
     const levelOf = (m: Model, level: string) =>
       (reasoningPayloadForProvider(relay, m, level) as any).extra_body.google.thinking_config.thinking_level;
-    // Pro:minimal 收 low、medium 收 high(此前 minimal 倒挂映 high、medium 原样发出值域外)。
+    // Pro: minimal -> low, medium -> high (previously minimal inverted to high and medium was sent out of range).
     expect(levelOf(gemini3, "minimal")).toBe("low");
     expect(levelOf(gemini3, "medium")).toBe("high");
     expect(levelOf(gemini3, "max")).toBe("high");
-    // 非 Pro:官方全值域原样。
+    // Non-Pro: full official range unchanged.
     expect(levelOf(gemini35Flash, "minimal")).toBe("minimal");
     expect(levelOf(gemini35Flash, "medium")).toBe("medium");
     expect(levelOf(gemini35Flash, "xhigh")).toBe("high");
-    // off 思考不可关:取该型号最少档。
+    // off cannot disable thinking: uses minimum tier for that model.
     expect(levelOf(gemini3, "off")).toBe("low");
     expect(levelOf(gemini35Flash, "off")).toBe("minimal");
   });
 
-  test("off:flash 关预算,pro 不可关(与原生路径 googleGenerationConfig 一致)", () => {
+  test("off: disables budget on flash, cannot disable on pro (matches native googleGenerationConfig)", () => {
     expect(reasoningPayloadForProvider(relay, gemini25Flash, "off")).toEqual({
       extra_body: { google: { thinking_config: { include_thoughts: false, thinking_budget: 0 } } },
     });
@@ -267,25 +267,25 @@ describe("reasoningPayloadForProvider — Gemini via OpenAI 兼容层", () => {
     });
   });
 
-  test("非 Gemini 模型不受影响,仍走 reasoning_effort 兜底", () => {
+  test("non-Gemini models unaffected, still fall back to reasoning_effort", () => {
     const other = { modelId: "some-model", abilities: ["REASONING"] } as unknown as Model;
     expect(reasoningPayloadForProvider(relay, other, "high")).toEqual({ reasoning_effort: "high" });
   });
 
-  test("OpenRouter 等已知 host 分支优先,不走 extra_body", () => {
+  test("known hosts like OpenRouter take precedence over extra_body", () => {
     const openrouter = { type: "openai", baseUrl: "https://openrouter.ai/api/v1", apiKey: "k" } as unknown as Provider;
     expect(reasoningPayloadForProvider(openrouter, gemini25, "high")).toEqual({ reasoning: { effort: "high" } });
   });
 });
 
-// Kimi K3 请求格式收紧(官方"思考模型/模型参数参考"文档):K3 移除 thinking 参数,改用
-// 顶层 reasoning_effort(仅 low/high/max);K2.7-code 传 disabled 报 400,一律不发;
-// K2.6 开思考需显式 keep:"all" 才保留历史思考(#1586);K2.5 起采样参数官方固定禁发。
-describe("reasoningPayloadForProvider — Moonshot Kimi 代际", () => {
+// Kimi K3 tightened request format (official docs): K3 removes thinking param in favor of
+// top-level reasoning_effort (low/high/max only); K2.7-code rejects disabled with 400, never send;
+// K2.6 needs explicit keep:"all" to preserve history thinking (#1586); K2.5+ forbids sampling params.
+describe("reasoningPayloadForProvider — Moonshot Kimi generations", () => {
   const moonshot = { type: "openai", baseUrl: "https://api.moonshot.cn/v1", apiKey: "k" } as unknown as Provider;
   const m = (modelId: string) => ({ modelId, abilities: ["REASONING"] }) as unknown as Model;
 
-  test("K3:不发 thinking,档位收拢为顶层 reasoning_effort(low/high/max)", () => {
+  test("K3: omits thinking and collapses effort to top-level reasoning_effort (low/high/max)", () => {
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k3"), "high")).toEqual({ reasoning_effort: "high" });
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k3"), "medium")).toEqual({ reasoning_effort: "high" });
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k3"), "xhigh")).toEqual({ reasoning_effort: "max" });
@@ -293,54 +293,54 @@ describe("reasoningPayloadForProvider — Moonshot Kimi 代际", () => {
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k3"), "low")).toEqual({ reasoning_effort: "low" });
   });
 
-  test("K3:off 无法关思考,映射 low(官方 FAQ);auto 不发字段用服务端默认", () => {
+  test("K3: off cannot disable thinking -> maps to low; auto omits field for server default", () => {
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k3"), "off")).toEqual({ reasoning_effort: "low" });
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k3"), "auto")).toEqual({});
   });
 
-  test("K3 变体:裸 k3(安卓 KIMI_K3_ALIAS)/带前缀/k3.5 同代延续;k30 不误伤", () => {
+  test("K3 variants: bare k3 (Android KIMI_K3_ALIAS) / prefixed / k3.5 match; k30 does not", () => {
     expect(reasoningPayloadForProvider(moonshot, m("k3"), "high")).toEqual({ reasoning_effort: "high" });
     expect(reasoningPayloadForProvider(moonshot, m("moonshotai/Kimi-K3"), "high")).toEqual({ reasoning_effort: "high" });
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k3.5"), "high")).toEqual({ reasoning_effort: "high" });
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k30"), "high")).toEqual({ thinking: { type: "enabled" } });
   });
 
-  test("K2.7-code:始终思考且传 disabled 会 400,一律不发 thinking", () => {
+  test("K2.7-code: always thinks and rejects disabled with 400, never sends thinking", () => {
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k2.7-code"), "high")).toEqual({});
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k2.7-code-highspeed"), "off")).toEqual({});
   });
 
-  test("K2.6:开思考补 keep:'all' 保留历史思考(#1586);关思考只发 type", () => {
+  test("K2.6: adds keep:'all' when enabled (#1586); sends type only when disabled", () => {
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k2.6"), "high")).toEqual({
       thinking: { type: "enabled", keep: "all" },
     });
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k2.6"), "off")).toEqual({ thinking: { type: "disabled" } });
   });
 
-  test("K2.5/kimi-latest 维持 thinking{type} 开关(现状不回归)", () => {
+  test("K2.5/kimi-latest keep thinking{type} toggle (no regression)", () => {
     expect(reasoningPayloadForProvider(moonshot, m("kimi-k2.5"), "high")).toEqual({ thinking: { type: "enabled" } });
     expect(reasoningPayloadForProvider(moonshot, m("kimi-latest"), "off")).toEqual({ thinking: { type: "disabled" } });
   });
 
-  test("K3 经透传型中转(未知 host)同样收拢档位——K3 事实是模型级、跨渠道成立", () => {
+  test("K3 via passthrough relay (unknown host) also collapses effort — model-level fact", () => {
     const relay = { type: "openai", baseUrl: "https://relay.example.com/v1", apiKey: "k" } as unknown as Provider;
     expect(reasoningPayloadForProvider(relay, m("kimi-k3"), "medium")).toEqual({ reasoning_effort: "high" });
     expect(reasoningPayloadForProvider(relay, m("kimi-k3"), "xhigh")).toEqual({ reasoning_effort: "max" });
-    // K3 官方不收 none:off 仍映 low(此判定先于下方 none 放行,K3 例外不受影响)。
+    // K3 does not accept none: off still maps to low (checked before none passthrough below).
     expect(reasoningPayloadForProvider(relay, m("kimi-k3"), "off")).toEqual({ reasoning_effort: "low" });
     expect(reasoningPayloadForProvider(relay, m("kimi-k3"), "auto")).toEqual({});
-    // 非 K3 模型经中转不受影响,档位原样透传(既有兜底行为)。
+    // Non-K3 models via relay unaffected; effort passes through unchanged.
     expect(reasoningPayloadForProvider(relay, m("some-model"), "medium")).toEqual({ reasoning_effort: "medium" });
   });
 
-  test("completions off→none 原样传,不再钳 low(官方 GPT-5.1+ 起收 none;安卓 40426e93 同步)", () => {
+  test("completions off->none passes through without clamping to low (GPT-5.1+ accepts none; Android 40426e93)", () => {
     const relay = { type: "openai", baseUrl: "https://relay.example.com/v1", apiKey: "k" } as unknown as Provider;
     expect(reasoningPayloadForProvider(relay, m("some-model"), "off")).toEqual({ reasoning_effort: "none" });
     expect(reasoningPayloadForProvider(relay, m("some-model"), "auto")).toEqual({});
     expect(reasoningPayloadForProvider(relay, m("some-model"), "max")).toEqual({ reasoning_effort: "max" });
   });
 
-  test("温度禁发:K2.5+ 采样参数官方固定(跨 host 生效);旧 kimi 与其他模型不受影响", () => {
+  test("temperature forbidden: K2.5+ sampling params fixed across hosts; older kimi and others unaffected", () => {
     const locked = ["kimi-k3", "k3", "kimi-k3.5", "kimi-k2.5", "kimi-k2.6", "kimi-k2.7-code", "Pro/moonshotai/Kimi-K2.5"];
     for (const id of locked) {
       expect(isModelAllowTemperature({ modelId: id } as unknown as Model)).toBe(false);
@@ -349,15 +349,15 @@ describe("reasoningPayloadForProvider — Moonshot Kimi 代际", () => {
     for (const id of allowed) {
       expect(isModelAllowTemperature({ modelId: id } as unknown as Model)).toBe(true);
     }
-    // 既有规则回归:o 系与精确 "gpt-5" 仍禁温度
+    // Existing rule regression: o-series and exact "gpt-5" still forbid temperature
     expect(isModelAllowTemperature({ modelId: "o3" } as unknown as Model)).toBe(false);
     expect(isModelAllowTemperature({ modelId: "gpt-5" } as unknown as Model)).toBe(false);
   });
 });
 
-// 2026-09 厂商新格式方言(官方文档口径):智谱 GLM-5.2+/火山 Seed 2.x 的 effort 增强、
-// 强制思考型号的 off 防御、DeepSeek v4 收拢表、硅基 V4 系 effort、百炼 K3 budget 防御。
-describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
+// 2026-09 new vendor dialects (official docs): Zhipu GLM-5.2+ / Volcengine Seed 2.x effort,
+// always-thinking off guard, DeepSeek v4 collapse table, SiliconFlow V4 effort, Bailian K3 budget guard.
+describe("reasoningPayloadForProvider — 2026-09 new vendor dialects", () => {
   const mk = (baseUrl: string) => ({ type: "openai", baseUrl, apiKey: "k" }) as unknown as Provider;
   const model = (modelId: string) => ({ modelId, abilities: ["REASONING"] }) as unknown as Model;
   const zhipu = mk("https://open.bigmodel.cn/api/paas/v4");
@@ -366,7 +366,7 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
   const siliconflow = mk("https://api.siliconflow.cn/v1");
   const dashscope = mk("https://dashscope.aliyuncs.com/compatible-mode/v1");
 
-  test("智谱 GLM-5.3:effort 查窄表并发;off 不发 disabled(强制思考,官方 400)", () => {
+  test("Zhipu GLM-5.3: sends narrowed effort table; off omits disabled (always-thinking, 400 on disabled)", () => {
     expect(reasoningPayloadForProvider(zhipu, model("glm-5.3"), "MAX")).toEqual({
       thinking: { type: "enabled" },
       reasoning_effort: "max",
@@ -379,7 +379,7 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
     expect(reasoningPayloadForProvider(zhipu, model("glm-4.7"), "off")).toEqual({});
   });
 
-  test("智谱 GLM-5.2:effort 原样透传(服务端收全七档);可关思考", () => {
+  test("Zhipu GLM-5.2: passes effort through verbatim (7 levels); thinking can be disabled", () => {
     expect(reasoningPayloadForProvider(zhipu, model("glm-5.2"), "xhigh")).toEqual({
       thinking: { type: "enabled" },
       reasoning_effort: "xhigh",
@@ -389,13 +389,13 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
     });
   });
 
-  test("智谱 GLM-5.1 及以下:仅 thinking 开关,不发 effort(现状保持)", () => {
+  test("Zhipu GLM-5.1 and below: thinking toggle only, no effort", () => {
     expect(reasoningPayloadForProvider(zhipu, model("glm-5"), "max")).toEqual({
       thinking: { type: "enabled" },
     });
   });
 
-  test("火山 Doubao Seed 2.x:effort 查 seed2 表(minimal 档映 low,xhigh/max 收 high);老系不发", () => {
+  test("Volcengine Doubao Seed 2.x: maps effort via seed2 table (minimal->low, xhigh/max->high); older series omitted", () => {
     expect(reasoningPayloadForProvider(ark, model("doubao-seed-2-0-pro-260215"), "max")).toEqual({
       thinking: { type: "enabled" },
       reasoning_effort: "high",
@@ -412,7 +412,7 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
     });
   });
 
-  test("DeepSeek 官方:v4 收拢表 xhigh→high(2026-09 口径,与 K3 表拆分)", () => {
+  test("DeepSeek official: v4 collapse table xhigh->high (2026-09 spec, separate from K3)", () => {
     expect(reasoningPayloadForProvider(deepseek, model("deepseek-v4-pro"), "xhigh")).toEqual({
       thinking: { type: "enabled" },
       reasoning_effort: "high",
@@ -423,7 +423,7 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
     });
   });
 
-  test("SiliconFlow V4 系:enable_thinking+effort 原样并发;白名单一般模型不发 effort", () => {
+  test("SiliconFlow V4 series: sends enable_thinking+effort together; other allowlisted models omit effort", () => {
     expect(reasoningPayloadForProvider(siliconflow, model("Pro/deepseek-ai/DeepSeek-V4-Pro"), "xhigh")).toEqual({
       enable_thinking: true,
       reasoning_effort: "xhigh",
@@ -433,21 +433,21 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
     });
   });
 
-  test("百炼分代:qwen3.8 走 reasoning_effort;直供 kimi-k3 开关+effort;旧系 enable_thinking+budget", () => {
-    // qwen3.8 系(2026-10 官方):effort 推荐控制面,档位收拢(max/high→xhigh、minimal→low),
-    // off 发 none(这代思考可关),auto 不发;旧参数与 effort 互斥,绝不并发。
+  test("Bailian generations: qwen3.8 uses reasoning_effort; direct kimi-k3 uses toggle+effort; older uses enable_thinking+budget", () => {
+    // qwen3.8 series (2026-10 official): effort is recommended (max/high->xhigh, minimal->low),
+    // off sends none (thinking can be disabled), auto omits; mutually exclusive with legacy params.
     expect(reasoningPayloadForProvider(dashscope, model("qwen3.8-max"), "max")).toEqual({ reasoning_effort: "xhigh" });
     expect(reasoningPayloadForProvider(dashscope, model("qwen3.8-flash"), "minimal")).toEqual({ reasoning_effort: "low" });
     expect(reasoningPayloadForProvider(dashscope, model("qwen3.8-2.4t-a95b"), "medium")).toEqual({ reasoning_effort: "medium" });
     expect(reasoningPayloadForProvider(dashscope, model("qwen3.8-max"), "off")).toEqual({ reasoning_effort: "none" });
     expect(reasoningPayloadForProvider(dashscope, model("qwen3.8-max"), "auto")).toEqual({});
-    // 直供 kimi-k3:enable_thinking 开关(官方支持 false 关思考)+effort 档位(max/high/low)。
+    // Direct kimi-k3: enable_thinking toggle (supports false) + effort (max/high/low).
     expect(reasoningPayloadForProvider(dashscope, model("kimi-k3"), "high")).toEqual({
       enable_thinking: true,
       reasoning_effort: "high",
     });
     expect(reasoningPayloadForProvider(dashscope, model("kimi-k3"), "off")).toEqual({ enable_thinking: false });
-    // Qwen3~3.7/VL 混合思考系:文档未废弃旧参数,维持 enable_thinking+thinking_budget。
+    // Qwen3~3.7/VL hybrid thinking: legacy params not deprecated, keep enable_thinking+thinking_budget.
     expect(reasoningPayloadForProvider(dashscope, model("qwen3-max"), "high")).toEqual({
       enable_thinking: true,
       thinking_budget: 8000,
@@ -459,71 +459,71 @@ describe("reasoningPayloadForProvider — 2026-09 新格式方言", () => {
   });
 });
 
-describe("responseApiMessagesFromUiMessages — 历史 reasoning 项方言（2026-09-05 内测火山 400）", () => {
+describe("responseApiMessagesFromUiMessages — historical reasoning item dialect (2026-09-05 Volcengine 400)", () => {
   const twoRoundMessages = [
-    { id: "u1", role: "USER", parts: [{ type: "text", text: "第一问" }], annotations: [], createdAt: 1 },
+    { id: "u1", role: "USER", parts: [{ type: "text", text: "first question" }], annotations: [], createdAt: 1 },
     {
       id: "a1",
       role: "ASSISTANT",
       parts: [
-        { type: "reasoning", reasoning: "历史思考", createdAt: "2026-09-05T14:00:00Z" },
+        { type: "reasoning", reasoning: "historical thinking", createdAt: "2026-09-05T14:00:00Z" },
         { type: "tool", toolCallId: "call_1", toolName: "lookup", input: "{}", output: [{ type: "text", text: "r" }], approvalState: { type: "auto" } },
-        { type: "text", text: "第一答" },
+        { type: "text", text: "first answer" },
       ],
       annotations: [],
       createdAt: 2,
     },
-    { id: "u2", role: "USER", parts: [{ type: "text", text: "第二问" }], annotations: [], createdAt: 3 },
+    { id: "u2", role: "USER", parts: [{ type: "text", text: "second question" }], annotations: [], createdAt: 3 },
   ] as never[];
 
-  test("默认（官方语义）回传 reasoning 项，fc/out/text 完整", () => {
+  test("default (official semantics) replays reasoning items with intact fc/out/text", () => {
     const input = responseApiMessagesFromUiMessages(twoRoundMessages) as Array<Record<string, unknown>>;
     expect(input.map((item) => String(item.type ?? item.role))).toEqual([
       "user", "reasoning", "function_call", "function_call_output", "assistant", "user",
     ]);
   });
 
-  test("includeReasoningItems=false（第三方端点）剥除 reasoning 项，其余项不受影响", () => {
+  test("includeReasoningItems=false (third-party endpoints) strips reasoning items without affecting others", () => {
     const input = responseApiMessagesFromUiMessages(twoRoundMessages, undefined, false) as Array<Record<string, unknown>>;
     expect(input.map((item) => String(item.type ?? item.role))).toEqual([
       "user", "function_call", "function_call_output", "assistant", "user",
     ]);
-    // 火山报障核心断言：任何项都不缺 role/type 判别字段，序列化无 null
+    // Core Volcengine regression assertion: every item has role/type discriminator and no null in serialization
     expect(JSON.parse(JSON.stringify(input)).every((item: unknown) => item !== null)).toBe(true);
   });
 
-  // 2026-09-07 内测报障:第二问必报 MissingParameter input.arguments。历史库里可能残留
-  // 空参工具卡(旧版 Responses 双 id 串台产的幽灵卡),历史编码必须把它归一成 "{}" 而不是
-  // 原样发空串——否则老会话每问必炸,且用户无从修复(卡已落库)。
-  test("历史里的空参工具卡回传时归一成 \"{}\"（严格端点必填校验）", () => {
+  // 2026-09-07 beta bug: second turn threw MissingParameter input.arguments. Legacy DBs may contain
+  // empty-arg tool cards (ghost cards from old Responses dual-id mismatch); encoder must normalize to "{}" instead of
+  // sending empty string — otherwise old conversations fail on every turn with no user recourse.
+  test("normalizes empty-arg historical tool cards to \"{}\" on replay (strict endpoint validation)", () => {
     const withEmptyArgs = [
       {
         id: "a1",
         role: "ASSISTANT",
         parts: [
           { type: "tool", toolCallId: "call_ghost", toolName: "lookup", input: "", output: [], approvalState: { type: "auto" } },
-          { type: "text", text: "答" },
+          { type: "text", text: "answer" },
         ],
         annotations: [],
         createdAt: 1,
       },
-      { id: "u2", role: "USER", parts: [{ type: "text", text: "第二问" }], annotations: [], createdAt: 2 },
+      { id: "u2", role: "USER", parts: [{ type: "text", text: "second question" }], annotations: [], createdAt: 2 },
     ] as never[];
     const input = responseApiMessagesFromUiMessages(withEmptyArgs) as Array<Record<string, unknown>>;
     const call = input.find((item) => item.type === "function_call")!;
     expect(call.arguments).toBe("{}");
-    // 配对的结果项同样不能是空串（同类必填校验）。
+    // Paired output item must also not be empty (same required check).
     const output = input.find((item) => item.type === "function_call_output")!;
     expect(String(output.output ?? "").length).toBeGreaterThan(0);
   });
 
-  test("空结果的 tool_result 在 Claude 侧不产空 text block（Anthropic 拒空块）", () => {
+  test("empty tool_result produces no empty text block on Claude (Anthropic rejects empty blocks)", () => {
     const blocks = claudeBlocksFromUiParts([]);
     expect(blocks).toHaveLength(1);
     expect(String((blocks[0] as { text?: string }).text ?? "").length).toBeGreaterThan(0);
   });
 
-  test("chat-completions 历史同纪律：空参 tool_calls 也归一成 \"{}\"", () => {
+  test("chat-completions history follows same rule: normalizes empty-arg tool_calls to \"{}\"", () => {
     const items: Array<Record<string, unknown>> = [];
     appendAssistantApiMessages(
       items as never,
@@ -544,11 +544,11 @@ describe("responseApiMessagesFromUiMessages — 历史 reasoning 项方言（202
   });
 });
 
-// tool 消息内部字段不上网线(安卓 6e98691c 同步移除 name;PC 追加剥 _rikkahub_tool_output_parts):
-// name 是部分严格网关 400 的来源,内部 parts 会随 JSON.stringify 原样泄漏到第三方请求体。
-// 内部形态保留 name/完整 parts 供协议转换层消费(Google functionResponse / Claude 富媒体投影),
-// 出线投影只剥字段、不动其他消息——两条纪律分立锁定。
-describe("chatCompletionsWireMessages — tool 消息内部字段出线剥离", () => {
+// Strip internal tool message fields on the wire (Android 6e98691c removed name; PC also strips _rikkahub_tool_output_parts):
+// name causes 400 on strict gateways, and internal parts would leak via JSON.stringify.
+// Internal form keeps name/full parts for protocol converters (Google functionResponse / Claude rich media),
+// while wire projection strips only those fields without touching other messages — both locked here.
+describe("chatCompletionsWireMessages — strips internal tool message fields on wire", () => {
   const internalToolMessage = {
     role: "tool",
     name: "search_web",
@@ -557,7 +557,7 @@ describe("chatCompletionsWireMessages — tool 消息内部字段出线剥离", 
     _rikkahub_tool_output_parts: [{ type: "image", url: "data:image/png;base64,AAAA" }],
   };
 
-  test("role:tool 消息剥 name 与 _rikkahub_tool_output_parts,其余字段原样保留", () => {
+  test("strips name and _rikkahub_tool_output_parts from role:tool messages, preserves rest", () => {
     const wire = chatCompletionsWireMessages([internalToolMessage as never]);
     expect(wire).toHaveLength(1);
     expect(wire[0]).toEqual({ role: "tool", tool_call_id: "call_1", content: "result text" });
@@ -567,7 +567,7 @@ describe("chatCompletionsWireMessages — tool 消息内部字段出线剥离", 
     expect(serialized).not.toContain("base64");
   });
 
-  test("非 tool 消息(user/assistant/system)逐字透传,不受投影影响", () => {
+  test("passes non-tool messages (user/assistant/system) through verbatim", () => {
     const untouched = [
       { role: "system", content: "sys" },
       { role: "user", content: "hi" },
@@ -576,14 +576,14 @@ describe("chatCompletionsWireMessages — tool 消息内部字段出线剥离", 
     expect(chatCompletionsWireMessages(untouched as never)).toEqual(untouched);
   });
 
-  test("原始内部数组不被就地修改(三条出线共享同一份 messagesForApi)", () => {
+  test("does not mutate original internal array (all three wire paths share messagesForApi)", () => {
     const messages = [internalToolMessage as never];
     chatCompletionsWireMessages(messages);
     expect((messages[0] as Record<string, unknown>).name).toBe("search_web");
     expect(Array.isArray((messages[0] as Record<string, unknown>)._rikkahub_tool_output_parts)).toBe(true);
   });
 
-  test("内部形态完整闭环:toolResultApiMessage 携带 name 与完整 parts 供转换层消费", () => {
+  test("internal round-trip: toolResultApiMessage retains name and full parts for converters", () => {
     const msg = toolResultApiMessage({
       type: "tool",
       toolCallId: "call_2",
@@ -601,11 +601,11 @@ describe("chatCompletionsWireMessages — tool 消息内部字段出线剥离", 
   });
 });
 
-// Responses 函数工具显式关 strict(安卓 a6dbb8cd 同步,#1990):不带 strict 时
-// Responses 按严格模式处理,schema 可选字段全变必填,模型硬填默认值致参数校验失败。
-// 单源投影 responseApiFunctionTool(orchestrator 流式/非流式两出口共用)。
-describe("responseApiFunctionTool — strict:false 显式声明", () => {
-  test("声明带 strict:false,四个字段齐备", () => {
+// Responses function tools explicitly set strict:false (Android a6dbb8cd, #1990): without it,
+// Responses treats schemas as strict, turning optional fields required and causing validation errors.
+// Single-source projection responseApiFunctionTool (shared by streaming/non-streaming orchestrator paths).
+describe("responseApiFunctionTool — explicit strict:false", () => {
+  test("declares strict:false with all four fields present", () => {
     const tool = responseApiFunctionTool({
       function: {
         name: "get_weather",
@@ -622,38 +622,38 @@ describe("responseApiFunctionTool — strict:false 显式声明", () => {
     });
   });
 
-  test("参数缺省时兜底空 schema,不因 undefined 出线(Responses 拒非法 parameters)", () => {
+  test("falls back to empty schema when parameters are missing (Responses rejects invalid parameters)", () => {
     const tool = responseApiFunctionTool({ function: { name: "noop" } });
     expect(tool.parameters).toEqual({ type: "object", properties: {} });
     expect(tool.strict).toBe(false);
   });
 });
 
-// 防双搜裁决(对齐安卓 ChatToolFactory.kt:21):外挂 search_web 与模型内置搜索互斥。
-// 这是外挂搜索注入源(openAiSearchTools)的唯一门控,聊天/pi/未来引擎同口消费,
-// 谓词回归会直接打破 Responses 路的内置/外挂互斥 → 双搜。
-describe("shouldUseExternalWebSearch — 内置/外挂搜索互斥", () => {
+// Anti-double-search gate (aligned with Android ChatToolFactory.kt:21): external search_web is mutually exclusive with built-in search.
+// Single gate for openAiSearchTools consumed by chat/pi/future engines;
+// regressing this breaks built-in vs external exclusion on Responses -> double search.
+describe("shouldUseExternalWebSearch — built-in vs external search exclusion", () => {
   const builtInSearchModel = { tools: ["search"] } as unknown as Model;
   const builtInSearchObjModel = { tools: [{ type: "search" }] } as unknown as Model;
   const plainModel = { tools: [] } as unknown as Model;
 
-  test("模型带内置 search(字符串或对象形态)→ 外挂让位,无视全局开关", () => {
+  test("model with built-in search (string or object) -> disables external regardless of global toggle", () => {
     expect(shouldUseExternalWebSearch(true, builtInSearchModel)).toBe(false);
     expect(shouldUseExternalWebSearch(true, builtInSearchObjModel)).toBe(false);
-    // 大小写不敏感(与 hasBuiltInTool 同口径)。
+    // Case-insensitive (matches hasBuiltInTool).
     expect(shouldUseExternalWebSearch(true, { tools: ["Search"] } as unknown as Model)).toBe(false);
   });
 
-  test("模型无内置 search → 跟随全局开关", () => {
+  test("model without built-in search -> follows global toggle", () => {
     expect(shouldUseExternalWebSearch(true, plainModel)).toBe(true);
     expect(shouldUseExternalWebSearch(false, plainModel)).toBe(false);
-    // 无 tools 字段 / null 模型 → 视为无内置搜索,不阻断外挂。
+    // Missing tools / null model -> treated as no built-in search, does not block external.
     expect(shouldUseExternalWebSearch(true, {} as Model)).toBe(true);
     expect(shouldUseExternalWebSearch(true, null)).toBe(true);
     expect(shouldUseExternalWebSearch(true, undefined)).toBe(true);
   });
 
-  test("全局开关关闭时,任何模型都不注入外挂", () => {
+  test("never injects external search when global toggle is off", () => {
     expect(shouldUseExternalWebSearch(false, builtInSearchModel)).toBe(false);
     expect(shouldUseExternalWebSearch(false, null)).toBe(false);
   });

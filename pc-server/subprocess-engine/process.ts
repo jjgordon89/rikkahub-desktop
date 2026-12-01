@@ -1,51 +1,51 @@
-// subprocess-engine/process.ts — 子进程引擎的 spawn 生命周期管理(T4 骨架)。
+// subprocess-engine/process.ts — Subprocess engine spawn lifecycle management (T4 skeleton).
 //
-// 职责:把"拉起一个引擎子进程并管住它的生死"收敛成一处。各子进程引擎(dsh/codex/
-// claude-code)只给 cmd/args/cwd,其余(启动失败归因、stderr 摘录、退出分类、取消杀树)
-// 全在这里统一,不在每个 adapter 里重写一遍。
+// Responsibility: centralize spawning and lifecycle management for engine subprocesses. Each engine (dsh/codex/
+// claude-code) only supplies cmd/args/cwd; startup attribution, stderr tailing, exit classification, and tree-kill cancellation
+// are all handled here instead of duplicated per adapter.
 //
-// 关键决策:
-//  - 用 node:child_process.spawn 而非 Bun.spawn:需要 detached 进程组 + 跨平台杀树
-//    (killProcessTree 复用 workspace/tools/shell.ts 的成熟实现——Windows taskkill /T,
-//    POSIX 负 pid 杀进程组),这是 Bun.spawn 目前给不了的。
-//  - stderr 全程摘录成尾部缓冲(默认留最后几 KB),供崩溃时归因展示;不管 stdout——
-//    stdout 是协议帧通道,经 protocol.ts 的行切分器另走,与本模块解耦(本模块只管生死)。
-//  - 取消 = 杀进程树(用户中止/超时),不是发 SIGINT 等它礼貌退出——引擎可能卡在工具里,
-//    礼貌退出不可依赖。取消语义经 AbortSignal 传入,与 pi 引擎 runner 的 signal 契约对齐。
+// Key decisions:
+//  - Use node:child_process.spawn over Bun.spawn: requires detached process groups + cross-platform tree kill
+//    (killProcessTree reuses workspace/tools/shell.ts — Windows taskkill /T,
+//    POSIX negative-pid group kill), which Bun.spawn does not currently support.
+//  - Continuously tail stderr into a bounded buffer (last few KB) for crash attribution; ignore stdout —
+//    stdout is the protocol frame channel handled by protocol.ts line framer, decoupled from lifecycle.
+//  - Cancel = kill process tree (user abort/timeout), not SIGINT waiting for graceful exit — engine may be stuck in a tool
+//    where graceful exit is unreliable. Cancellation uses AbortSignal, matching pi engine runner's signal contract.
 
 import { spawn } from "node:child_process";
 import { killProcessTree } from "../workspace/tools/shell";
 import { classifyExit, classifySpawnError, describeExit, type SubprocessExitInfo } from "./errors";
 
-/** stderr 摘录缓冲上限(字节)。只留尾部,防长日志撑内存。 */
+/** Max stderr tail buffer size in bytes. Keeps only the tail to prevent memory growth. */
 const STDERR_TAIL_BYTES = 8 << 10; // 8 KiB
 
 export interface SpawnSubprocessOptions {
-  /** 可执行命令(如 "dsh" / "codex")。ENOENT 时归类 spawn_not_found。 */
+  /** Executable command (e.g. "dsh" / "codex"). Classified as spawn_not_found on ENOENT. */
   cmd: string;
   args?: string[];
-  /** 工作目录(引擎在其内解析相对路径/配置)。 */
+  /** Working directory (engine resolves relative paths/config here). */
   cwd?: string;
-  /** 追加环境变量(与 process.env 合并)。 */
+  /** Additional environment variables (merged with process.env). */
   env?: Record<string, string>;
-  /** 取消信号:abort 即杀进程树。 */
+  /** Cancellation signal: abort kills the process tree. */
   signal?: AbortSignal;
-  /** 引擎显示名(错误归因文案用)。 */
+  /** Engine display name (used in error attribution messages). */
   displayName?: string;
-  /** stdout 帧回调:行切分交由调用方接 protocol.createLineFramer。 */
+  /** stdout chunk callback: line framing is wired by caller via protocol.createLineFramer. */
   onStdoutChunk?: (chunk: Uint8Array) => void;
-  /** stderr 摘录回调(可选,除尾部缓冲外实时转发,供调试日志)。 */
+  /** Optional stderr callback (forwarded live in addition to tail buffer, for debug logs). */
   onStderrChunk?: (chunk: Uint8Array) => void;
 }
 
 export interface SubprocessHandle {
-  /** 进程 pid(未成功启动为 undefined)。 */
+  /** Process PID (undefined if spawn failed). */
   readonly pid: number | undefined;
-  /** 向 stdin 写一行(自动补 \n)。子进程已死/未启动时静默丢弃(返回 false)。 */
+  /** Write a line to stdin (appends \n). Silently drops (returns false) if subprocess is dead or not started. */
   writeLine(line: string): boolean;
-  /** 主动杀进程树(幂等)。标记 cancelled=true,等 exited 结算。 */
+  /** Kill process tree (idempotent). Marks cancelled=true and waits for exited to settle. */
   kill(): void;
-  /** 进程终局:resolve 退出分类(含 stderr 尾部)。只 resolve 一次。 */
+  /** Process exit promise: resolves once with classified exit info (including stderr tail). */
   readonly exited: Promise<SubprocessExitInfo>;
 }
 
@@ -57,7 +57,7 @@ function tailBuffer(): { push(chunk: Uint8Array): void; text(): string } {
       const buf = Buffer.from(chunk);
       parts.push(buf);
       total += buf.byteLength;
-      // 从头部丢到不超限(留尾部)。
+      // Trim from front to stay within limit (keep tail).
       while (total > STDERR_TAIL_BYTES && parts.length > 0) {
         const head = parts[0]!;
         if (total - head.byteLength >= STDERR_TAIL_BYTES) {
@@ -77,8 +77,8 @@ function tailBuffer(): { push(chunk: Uint8Array): void; text(): string } {
   };
 }
 
-/** 拉起子进程并返回句柄。spawn 同步/异步错误(ENOENT/EPERM)不抛——统一经 exited
- *  结算成分类 info,让调用方走单一的"归因→上报→给用户看"路径,不分叉 try/catch。 */
+/** Spawn a subprocess and return its handle. Sync/async spawn errors (ENOENT/EPERM) do not throw — they settle
+ *  via exited as classified info so callers use a single attribute->report->display path without split try/catch. */
 export function spawnSubprocess(options: SpawnSubprocessOptions): SubprocessHandle {
   const { cmd, args = [], cwd, env, signal } = options;
   const stderrTail = tailBuffer();
@@ -101,14 +101,14 @@ export function spawnSubprocess(options: SpawnSubprocessOptions): SubprocessHand
     child = spawn(cmd, args, {
       cwd,
       env: env ? { ...process.env, ...env } : process.env,
-      // detached: POSIX 下让子进程自成进程组,杀树时按组杀(killProcessTree 负 pid);
-      // Windows 下 detached 不影响(taskkill /T 按树杀),但保持一致无害。
+      // detached: puts child in its own process group on POSIX for group kill (killProcessTree negative pid);
+      // harmless on Windows (taskkill /T kills by tree), kept for consistency.
       detached: true,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
   } catch (err) {
-    // spawn 同步抛(极少见,通常 error 事件异步来)。归类后立刻结算。
+    // Synchronous spawn throw (rare; usually arrives via async error event). Classify and settle immediately.
     settle({ kind: classifySpawnError(err), exitCode: null, signal: null, stderrTail: "", cancelled: false });
     return {
       pid: undefined,
@@ -129,7 +129,7 @@ export function spawnSubprocess(options: SpawnSubprocessOptions): SubprocessHand
     killInternal();
   };
 
-  // spawn 异步错误(ENOENT/EPERM 走这里)。此时 close 不会再来,直接结算。
+  // Async spawn error (ENOENT/EPERM). close will not fire, so settle directly.
   child.once("error", (err) => {
     settle({ kind: classifySpawnError(err), exitCode: null, signal: null, stderrTail: stderrTail.text(), cancelled });
   });
@@ -154,7 +154,7 @@ export function spawnSubprocess(options: SpawnSubprocessOptions): SubprocessHand
   if (signal) {
     if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
-    // 进程终局后摘掉监听,防 signal 长存泄漏句柄。
+    // Remove abort listener after exit to avoid leaking handles on long-lived signals.
     void exited.finally(() => signal.removeEventListener("abort", onAbort));
   }
 
@@ -166,7 +166,7 @@ export function spawnSubprocess(options: SpawnSubprocessOptions): SubprocessHand
         child.stdin.write(line.endsWith("\n") ? line : `${line}\n`);
         return true;
       } catch {
-        // stdin 已断(子进程刚死)——静默丢弃,不算故障。
+        // stdin broken (child just died) — silently drop, not an error.
         return false;
       }
     },
@@ -178,9 +178,9 @@ export function spawnSubprocess(options: SpawnSubprocessOptions): SubprocessHand
   };
 }
 
-/** 便捷封装:拉起进程跑到底,把终局翻译成一句给用户看的话(错误归因文案)。
- *  只适合"跑一次收集结果"的短任务;长驻流式引擎请用 spawnSubprocess 自持句柄,
- *  在 onStdoutChunk 里接 protocol/bridge。 */
+/** Convenience wrapper: run process to completion and format exit into a user-facing attribution message.
+ *  Only for short one-shot tasks; long-lived streaming engines should use spawnSubprocess directly
+ *  and wire protocol/bridge in onStdoutChunk. */
 export async function runSubprocessToExit(options: SpawnSubprocessOptions): Promise<{
   info: SubprocessExitInfo;
   message: string;

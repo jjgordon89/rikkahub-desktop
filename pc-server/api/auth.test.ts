@@ -1,18 +1,18 @@
-// api/auth.test.ts — Web 访问鉴权(P1 设置页内置密码)行为锁
+// api/auth.test.ts — Web access auth (P1 built-in Settings password) behavior lock
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
 import { handleAuthTokenRequest, handleSetWebPassword, handleWebAuthStatus, isWebAuthAuthorized, stripAuthSecrets, webAuthEnabled } from "./auth";
 import { flushSaveState, setState, state } from "../persistence/json-store";
 import type { State } from "../foundation/types";
 
-// 测试进程无 --password/RIKKAHHUB_PASSWORD → cliPassword=null,密码源只剩 settings.webPasswordHash。
-// 测试进程没跑 loadState,注入最小 state(对齐 sse-broadcast.test.ts 惯例),每个用例前重置密码字段。
+// Test process has no --password/RIKKAHHUB_PASSWORD -> cliPassword=null, so only settings.webPasswordHash is active.
+// Test process does not run loadState; seed minimal state (like sse-broadcast.test.ts) and reset password before each test.
 const priorState = state;
 beforeAll(() => setState({ settings: { webPasswordHash: undefined, webServerJwtEnabled: false } } as unknown as State));
 afterAll(async () => {
-  // handleSetWebPassword → updateSettings → saveState 是 fire-and-forget:先 drain 在途落盘
-  // 再复位——若先把 state 复位回 undefined,尾随写读 state.appliedMigrations 即抛 TypeError
-  // (Linux CI #22 曾因此产生 1 个 unhandled error,本地时序碰巧不触发)。
+  // handleSetWebPassword -> updateSettings -> saveState is fire-and-forget: drain in-flight writes
+  // before resetting — resetting state to undefined first causes trailing writes to throw TypeError on state.appliedMigrations
+  // (caused 1 unhandled error on Linux CI #22, masked locally by timing).
   await flushSaveState();
   setState(priorState);
 });
@@ -38,20 +38,20 @@ async function tokenFor(password: string): Promise<string | null> {
 
 beforeEach(() => resetPassword());
 
-describe("web 鉴权开关", () => {
-  test("未设密码 → 未启用,/api 全放行", () => {
+describe("web auth toggle", () => {
+  test("no password set -> disabled, all /api allowed", () => {
     expect(webAuthEnabled()).toBe(false);
     const req = new Request("http://localhost/api/conversations");
     expect(isWebAuthAuthorized(req, new URL(req.url))).toBe(true);
   });
 
-  test("设置页设密码 → 启用,/api 无 token 拒绝", async () => {
+  test("password set in Settings -> enabled, /api without token rejected", async () => {
     const res = await handleSetWebPassword(postJson("settings/web-password", { newPassword: "s3cret" }));
     expect(res.status).toBe(200);
     expect(webAuthEnabled()).toBe(true);
     expect(state.settings.webServerJwtEnabled).toBe(true);
     expect(typeof state.settings.webPasswordHash).toBe("string");
-    // 存的绝不是明文
+    // Never stored in plaintext
     expect(state.settings.webPasswordHash).not.toContain("s3cret");
 
     const req = new Request("http://localhost/api/conversations");
@@ -59,8 +59,8 @@ describe("web 鉴权开关", () => {
   });
 });
 
-describe("token 签发与校验", () => {
-  test("正确密码换 token → 携 token 的 /api 放行", async () => {
+describe("token issuance and verification", () => {
+  test("correct password exchanges for token -> /api with token allowed", async () => {
     await handleSetWebPassword(postJson("settings/web-password", { newPassword: "pw" }));
     const token = await tokenFor("pw");
     expect(token).toBeTruthy();
@@ -68,47 +68,47 @@ describe("token 签发与校验", () => {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(isWebAuthAuthorized(req, new URL(req.url))).toBe(true);
-    // access_token query 形态(<img>/WebSocket 用)
+    // access_token query param form (for <img>/WebSocket)
     const q = new Request(`http://localhost/api/files/1?access_token=${token}`);
     expect(isWebAuthAuthorized(q, new URL(q.url))).toBe(true);
   });
 
-  test("错误密码 → 401,换不到 token", async () => {
+  test("wrong password -> 401, no token issued", async () => {
     await handleSetWebPassword(postJson("settings/web-password", { newPassword: "pw" }));
     expect(await tokenFor("wrong")).toBeNull();
   });
 });
 
-describe("设置端点鉴权(防未授权改/锁死)", () => {
-  test("首设(无密码)放行;已设后无/错 currentPassword 拒绝改密", async () => {
-    // 首设放行
+describe("settings endpoint auth (prevent unauthorized change/lockout)", () => {
+  test("initial set (no password) allowed; changing without/wrong currentPassword rejected", async () => {
+    // Initial set allowed
     expect((await handleSetWebPassword(postJson("settings/web-password", { newPassword: "a" }))).status).toBe(200);
-    // 已设:缺 currentPassword → 401
+    // Already set: missing currentPassword -> 401
     expect((await handleSetWebPassword(postJson("settings/web-password", { newPassword: "b" }))).status).toBe(401);
-    // 已设:错 currentPassword → 401
+    // Already set: wrong currentPassword -> 401
     expect(
       (await handleSetWebPassword(postJson("settings/web-password", { currentPassword: "nope", newPassword: "b" }))).status,
     ).toBe(401);
-    // 已设:对 currentPassword → 200
+    // Already set: correct currentPassword -> 200
     expect(
       (await handleSetWebPassword(postJson("settings/web-password", { currentPassword: "a", newPassword: "b" }))).status,
     ).toBe(200);
   });
 });
 
-describe("改/清密码令旧 token 失效", () => {
-  test("改密码后旧 token 失效、新密码可用", async () => {
+describe("changing/clearing password invalidates old tokens", () => {
+  test("after password change, old token is invalid and new password works", async () => {
     await handleSetWebPassword(postJson("settings/web-password", { newPassword: "old" }));
     const oldToken = await tokenFor("old");
     expect(oldToken).toBeTruthy();
-    // 改密
+    // Change password
     await handleSetWebPassword(postJson("settings/web-password", { currentPassword: "old", newPassword: "new" }));
     const req = new Request("http://localhost/api/conversations", { headers: { authorization: `Bearer ${oldToken}` } });
     expect(isWebAuthAuthorized(req, new URL(req.url))).toBe(false);
     expect(await tokenFor("new")).toBeTruthy();
   });
 
-  test("清密码(newPassword 空串)→ 恢复无鉴权", async () => {
+  test("clearing password (empty newPassword) -> restores open access", async () => {
     await handleSetWebPassword(postJson("settings/web-password", { newPassword: "x" }));
     expect(webAuthEnabled()).toBe(true);
     const res = await handleSetWebPassword(postJson("settings/web-password", { currentPassword: "x", newPassword: "" }));
@@ -120,8 +120,8 @@ describe("改/清密码令旧 token 失效", () => {
   });
 });
 
-describe("web-auth/status(敏感边界:绝不泄露哈希)", () => {
-  test("只回布尔,响应体不含哈希/明文", async () => {
+describe("web-auth/status (sensitive boundary: never leak hash)", () => {
+  test("returns booleans only; body contains neither hash nor plaintext", async () => {
     let body = (await (await handleWebAuthStatus()).json()) as Record<string, unknown>;
     expect(body).toEqual({ enabled: false, configured: false, lockedByDeployment: false });
 
@@ -130,26 +130,26 @@ describe("web-auth/status(敏感边界:绝不泄露哈希)", () => {
     body = (await res.json()) as Record<string, unknown>;
     expect(body.enabled).toBe(true);
     expect(body.configured).toBe(true);
-    // 状态端点只回布尔:响应文本里不出现哈希或明文
+    // Status endpoint returns booleans only: no hash or plaintext in response text
     const text = JSON.stringify(body);
     expect(text).not.toContain("s3cret");
     expect(text).not.toContain(String(state.settings.webPasswordHash));
   });
 
-  test("stripAuthSecrets 剥掉 webPasswordHash(settings GET/SSE 暴露面纪律)", async () => {
+  test("stripAuthSecrets strips webPasswordHash (settings GET/SSE exposure rule)", async () => {
     await handleSetWebPassword(postJson("settings/web-password", { newPassword: "s3cret" }));
-    // 原始 state.settings 含哈希(备份/持久化面)…
+    // Original state.settings keeps hash (backup/persistence)...
     expect(typeof state.settings.webPasswordHash).toBe("string");
-    // …但下发前端的副本被剥掉,且不改原对象
+    // ...while the frontend copy strips it without mutating the original
     const sanitized = stripAuthSecrets(state.settings) as unknown as Record<string, unknown>;
     expect("webPasswordHash" in sanitized).toBe(false);
-    expect(typeof state.settings.webPasswordHash).toBe("string"); // 原对象仍在
-    expect(sanitized.webServerJwtEnabled).toBe(true); // 其余字段不动
+    expect(typeof state.settings.webPasswordHash).toBe("string"); // Original still intact
+    expect(sanitized.webServerJwtEnabled).toBe(true); // Other fields untouched
   });
 
-  test("stripAuthSecrets 剥 OAuth 凭证为 oauthStatus 安全视图(refresh token 永不下发)", () => {
-    // 订阅供应商(方案 §3):oauth.credential 含长效 refresh token,「值单向进不出」。
-    // 前端只见登录态/账号/过期,不见 token 本身。
+  test("stripAuthSecrets strips OAuth credentials into safe oauthStatus view (refresh token never sent)", () => {
+    // Subscription providers (spec §3): oauth.credential holds long-lived refresh token (write-only).
+    // Frontend only sees sign-in state/account/expiry, never the token itself.
     const settings = {
       providers: [
         {
@@ -161,12 +161,12 @@ describe("web-auth/status(敏感边界:绝不泄露哈希)", () => {
             credential: { type: "oauth", access: "acc-secret", refresh: "ref-secret", expires: 9999999999000, accountId: "acct_123" },
           },
         },
-        { id: "p-plain", apiKey: "sk-x" }, // 无 oauth 行 → 不动
+        { id: "p-plain", apiKey: "sk-x" }, // Row without oauth -> unchanged
       ],
     };
     const sanitized = stripAuthSecrets(settings) as any;
     const codex = sanitized.providers.find((p: any) => p.id === "p-codex");
-    // oauth 凭证整个被剥,替换为安全视图
+    // OAuth credentials stripped and replaced with safe view
     expect(codex.oauth).toBeUndefined();
     expect(codex.oauthStatus).toEqual({
       signedIn: true,
@@ -176,27 +176,27 @@ describe("web-auth/status(敏感边界:绝不泄露哈希)", () => {
       accountId: "acct_123",
       chatCapable: true,
     });
-    // 响应文本里绝不出现 access/refresh token
+    // Access/refresh tokens never appear in response text
     const text = JSON.stringify(sanitized);
     expect(text).not.toContain("acc-secret");
     expect(text).not.toContain("ref-secret");
-    // 无 oauth 的供应商行原样保留
+    // Provider rows without oauth preserved verbatim
     expect(sanitized.providers.find((p: any) => p.id === "p-plain")).toEqual({ id: "p-plain", apiKey: "sk-x" });
-    // 原对象不被改
+    // Original object not mutated
     expect((settings.providers[0] as any).oauth.credential.refresh).toBe("ref-secret");
   });
 
-  test("stripAuthSecrets 保留未登录订阅供应商的 authMode(无 oauth 行时不隐藏)", () => {
-    // 预置订阅供应商未登录时 authMode:"oauth" 但无 oauth 行——若把 authMode 也剥了,
-    // 前端就认不出这是订阅供应商,登录卡片/「订阅」徽章会消失。未登录也发安全视图
-    // (signedIn:false + flow/chatCapable):登录卡要在首登前挂「仅工作区/合规」提示。
-    // 预置 UUID 反查得到 flow;Claude 订阅的 chatCapable:false 是登录卡提示与选择器
-    // 过滤的依据。非预置 id(异常行)flow 给空串、按可对话处理。
+  test("stripAuthSecrets preserves authMode for signed-out subscription providers", () => {
+    // Preset subscription providers have authMode:"oauth" with no oauth row when signed out — stripping authMode
+    // would hide the sign-in card and Subscription badge. Also emit a safe view when signed out
+    // (signedIn:false + flow/chatCapable) so the card can show workspace-only/compliance notices before sign-in.
+    // Preset UUID resolves flow; Claude subscription's chatCapable:false drives card notices and picker
+    // filtering. Non-preset ids get empty flow and default to chat-capable.
     const settings = {
       providers: [
-        { id: "p-kimi", authMode: "oauth", name: "Kimi Code" }, // 无 oauth 行、非预置 UUID
-        { id: "d4f86913-80d5-45e4-84ea-3e652ac63cda", authMode: "oauth", name: "Claude" }, // Claude 订阅预置,未登录
-        { id: "98d0557b-0700-41e5-b1d6-ee875a53ae5a", authMode: "oauth", name: "ChatGPT" }, // Codex 预置,未登录
+        { id: "p-kimi", authMode: "oauth", name: "Kimi Code" }, // No oauth row, non-preset UUID
+        { id: "d4f86913-80d5-45e4-84ea-3e652ac63cda", authMode: "oauth", name: "Claude" }, // Claude subscription preset, signed out
+        { id: "98d0557b-0700-41e5-b1d6-ee875a53ae5a", authMode: "oauth", name: "ChatGPT" }, // Codex preset, signed out
       ],
     };
     const sanitized = stripAuthSecrets(settings) as any;
@@ -207,23 +207,23 @@ describe("web-auth/status(敏感边界:绝不泄露哈希)", () => {
     expect(sanitized.providers[2].oauthStatus).toEqual({ signedIn: false, flow: "openai-codex", chatCapable: true });
   });
 
-  test("stripAuthSecrets 丢弃 state 里残留的 oauthStatus,只按 oauth 现算(登出后卡片不得仍显示已登录)", () => {
-    // 旧版 settings/provider POST 把前端回传的派生视图落进了 state。登出剥掉 oauth 后,
-    // 若 stripAuthSecrets 原样透传残留的 oauthStatus,前端会永远看到 signedIn:true。
+  test("stripAuthSecrets drops stale oauthStatus in state and recomputes from oauth", () => {
+    // Legacy settings/provider POST persisted derived views from frontend. After sign-out strips oauth,
+    // passing stale oauthStatus through would leave frontend stuck on signedIn:true.
     const settings = {
       providers: [
-        { id: "p-kimi", authMode: "oauth", oauthStatus: { signedIn: true, flow: "kimi-coding", signedInAt: 1 } }, // 已登出但视图残留
+        { id: "p-kimi", authMode: "oauth", oauthStatus: { signedIn: true, flow: "kimi-coding", signedInAt: 1 } }, // Signed out with stale view
         {
           id: "p-codex",
           authMode: "oauth",
-          oauthStatus: { signedIn: true, flow: "openai-codex", signedInAt: 1, accountId: "stale" }, // 残留的旧视图
+          oauthStatus: { signedIn: true, flow: "openai-codex", signedInAt: 1, accountId: "stale" }, // Stale legacy view
           oauth: { flow: "openai-codex", signedInAt: 2, credential: { type: "oauth", access: "a", refresh: "r", expires: 3 } },
         },
       ],
     };
     const sanitized = stripAuthSecrets(settings) as any;
     expect(sanitized.providers[0].oauthStatus).toEqual({ signedIn: false, flow: "", chatCapable: true });
-    // 有 oauth 行时以 oauth 现算,残留视图的字段(accountId:"stale")不得渗出。
+    // When oauth is present, recompute from oauth so stale fields (accountId:"stale") never leak.
     expect(sanitized.providers[1].oauthStatus).toEqual({ signedIn: true, flow: "openai-codex", signedInAt: 2, expiresAt: 3, accountId: undefined, chatCapable: true });
   });
 });

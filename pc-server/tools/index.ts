@@ -1,5 +1,5 @@
-// tools/index.ts — 工具模块公共入口
-// 纪律：只 re-export，不引入新的运行时逻辑。
+// tools/index.ts — Public entry point for tools module
+// Rule: re-export only; do not introduce new runtime logic.
 
 export * from "./approval";
 export * from "./format";

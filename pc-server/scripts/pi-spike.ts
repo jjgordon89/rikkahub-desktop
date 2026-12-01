@@ -1,13 +1,11 @@
-// P0→P2 冒烟脚本(P7 更新为统一会话数据):验证 vendored pi 引擎经我们的完整链路可用:
-// 我们的 provider 配置 → model-bridge 映射(P1) → runner 驱动会话(P7:DB 历史灌注进
-// inMemory SessionManager + 事件桥) → GenerationEvent → 生产同款应用器写 Message.parts。
-// 假模型 = 本地 http mock(test-utils/fake-openai-sse,SSE 格式抄 pi 自家测试)。
-// 运行: cd pc-server && bun scripts/pi-spike.ts
+// P0->P2 smoke script (updated for P7 unified conversation data): verifies vendored pi engine
+// end-to-end (provider config -> model-bridge -> runner -> event-bridge -> GenerationEvent -> Message.parts).
+// Run: cd pc-server && bun scripts/pi-spike.ts
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// 数据目录沙箱必须在任何业务模块 import 之前钉死(paths.ts 首次 import 即固化)。
+// Pin sandbox data dir before importing business modules (paths.ts locks on first import).
 const spikeDataDir = mkdtempSync(join(tmpdir(), "pi-spike-data-"));
 process.env.RIKKAHUB_PC_DATA_DIR = spikeDataDir;
 
@@ -36,7 +34,7 @@ async function main(): Promise<void> {
 		});
 		const ourModel = model("fake-model", "Spike Fake Model");
 
-		// 我们会话模型里的一轮生成目标(生产由 generateAnswer 构造,冒烟自构同形)。
+		// Generation target for one turn (mirrors generateAnswer).
 		const assistantMessage = message("ASSISTANT", [], ourModel.id);
 		assistantMessage.parts = [{ type: "loading", label: "正在生成回复" }];
 		const node = { id: "spike-node", messages: [assistantMessage], selectIndex: 0 };
@@ -66,15 +64,14 @@ async function main(): Promise<void> {
 		console.log("[pi-spike] turn1 parts:", JSON.stringify(assistantMessage.parts));
 		console.log("[pi-spike] turn1 usage:", JSON.stringify(assistantMessage.usage));
 
-		if (first.text !== FAKE_REPLY) throw new Error("turn1 文本未闭环");
-		if (first.capturedCompactions.length) throw new Error("turn1 不应产生压缩记录");
+		if (first.text !== FAKE_REPLY) throw new Error("turn1 text mismatch");
+		if (first.capturedCompactions.length) throw new Error("turn1 should not produce compaction records");
 		const textPart = assistantMessage.parts.find((part) => part.type === "text");
-		if (!textPart || (textPart as { text?: string }).text !== FAKE_REPLY) throw new Error("part 序列未写入正文");
-		if (assistantMessage.parts.some((part) => part.type === "loading")) throw new Error("loading 占位未被剥离");
-		if (!assistantMessage.usage) throw new Error("usage 未合并");
+		if (!textPart || (textPart as { text?: string }).text !== FAKE_REPLY) throw new Error("text part not written");
+		if (assistantMessage.parts.some((part) => part.type === "loading")) throw new Error("loading placeholder not stripped");
+		if (!assistantMessage.usage) throw new Error("usage not merged");
 
-		// 第二轮:P7 语义——上一轮问答作为 history 灌注(生产侧由 generateAnswer 从
-		// 选中路径构建),灌注的历史必须回放给上游(DB 单一事实源的硬证据)。
+		// Turn 2 (P7): hydrate turn 1 Q&A as history and verify it is replayed upstream.
 		const user1 = message("USER", [{ type: "text", text: "Say hello" }]);
 		const asst1 = message("ASSISTANT", [{ type: "text", text: FAKE_REPLY }]);
 		const second = await runPiGeneration({
@@ -90,10 +87,10 @@ async function main(): Promise<void> {
 		const secondRequest = server.requests[1] as { messages?: unknown[] };
 		const replay = JSON.stringify(secondRequest?.messages ?? []);
 		if (!replay.includes(FAKE_REPLY) || !replay.includes("Say hello") || !replay.includes("And again")) {
-			throw new Error("turn2 上游请求未携带灌注的第一轮上下文");
+			throw new Error("turn2 upstream request missing hydrated turn 1 context");
 		}
 
-		console.log("[pi-spike] PASS: 配置→映射→runner(P7 历史灌注)→事件桥→应用器→parts 全链路闭环 + DB 历史回放");
+		console.log("[pi-spike] PASS: config -> bridge -> runner (P7 history hydration) -> event-bridge -> parts + DB history replay");
 	} finally {
 		await server.close();
 		rmSync(spikeDataDir, { recursive: true, force: true });

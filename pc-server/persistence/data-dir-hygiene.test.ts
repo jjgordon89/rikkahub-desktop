@@ -1,6 +1,6 @@
-// 全面审查 R1-13 回归测试:数据目录卫生三类清扫。
-// 安全红线:corrupt 隔离每族必须保住最新一份(唯一取证副本);updates/ 只删版本可解析
-// 且 ≤ 当前版本的项;pre-memory-split.bak 只在"迁移标记已写 + 超龄"双条件下退役。
+// Full audit R1-13 regression test: three categories of data-dir hygiene sweeps.
+// Safety rules: keep newest corrupt quarantine per family (forensic copy); updates/ only deletes
+// parseable versions <= current; pre-memory-split.bak retires only when migration marker exists AND aged out.
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,20 +14,20 @@ function freshDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-describe("sweepCorruptQuarantineIn(损坏隔离:同族保最新,其余超龄清)", () => {
-  test("最新一份无论多老都保留;更旧的超龄即删;非 corrupt 文件不碰", () => {
+describe("sweepCorruptQuarantineIn (keep newest per family, sweep aged)", () => {
+  test("keeps newest regardless of age; deletes older aged files; leaves non-corrupt untouched", () => {
     const dir = freshDir("rikka-corrupt-");
     writeFileSync(join(dir, "rikka_hub.db.corrupt-100"), "old");
     writeFileSync(join(dir, "rikka_hub.db.corrupt-200"), "newer");
     writeFileSync(join(dir, "rikka_hub.db"), "live");
-    // 用未来时钟模拟两份都已超龄
+    // Use future clock to simulate both files aged out
     const removed = sweepCorruptQuarantineIn(dir, 30 * DAY_MS, Date.now() + 60 * DAY_MS);
     expect(removed).toEqual(["rikka_hub.db.corrupt-100"]);
     expect(existsSync(join(dir, "rikka_hub.db.corrupt-200"))).toBe(true);
     expect(existsSync(join(dir, "rikka_hub.db"))).toBe(true);
   });
 
-  test("未超龄的旧副本保留(30 天取证窗口)", () => {
+  test("keeps older copies within 30-day forensic window", () => {
     const dir = freshDir("rikka-corrupt-");
     writeFileSync(join(dir, "global_memory.json.corrupt-1"), "a");
     writeFileSync(join(dir, "global_memory.json.corrupt-2"), "b");
@@ -35,13 +35,13 @@ describe("sweepCorruptQuarantineIn(损坏隔离:同族保最新,其余超龄清)
   });
 });
 
-describe("sweepStaleInstallersIn(过时安装包:≤ 当前版本即删,解析不出版本保留)", () => {
-  test("旧版/同版安装包与解压目录删,新版与不可解析项保留", () => {
+describe("sweepStaleInstallersIn (delete <= current version, keep unparseable)", () => {
+  test("deletes older/same version installers and dirs, keeps newer and unparseable", () => {
     const dir = freshDir("rikka-updates-");
     writeFileSync(join(dir, "Rikkahub_1.4.1_x64-setup.exe"), "old");
     writeFileSync(join(dir, "Rikkahub_1.5.0_x64-setup.exe"), "current");
     writeFileSync(join(dir, "Rikkahub_1.6.0_x64-setup.exe"), "newer");
-    writeFileSync(join(dir, "notes.txt"), "无版本号");
+    writeFileSync(join(dir, "notes.txt"), "no-version");
     mkdirSync(join(dir, "extracted-Rikkahub_1.4.1_x64"));
     writeFileSync(join(dir, "extracted-Rikkahub_1.4.1_x64", "inner.bin"), "x");
 
@@ -51,13 +51,13 @@ describe("sweepStaleInstallersIn(过时安装包:≤ 当前版本即删,解析�
     expect(existsSync(join(dir, "notes.txt"))).toBe(true);
   });
 
-  test("updates/ 不存在 → 空结果不抛错", () => {
-    expect(sweepStaleInstallersIn(join(tmpdir(), "rikka-不存在的目录"), "1.5.0")).toEqual([]);
+  test("missing updates/ dir -> empty result without throwing", () => {
+    expect(sweepStaleInstallersIn(join(tmpdir(), "rikka-nonexistent-dir"), "1.5.0")).toEqual([]);
   });
 });
 
-describe("sweepMemorySplitFossilIn(1.3.2 化石快照:标记已写 + 超龄双条件)", () => {
-  test("迁移未完成或未超龄 → 不动;双条件满足 → 删", () => {
+describe("sweepMemorySplitFossilIn (1.3.2 legacy backup: marker + age)", () => {
+  test("untouched if migration incomplete or not aged; deleted when both hold", () => {
     const dir = freshDir("rikka-fossil-");
     const bak = join(dir, "state.json.pre-memory-split.bak");
     writeFileSync(bak, "fossil");
@@ -70,7 +70,7 @@ describe("sweepMemorySplitFossilIn(1.3.2 化石快照:标记已写 + 超龄双�
     expect(existsSync(bak)).toBe(false);
   });
 
-  test("pre-sqlite.bak 绝不在清扫范围内(恢复链兜底)", () => {
+  test("never sweeps pre-sqlite.bak (recovery fallback)", () => {
     const dir = freshDir("rikka-fossil-");
     writeFileSync(join(dir, "state.json.pre-sqlite.bak"), "load-bearing");
     sweepMemorySplitFossilIn(dir, true, 30 * DAY_MS, Date.now() + 365 * DAY_MS);

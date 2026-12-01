@@ -1,10 +1,10 @@
-// pi-engine/event-bridge.test.ts — 事件桥契约测试(P2,升级 pi 的回归门)
+// pi-engine/event-bridge.test.ts — Event bridge contract tests (P2, pi upgrade regression gate)
 //
-// 两层锁定:
-// 1) 纯映射:pi 事件样本 → 期望 GenerationEvent 序列(样本按 vendored pi 的类型构造,
-//    pi 升级若改事件形状,本文件直接编译失败——与桥内 never 穷举门互为表里);
-// 2) 落地回放:样本流经桥 + 共享应用器(conversations/generation-apply,生产同款)写到
-//    真实 Message,断言最终 part 序列(方案 §六 P2-4 "pi 事件样本→期望 part 序列")。
+// Two-layer lock:
+// 1) Pure mapping: pi event samples -> expected GenerationEvent sequence (typed against vendored pi,
+//    so pi upgrades changing event shapes fail to compile, complementing the bridge's never exhaustiveness);
+// 2) Replay: samples flow through bridge + shared applier (conversations/generation-apply) into a
+//    real Message, asserting the final part sequence (plan §6 P2-4).
 
 import { describe, expect, test } from "bun:test";
 
@@ -17,7 +17,7 @@ import { message } from "../foundation/utils";
 import { clearAppErrors, recentAppErrors } from "../observability/app-errors";
 import { createPiEventBridge, mapPiToolContent, mapPiUsage } from "./event-bridge";
 
-// ----- pi 事件样本工厂(形状由 vendored pi 类型编译期锁定)-----
+// ----- pi event sample factories (shapes locked at compile time by vendored pi types) -----
 
 function usage(partial: Partial<Usage> = {}): Usage {
   return {
@@ -53,20 +53,20 @@ function update(partial: AssistantMessage, ev: AssistantMessageEvent): AgentSess
   return { type: "message_update", message: partial, assistantMessageEvent: ev };
 }
 
-// ----- 1) 纯映射 -----
+// ----- 1) Pure mapping -----
 
-describe("pi 事件桥:纯映射", () => {
-  test("文本增量 → text_delta;思维链增量 → reasoning_delta;空增量丢弃", () => {
+describe("pi event bridge: pure mapping", () => {
+  test("text delta -> text_delta; thinking delta -> reasoning_delta; empty deltas dropped", () => {
     const bridge = createPiEventBridge();
     const partial = assistantMessage([{ type: "text", text: "He" }], { stopReason: "pending" });
     expect(bridge.handle(update(partial, { type: "text_delta", contentIndex: 0, delta: "He", partial })))
       .toEqual([{ kind: "text_delta", text: "He" }]);
-    expect(bridge.handle(update(partial, { type: "thinking_delta", contentIndex: 0, delta: "推理", partial })))
-      .toEqual([{ kind: "reasoning_delta", text: "推理" }]);
+    expect(bridge.handle(update(partial, { type: "thinking_delta", contentIndex: 0, delta: "reasoning", partial })))
+      .toEqual([{ kind: "reasoning_delta", text: "reasoning" }]);
     expect(bridge.handle(update(partial, { type: "text_delta", contentIndex: 0, delta: "", partial }))).toEqual([]);
   });
 
-  test("流式工具调用:id/name 齐备即建卡,参数增量累计,终局以解析后参数幂等收口", () => {
+  test("streaming tool call: creates card once id/name ready, accumulates arg deltas, settles idempotently", () => {
     const bridge = createPiEventBridge();
     const call = toolCall("call-1", "read", {});
     const partial = assistantMessage([call], { stopReason: "pending" });
@@ -90,7 +90,7 @@ describe("pi 事件桥:纯映射", () => {
       ]);
   });
 
-  test("流式工具块 id 未知时不建空卡,终局兜底建卡", () => {
+  test("streaming tool block with unknown id skips empty card and falls back on end", () => {
     const bridge = createPiEventBridge();
     const pending = toolCall("", "", {});
     const partial = assistantMessage([pending], { stopReason: "pending" });
@@ -109,7 +109,7 @@ describe("pi 事件桥:纯映射", () => {
     ]);
   });
 
-  test("工具执行生命周期:start 幂等建卡,update 全量快照回写,end 终局回写", () => {
+  test("tool execution lifecycle: idempotent start, full snapshot update, terminal end", () => {
     const bridge = createPiEventBridge();
     expect(bridge.handle({ type: "tool_execution_start", toolCallId: "call-2", toolName: "read", args: { path: "b" } }))
       .toEqual([
@@ -123,7 +123,7 @@ describe("pi 事件桥:纯映射", () => {
         args: { path: "b" },
         partialResult: { content: [{ type: "text", text: "partial" }], details: undefined },
       }),
-      // issue #59:partial 快照带 final:false(应用器据此不落每工具计时终点)。
+      // issue #59: partial snapshot carries final:false (applier does not record tool end timestamp).
     ).toEqual([{ kind: "tool_result", toolCallId: "call-2", output: [{ type: "text", text: "partial" }], final: false }]);
     expect(
       bridge.handle({
@@ -136,7 +136,7 @@ describe("pi 事件桥:纯映射", () => {
     ).toEqual([{ kind: "tool_result", toolCallId: "call-2", output: [{ type: "text", text: "done" }] }]);
   });
 
-  test("工具失败 → 历史契约 {error} 载荷", () => {
+  test("tool failure -> legacy contract {error} payload", () => {
     const bridge = createPiEventBridge();
     bridge.handle({ type: "tool_execution_start", toolCallId: "call-3", toolName: "bash", args: {} });
     expect(
@@ -150,7 +150,7 @@ describe("pi 事件桥:纯映射", () => {
     ).toEqual([{ kind: "tool_result", toolCallId: "call-3", output: [{ error: "boom" }] }]);
   });
 
-  test("details.app.output 优先于 content:通用工具结构化输出(含图)忠实还原+来源标记", () => {
+  test("details.app.output takes precedence over content: preserves structured output (incl. images) + source tag", () => {
     const bridge = createPiEventBridge();
     bridge.handle({ type: "tool_execution_start", toolCallId: "call-app", toolName: "search_web", args: {} });
     const appOutput: ToolOutputEntry[] = [
@@ -169,8 +169,8 @@ describe("pi 事件桥:纯映射", () => {
       {
         kind: "tool_result",
         toolCallId: "call-app",
-        // P7:app 通道首条目打 pi:{src:"app"} 来源标记(DB→pi 重建时选 openAiToolOutput
-        // 再计算通道),其余条目原样;UI 渲染忽略未知 metadata,契约不受影响。
+        // P7: first item in app channel carries pi:{src:"app"} metadata (used during DB->pi rebuild);
+        // remaining items untouched; UI ignores unknown metadata.
         output: [
           { type: "text", text: "1. Result", metadata: { pi: { src: "app" } } },
           { type: "image", url: "/api/files/img-1.png" },
@@ -179,22 +179,22 @@ describe("pi 事件桥:纯映射", () => {
     ]);
   });
 
-  test("bash_execution_update:显式 id 累加;无 id 归唯一在执行工具;歧义/未建卡丢弃", () => {
+  test("bash_execution_update: explicit id accumulates; no id routes to sole active tool; ambiguous/untracked dropped", () => {
     const bridge = createPiEventBridge();
-    // 未建卡:丢弃(会话级 "!" bash 不属于任何工具卡)
+    // Untracked: dropped (session-level "!" bash belongs to no tool card)
     expect(bridge.handle({ type: "bash_execution_update", id: "nobody", delta: "x" })).toEqual([]);
     bridge.handle({ type: "tool_execution_start", toolCallId: "call-4", toolName: "bash", args: {} });
     expect(bridge.handle({ type: "bash_execution_update", id: "call-4", delta: "line1\n" }))
       .toEqual([{ kind: "tool_result", toolCallId: "call-4", output: [{ type: "text", text: "line1\n" }], final: false }]);
-    // 无 id:唯一在执行 → 归它,输出累计
+    // No id: sole active tool -> routed to it, output accumulated
     expect(bridge.handle({ type: "bash_execution_update", delta: "line2" }))
       .toEqual([{ kind: "tool_result", toolCallId: "call-4", output: [{ type: "text", text: "line1\nline2" }], final: false }]);
-    // 第二个工具开始执行 → 无 id 归属歧义,丢弃
+    // Second tool starts -> ambiguous without id, dropped
     bridge.handle({ type: "tool_execution_start", toolCallId: "call-5", toolName: "read", args: {} });
     expect(bridge.handle({ type: "bash_execution_update", delta: "?" })).toEqual([]);
   });
 
-  test("bash 增量通道让位于 partial-result 通道(防双写)", () => {
+  test("bash delta channel yields to partial-result channel (prevents double writes)", () => {
     const bridge = createPiEventBridge();
     bridge.handle({ type: "tool_execution_start", toolCallId: "call-6", toolName: "bash", args: {} });
     bridge.handle({
@@ -207,9 +207,9 @@ describe("pi 事件桥:纯映射", () => {
     expect(bridge.handle({ type: "bash_execution_update", id: "call-6", delta: "raw" })).toEqual([]);
   });
 
-  test("message_end(assistant) → engine_fidelity(先) + usage 映射 + 终局文本/停止原因进 outcome", () => {
+  test("message_end(assistant) -> engine_fidelity first + usage mapping + final text/stopReason in outcome", () => {
     const bridge = createPiEventBridge();
-    const final = assistantMessage([{ type: "text", text: "答案" }], {
+    const final = assistantMessage([{ type: "text", text: "answer" }], {
       usage: usage({ input: 100, output: 20, cacheRead: 60, cacheWrite: 10, totalTokens: 190 }),
     });
     expect(bridge.handle({ type: "message_end", message: final })).toEqual([
@@ -220,24 +220,24 @@ describe("pi 事件桥:纯映射", () => {
           api: "openai-completions",
           provider: "test-provider",
           model: "test-model",
-          blocks: [{ type: "text", len: 2 }],
+          blocks: [{ type: "text", len: 6 }],
         },
       },
       { kind: "usage", usage: { promptTokens: 170, completionTokens: 20, totalTokens: 190, cachedTokens: 60 } },
     ]);
     const outcome = bridge.outcome();
-    expect(outcome.text).toBe("答案");
+    expect(outcome.text).toBe("answer");
     expect(outcome.stopReason).toBe("stop");
     expect(outcome.errorMessage).toBeNull();
   });
 
-  test("engine_fidelity(P7):块结构/签名/redacted 逐块捕获,消息序号跨 message_end 递增", () => {
+  test("engine_fidelity (P7): captures block structure/signatures/redacted per block, increments seq across message_end", () => {
     const bridge = createPiEventBridge();
     const first = bridge.handle({
       type: "message_end",
       message: assistantMessage(
         [
-          { type: "thinking", thinking: "推理", thinkingSignature: "sig-1" },
+          { type: "thinking", thinking: "reasoning", thinkingSignature: "sig-1" },
           { type: "thinking", thinking: "", thinkingSignature: "enc-payload", redacted: true },
           toolCall("call-f", "bash", { command: "ls" }),
         ],
@@ -252,7 +252,7 @@ describe("pi 事件桥:纯映射", () => {
         provider: "test-provider",
         model: "test-model",
         blocks: [
-          { type: "thinking", len: 2, sig: "sig-1" },
+          { type: "thinking", len: 9, sig: "sig-1" },
           { type: "thinking", len: 0, sig: "enc-payload", redacted: true },
           { type: "toolCall", toolCallId: "call-f" },
         ],
@@ -260,7 +260,7 @@ describe("pi 事件桥:纯映射", () => {
     });
     const second = bridge.handle({
       type: "message_end",
-      message: assistantMessage([{ type: "text", text: "完成" }]),
+      message: assistantMessage([{ type: "text", text: "done" }]),
     });
     expect(second[0]).toEqual({
       kind: "engine_fidelity",
@@ -269,12 +269,12 @@ describe("pi 事件桥:纯映射", () => {
         api: "openai-completions",
         provider: "test-provider",
         model: "test-model",
-        blocks: [{ type: "text", len: 2 }],
+        blocks: [{ type: "text", len: 4 }],
       },
     });
   });
 
-  test("上游失败:stopReason=error 与 errorMessage 进 outcome", () => {
+  test("upstream failure: stopReason=error and errorMessage recorded in outcome", () => {
     const bridge = createPiEventBridge();
     const failed = assistantMessage([], { stopReason: "error", errorMessage: "429 too many requests" });
     bridge.handle({ type: "message_end", message: failed });
@@ -282,7 +282,7 @@ describe("pi 事件桥:纯映射", () => {
     expect(bridge.outcome().errorMessage).toBe("429 too many requests");
   });
 
-  test("生命周期/会话状态事件不产生 part 操作", () => {
+  test("lifecycle/session state events emit no part operations", () => {
     const bridge = createPiEventBridge();
     const silent: AgentSessionEvent[] = [
       { type: "agent_start" },
@@ -300,7 +300,7 @@ describe("pi 事件桥:纯映射", () => {
     for (const event of silent) expect(bridge.handle(event)).toEqual([]);
   });
 
-  test("压缩/自动重试/摘要重试 → engine_status 瞬态状态(P5)", () => {
+  test("compaction/auto-retry/summary-retry -> transient engine_status (P5)", () => {
     const bridge = createPiEventBridge();
     expect(bridge.handle({ type: "compaction_start", reason: "threshold" })).toEqual([
       { kind: "engine_status", status: { busy: true, phase: "compacting", reason: "threshold" } },
@@ -322,28 +322,28 @@ describe("pi 事件桥:纯映射", () => {
     ]);
   });
 
-  test("压缩失败(pi 0.84.2 compaction_end.errorMessage)→ 自动压缩上报;手动/成功/中止不上报", () => {
+  test("compaction failure (pi 0.84.2 compaction_end.errorMessage) -> reports auto compaction; skips manual/success/abort", () => {
     clearAppErrors();
     const bridge = createPiEventBridge();
-    // 自动压缩(threshold/overflow)失败:状态条照常清除,同时把 errorMessage 上报进错误中心
-    // (severity error;用户不知情,压缩没发生=后续可能上下文溢出,必须知道)。
+    // Auto compaction (threshold/overflow) failure: clears status bar and reports errorMessage to error center
+    // (severity error; user must know compaction failed since context may overflow next).
     expect(
       bridge.handle({ type: "compaction_end", reason: "threshold", result: undefined, aborted: false, willRetry: false, errorMessage: "Compaction failed: boom" }),
     ).toEqual([{ kind: "engine_status", status: { busy: false } }]);
     const errs = recentAppErrors();
-    expect(errs.some((e) => e.domain === "pi-engine" && e.severity === "error" && e.message.includes("压缩失败"))).toBe(true);
-    // 手动压缩(manual)失败不上报:HTTP 错误路径已给人话 toast(runner PI_COMPACT_ERROR_TEXT
-    // 映射),再报即同一失败双 toast(内测反馈:/compact 小会话必报"记忆还很小"时弹两条)。
+    expect(errs.some((e) => e.domain === "pi-engine" && e.severity === "error" && e.message.includes("Compaction failed"))).toBe(true);
+    // Manual compaction failure is not reported: HTTP error path already shows a toast (runner PI_COMPACT_ERROR_TEXT);
+    // reporting again would show duplicate toasts.
     clearAppErrors();
     bridge.handle({ type: "compaction_end", reason: "manual", result: undefined, aborted: false, willRetry: false, errorMessage: "Compaction failed: Nothing to compact (session too small)" });
     expect(recentAppErrors().filter((e) => e.domain === "pi-engine")).toHaveLength(0);
-    // 成功(有 result)与中止(aborted,errorMessage 为 undefined)均不上报。
+    // Success (with result) and abort (errorMessage undefined) are not reported.
     bridge.handle({ type: "compaction_end", reason: "manual", result: { summary: "s", firstKeptEntryId: "e", tokensBefore: 1, estimatedTokensAfter: 1, usage: undefined, details: undefined } as never, aborted: false, willRetry: false });
     bridge.handle({ type: "compaction_end", reason: "manual", result: undefined, aborted: true, willRetry: false });
     expect(recentAppErrors().filter((e) => e.domain === "pi-engine")).toHaveLength(0);
   });
 
-  test("mapPiUsage/mapPiToolContent 口径", () => {
+  test("mapPiUsage/mapPiToolContent semantics", () => {
     expect(mapPiUsage(usage({ input: 10, output: 5, cacheRead: 3, cacheWrite: 2, totalTokens: 0 })))
       .toEqual({ promptTokens: 15, completionTokens: 5, totalTokens: 20, cachedTokens: 3 });
     expect(mapPiToolContent([
@@ -356,11 +356,11 @@ describe("pi 事件桥:纯映射", () => {
   });
 });
 
-// ----- 2) 落地回放:事件样本 → 桥 → 共享应用器 → 真实 part 序列 -----
+// ----- 2) Replay: event samples -> bridge -> shared applier -> real part sequence -----
 
 function generationTarget(): { conversation: Conversation; node: MessageNode; msg: Message } {
   const msg = message("ASSISTANT", [], "test-model");
-  msg.parts = [{ type: "loading", label: "正在生成回复" }]; // 生产入口 setMessageLoading 同款占位
+  msg.parts = [{ type: "loading", label: "Generating response" }]; // same placeholder as setMessageLoading
   const node: MessageNode = { id: "node-1", messages: [msg], selectIndex: 0 };
   const conversation: Conversation = {
     id: "conv-1",
@@ -386,15 +386,15 @@ function replay(events: AgentSessionEvent[]): Message {
   return msg;
 }
 
-describe("pi 事件桥:落地回放(生产同款应用器)", () => {
-  test("思维链→工具调用→执行→次轮正文:期望 part 序列 [reasoning(已收口), tool(有输出), text]", () => {
+describe("pi event bridge: replay (production applier)", () => {
+  test("thinking -> tool call -> execution -> next turn text: expects [reasoning (closed), tool (with output), text]", () => {
     const call = toolCall("call-a", "read", {});
     const turn1 = assistantMessage([{ type: "thinking", thinking: "" }, call], { stopReason: "pending" });
     const turn2 = assistantMessage([{ type: "text", text: "" }], { stopReason: "pending" });
     const msg = replay([
       { type: "agent_start" },
       { type: "turn_start" },
-      update(turn1, { type: "thinking_delta", contentIndex: 0, delta: "先看文件", partial: turn1 }),
+      update(turn1, { type: "thinking_delta", contentIndex: 0, delta: "read file first", partial: turn1 }),
       update(turn1, { type: "toolcall_start", contentIndex: 1, partial: turn1 }),
       update(turn1, {
         type: "toolcall_end",
@@ -404,7 +404,7 @@ describe("pi 事件桥:落地回放(生产同款应用器)", () => {
       }),
       {
         type: "message_end",
-        message: assistantMessage([{ type: "thinking", thinking: "先看文件" }, toolCall("call-a", "read", { path: "a.txt" })], {
+        message: assistantMessage([{ type: "thinking", thinking: "read file first" }, toolCall("call-a", "read", { path: "a.txt" })], {
           usage: usage({ input: 10, output: 4, totalTokens: 14 }),
           stopReason: "toolUse",
         }),
@@ -414,15 +414,15 @@ describe("pi 事件桥:落地回放(生产同款应用器)", () => {
         type: "tool_execution_end",
         toolCallId: "call-a",
         toolName: "read",
-        result: { content: [{ type: "text", text: "文件内容" }], details: undefined },
+        result: { content: [{ type: "text", text: "file content" }], details: undefined },
         isError: false,
       },
       { type: "turn_start" },
-      update(turn2, { type: "text_delta", contentIndex: 0, delta: "结论:", partial: turn2 }),
+      update(turn2, { type: "text_delta", contentIndex: 0, delta: "Result:", partial: turn2 }),
       update(turn2, { type: "text_delta", contentIndex: 0, delta: "OK", partial: turn2 }),
       {
         type: "message_end",
-        message: assistantMessage([{ type: "text", text: "结论:OK" }], {
+        message: assistantMessage([{ type: "text", text: "Result:OK" }], {
           usage: usage({ input: 20, output: 6, totalTokens: 26 }),
         }),
       },
@@ -435,20 +435,20 @@ describe("pi 事件桥:落地回放(生产同款应用器)", () => {
       ToolPart,
       Extract<Message["parts"][number], { type: "text" }>,
     ];
-    expect(reasoning.reasoning).toBe("先看文件");
-    expect(reasoning.finishedAt).toBeTruthy(); // 建卡即收口思维链(应用器 finishReasoningParts)
+    expect(reasoning.reasoning).toBe("read file first");
+    expect(reasoning.finishedAt).toBeTruthy(); // tool card closes reasoning (finishReasoningParts)
     expect(tool.toolCallId).toBe("call-a");
     expect(tool.toolName).toBe("read");
     expect(tool.input).toBe('{"path":"a.txt"}');
-    expect(tool.output).toEqual([{ type: "text", text: "文件内容" }]);
+    expect(tool.output).toEqual([{ type: "text", text: "file content" }]);
     expect(tool.approvalState).toEqual({ type: "auto" });
-    expect(text.text).toBe("结论:OK");
-    // loading 占位被首个真实内容剥离
+    expect(text.text).toBe("Result:OK");
+    // loading placeholder stripped by first real content
     expect(msg.parts.some((part) => part.type === "loading")).toBe(false);
-    // usage 按 mergeTokenUsage 合并(两轮,后轮非零值覆盖);P5 统计对齐:应用器统一补
-    // contextLimit 分母(测试环境 models.dev 缓存未加载 → null,前端降级只显示分子)
+    // usage merged via mergeTokenUsage (later non-zero overwrites); P5: applier fills
+    // contextLimit denominator (models.dev cache unloaded in tests -> null)
     expect(msg.usage).toEqual({ promptTokens: 20, completionTokens: 6, totalTokens: 26, cachedTokens: 0, contextLimit: null });
-    // P7 保真注解:两条引擎消息的块结构按序落 annotations(重建分组与签名的依据)
+    // P7 fidelity annotations: block structures of both engine messages recorded in order
     expect(msg.annotations).toEqual([
       {
         type: "pi-fidelity",
@@ -458,16 +458,16 @@ describe("pi 事件桥:落地回放(生产同款应用器)", () => {
         model: "test-model",
         messages: [
           [
-            { type: "thinking", len: 4 },
+            { type: "thinking", len: 15 },
             { type: "toolCall", toolCallId: "call-a" },
           ],
-          [{ type: "text", len: 5 }],
+          [{ type: "text", len: 9 }],
         ],
       },
     ]);
   });
 
-  test("bash 增量输出:tool part 单 text 条目纯前缀增长(SSE 可走 text_delta 快路),终局替换", () => {
+  test("bash incremental output: single text item grows monotonically (SSE text_delta fast path), replaced on end", () => {
     const events: AgentSessionEvent[] = [
       { type: "tool_execution_start", toolCallId: "call-b", toolName: "bash", args: { command: "ls" } },
       { type: "bash_execution_update", id: "call-b", delta: "a.txt\n" },
@@ -485,20 +485,20 @@ describe("pi 事件桥:落地回放(生产同款应用器)", () => {
     expect(tool.output).toEqual([{ type: "text", text: "a.txt\nb.txt\n(exit 0)" }]);
   });
 
-  test("纯文本回答:单 text part,无思维链/工具残留", () => {
+  test("plain text reply: single text part, no reasoning/tool leftovers", () => {
     const partial = assistantMessage([{ type: "text", text: "" }], { stopReason: "pending" });
     const msg = replay([
-      update(partial, { type: "text_delta", contentIndex: 0, delta: "你好", partial }),
+      update(partial, { type: "text_delta", contentIndex: 0, delta: "Hello", partial }),
       update(partial, { type: "text_delta", contentIndex: 0, delta: "!", partial }),
-      { type: "message_end", message: assistantMessage([{ type: "text", text: "你好!" }]) },
+      { type: "message_end", message: assistantMessage([{ type: "text", text: "Hello!" }]) },
     ]);
     expect(msg.parts).toHaveLength(1);
-    expect(msg.parts[0]).toMatchObject({ type: "text", text: "你好!" });
+    expect(msg.parts[0]).toMatchObject({ type: "text", text: "Hello!" });
   });
 });
 
-// 编译期字典完整性:GenerationEvent 的 kind 集合被桥/应用器覆盖(此断言只为
-// 在 GenerationEvent 扩展时提醒同步审视桥的产出面,运行时恒真)。
+// Compile-time dictionary completeness: ensures GenerationEvent kinds are reviewed
+// when GenerationEvent is extended (always true at runtime).
 const _generationKinds: GenerationEvent["kind"][] = [
   "text_delta", "reasoning_delta", "image_delta", "tool_call_created", "tool_input_delta",
   "tool_approval_updated", "tool_result", "usage", "engine_status", "engine_fidelity",

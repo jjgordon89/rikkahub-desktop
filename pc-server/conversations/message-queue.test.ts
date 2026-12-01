@@ -1,7 +1,7 @@
-// conversations/message-queue 行为锁 + queue/* 端点(台账 §1.2 消息发送队列)。
-// 语义锚点:队列只压「待触发的生成」(纯内存态);消息本体在派发时落库。跨引擎统一——
-// 派发只调 generateAnswer,引擎无感。此处锁定状态机的 FIFO/暂停/编辑/快照契约,与端点的
-// 单飞(空闲直发 / 生成中入队)门控;不驱动真实 generateAnswer(那是平价回归测试的职责)。
+// conversations/message-queue behavior lock + queue/* endpoints (ledger §1.2 message send queue).
+// Semantics: queue holds only pending generations (in-memory); messages persist on dispatch.
+// Engine-agnostic via generateAnswer. Locks FIFO/pause/edit/snapshot state machine and
+// single-flight (idle direct send / busy enqueue) gating.
 import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,7 +82,7 @@ function makeConversation(id: string): Conversation {
   } as unknown as Conversation;
 }
 
-/** 轮询等待条件成立(E2E 派发/收尾的确定性同步点;超时即失败信号)。模块级供多个 describe 复用。 */
+/** Poll until predicate holds (deterministic E2E sync point; timeout fails test). */
 async function waitUntil(cond: () => boolean, timeoutMs = 8_000): Promise<void> {
   const start = Date.now();
   while (!cond()) {
@@ -91,12 +91,12 @@ async function waitUntil(cond: () => boolean, timeoutMs = 8_000): Promise<void> 
   }
 }
 
-describe("message-queue 状态机", () => {
-  test("FIFO:入队顺序即出队顺序;队空快照为 null", () => {
+describe("message-queue state machine", () => {
+  test("FIFO: dequeue matches enqueue order; empty snapshot is null", () => {
     const cid = "q-fifo";
     expect(queueSnapshotFor(cid)).toBeNull();
-    const a = enqueueMessage(cid, [{ type: "text", text: "甲" }]);
-    const b = enqueueMessage(cid, [{ type: "text", text: "乙" }]);
+    const a = enqueueMessage(cid, [{ type: "text", text: "A" }]);
+    const b = enqueueMessage(cid, [{ type: "text", text: "B" }]);
     expect(queueLength(cid)).toBe(2);
     expect(shiftNextQueued(cid)?.id).toBe(a.id);
     expect(shiftNextQueued(cid)?.id).toBe(b.id);
@@ -104,87 +104,87 @@ describe("message-queue 状态机", () => {
     expect(queueSnapshotFor(cid)).toBeNull();
   });
 
-  test("入队对 parts 做不可变快照:调用方后续改草稿不污染队列", () => {
+  test("enqueue snapshots parts immutably: mutating caller draft does not pollute queue", () => {
     const cid = "q-snapshot";
-    const parts = [{ type: "text", text: "原文" }] as { type: "text"; text: string }[];
+    const parts = [{ type: "text", text: "original" }] as { type: "text"; text: string }[];
     const item = enqueueMessage(cid, parts);
-    parts[0]!.text = "改过的草稿";
-    expect(shiftNextQueued(cid)?.parts[0]).toMatchObject({ text: "原文" });
+    parts[0]!.text = "mutated draft";
+    expect(shiftNextQueued(cid)?.parts[0]).toMatchObject({ text: "original" });
     expect(item.id).toBeTruthy();
   });
 
-  test("暂停门控:pause 保留全部项,resume 恢复;纯内存语义", () => {
+  test("pause gate: pause keeps all items, resume restores; in-memory semantics", () => {
     const cid = "q-pause";
     enqueueMessage(cid, [{ type: "text", text: "x" }]);
     pauseMessageQueue(cid);
     expect(isQueuePaused(cid)).toBe(true);
-    expect(queueLength(cid)).toBe(1); // 暂停不丢项
+    expect(queueLength(cid)).toBe(1); // pause keeps items
     resumeMessageQueue(cid);
     expect(isQueuePaused(cid)).toBe(false);
   });
 
-  test("编辑只换内容不动 FIFO 位次;移除返回被删项", () => {
+  test("edit updates content without changing FIFO order; remove returns deleted item", () => {
     const cid = "q-edit";
     const a = enqueueMessage(cid, [{ type: "text", text: "1" }]);
     const b = enqueueMessage(cid, [{ type: "text", text: "2" }]);
-    expect(editQueuedMessage(cid, b.id, [{ type: "text", text: "2改" }])).toBe(true);
-    // 位次不变:a 仍在队首。
+    expect(editQueuedMessage(cid, b.id, [{ type: "text", text: "2-edited" }])).toBe(true);
+    // Order unchanged: a is still at head.
     expect(shiftNextQueued(cid)?.id).toBe(a.id);
-    expect(shiftNextQueued(cid)?.parts[0]).toMatchObject({ text: "2改" });
-    // 移除不存在的 id 幂等返回 null。
+    expect(shiftNextQueued(cid)?.parts[0]).toMatchObject({ text: "2-edited" });
+    // Removing a nonexistent id idempotently returns null.
     expect(removeQueuedMessage(cid, "nope")).toBeNull();
     const c = enqueueMessage(cid, [{ type: "text", text: "3" }]);
     expect(removeQueuedMessage(cid, c.id)?.id).toBe(c.id);
     expect(hasQueuedMessages(cid)).toBe(false);
   });
 
-  test("快照派生 preview/hasAttachments:文本截断,纯附件回退占位", () => {
+  test("snapshot derives preview/hasAttachments: trims whitespace, attachment-only fallback", () => {
     const cid = "q-preview";
-    enqueueMessage(cid, [{ type: "text", text: "  多空格\n  归并  " }]);
+    enqueueMessage(cid, [{ type: "text", text: "  multi  \n  spaces  " }]);
     enqueueMessage(cid, [{ type: "image", url: "file://x.png" } as never]);
     const snap = queueSnapshotFor(cid)!;
-    expect(snap.items[0]!.preview).toBe("多空格 归并");
+    expect(snap.items[0]!.preview).toBe("multi spaces");
     expect(snap.items[0]!.hasAttachments).toBe(false);
     expect(snap.items[1]!.preview).toBe("");
     expect(snap.items[1]!.hasAttachments).toBe(true);
     clearMessageQueue(cid);
   });
 
-  test("clearMessageQueue 幂等清空(会话删除路径)", () => {
+  test("clearMessageQueue clears idempotently (conversation delete path)", () => {
     const cid = "q-clear";
     enqueueMessage(cid, [{ type: "text", text: "x" }]);
     pauseMessageQueue(cid);
     clearMessageQueue(cid);
     expect(queueSnapshotFor(cid)).toBeNull();
     expect(isQueuePaused(cid)).toBe(false);
-    clearMessageQueue(cid); // 幂等
+    clearMessageQueue(cid); // idempotent
   });
 
-  test("语音回复通道:等待方在交付时收到文本;移除/清队列兜底 null", async () => {
+  test("voice reply channel: waiter receives delivered text; remove/clear resolves null", async () => {
     const cid = "q-reply";
-    const item = enqueueMessage(cid, [{ type: "text", text: "语音一句" }], { waitingReply: true });
+    const item = enqueueMessage(cid, [{ type: "text", text: "voice line" }], { waitingReply: true });
     expect(item.waitingReply).toBe(true);
-    // 交付正常文本。
+    // Deliver normal reply text.
     const p1 = waitForQueuedReply(cid, item.id);
-    deliverQueuedReply(cid, item.id, "回复文本");
-    await expect(p1).resolves.toBe("回复文本");
-    // 重复交付/未注册项幂等空操作。
+    deliverQueuedReply(cid, item.id, "reply text");
+    await expect(p1).resolves.toBe("reply text");
+    // Duplicate delivery / unregistered item is an idempotent no-op.
     deliverQueuedReply(cid, item.id, "again");
     deliverQueuedReply(cid, "nonexistent", "x");
-    // 移除排队项 → 等待方 resolve null(消息被撤回,无可播报)。
-    const item2 = enqueueMessage(cid, [{ type: "text", text: "将被移除" }], { waitingReply: true });
+    // Removing queued item -> waiter resolves null (withdrawn).
+    const item2 = enqueueMessage(cid, [{ type: "text", text: "to be removed" }], { waitingReply: true });
     const p2 = waitForQueuedReply(cid, item2.id);
     removeQueuedMessage(cid, item2.id);
     await expect(p2).resolves.toBeNull();
-    // 清队列 → 挂起等待 resolve null。
-    const item3 = enqueueMessage(cid, [{ type: "text", text: "清队列" }], { waitingReply: true });
+    // Clearing queue -> pending waiter resolves null.
+    const item3 = enqueueMessage(cid, [{ type: "text", text: "clear queue" }], { waitingReply: true });
     const p3 = waitForQueuedReply(cid, item3.id);
     clearMessageQueue(cid);
     await expect(p3).resolves.toBeNull();
   });
 });
 
-describe("messages StartOrSteer + queue/* 端点", () => {
+describe("messages StartOrSteer + queue/* endpoints", () => {
   async function postJson(conversationId: string, subPath: string, body: object): Promise<Response | null> {
     const url = new URL(`http://127.0.0.1/api/conversations/${conversationId}/${subPath}`);
     const request = new Request(url, {
@@ -199,19 +199,19 @@ describe("messages StartOrSteer + queue/* 端点", () => {
     return handleConversationRoutes(new Request(url, { method: "DELETE" }), url, `conversations/${conversationId}/${subPath}`);
   }
 
-  test("生成中 messages → 入队(queued:true),不追加历史节点,不中止在跑流(StartOrSteer 的 Steer 支)", async () => {
-    // 2026-09-20 用户测试 1 的治本:占用裁决在服务端,前端不再按滞后的 isGenerating 选端点。
-    // 此前 messages 在生成中会 abort 在跑流——快速连发把自己刚点火的生成掐掉。
+  test("messages while generating -> enqueues (queued:true), does not append history or abort stream", async () => {
+    // Server decides occupancy so frontend does not pick endpoints based on stale isGenerating.
+    // Previously messages aborted the active stream on rapid consecutive sends.
     const conv = makeConversation("c-q-busy");
     registerConversation(conv);
     const controller = new AbortController();
-    generating.set(conv.id, controller); // 模拟在跑流
+    generating.set(conv.id, controller); // simulate active stream
     try {
-      const res = await postJson(conv.id, "messages", { parts: [{ type: "text", text: "补一句" }] });
+      const res = await postJson(conv.id, "messages", { parts: [{ type: "text", text: "follow up" }] });
       expect(res!.status).toBe(202);
       const payload = (await res!.json()) as { queued: boolean; id: string };
       expect(payload.queued).toBe(true);
-      // 队列收到一条,且历史未预先追加(注入/派发时才落库),在跑流未被中止、登记未被顶掉。
+      // Enqueued 1 item; history untouched; active stream not aborted or replaced.
       expect(queueLength(conv.id)).toBe(1);
       expect(conv.messages.length).toBe(0);
       expect(controller.signal.aborted).toBe(false);
@@ -222,33 +222,33 @@ describe("messages StartOrSteer + queue/* 端点", () => {
     }
   });
 
-  test("空闲 messages → 直发(queued:false),用户消息本体落库,不入队(Start 支)", async () => {
+  test("messages while idle -> direct send (queued:false), persists user message without enqueueing", async () => {
     const conv = makeConversation("c-q-idle");
-    // 直发路径会 persistConversation(需会话行在库),再经 generateAnswer 点火。
+    // Direct path calls persistConversation then triggers generateAnswer.
     const { persistConversation } = await import("./index");
     persistConversation(conv);
     registerConversation(conv);
-    const res = await postJson(conv.id, "messages", { parts: [{ type: "text", text: "直接发" }] });
+    const res = await postJson(conv.id, "messages", { parts: [{ type: "text", text: "send directly" }] });
     expect(res!.status).toBe(202);
     const payload = (await res!.json()) as { queued: boolean };
     expect(payload.queued).toBe(false);
-    // 空闲路径与 send 同构:用户节点立即进历史(可能已被 generateAnswer 追加 assistant 占位),
-    // 队列保持空。
+    // Idle path matches send: user node persisted immediately, queue stays empty.
+    //
     const userNode = conv.messages.find((n) => n.messages[0]?.role === "USER");
-    expect(userNode?.messages[0]?.parts[0]).toMatchObject({ type: "text", text: "直接发" });
+    expect(userNode?.messages[0]?.parts[0]).toMatchObject({ type: "text", text: "send directly" });
     expect(hasQueuedMessages(conv.id)).toBe(false);
   });
 
-  test("pause/resume 切换暂停位;resume 在生成中不点火(等收尾续跑)", async () => {
+  test("pause/resume toggles paused bit; resume while generating does not preempt", async () => {
     const conv = makeConversation("c-q-pr");
     registerConversation(conv);
     const controller = new AbortController();
     generating.set(conv.id, controller);
     try {
-      enqueueMessage(conv.id, [{ type: "text", text: "等" }]);
+      enqueueMessage(conv.id, [{ type: "text", text: "wait" }]);
       await postJson(conv.id, "queue/pause", {});
       expect(isQueuePaused(conv.id)).toBe(true);
-      // 生成中 resume:清暂停位但不抢占在跑流(generating 仍占用,不派发)。
+      // Resume while generating: clears paused flag without preempting active stream.
       await postJson(conv.id, "queue/resume", {});
       expect(isQueuePaused(conv.id)).toBe(false);
       expect(queueLength(conv.id)).toBe(1);
@@ -259,16 +259,16 @@ describe("messages StartOrSteer + queue/* 端点", () => {
     }
   });
 
-  test("编辑/删除排队项;删除未知 id 返回 404", async () => {
+  test("edit/delete queued item; deleting unknown id returns 404", async () => {
     const conv = makeConversation("c-q-crud");
     registerConversation(conv);
     const controller = new AbortController();
     generating.set(conv.id, controller);
     try {
-      const item = enqueueMessage(conv.id, [{ type: "text", text: "旧" }]);
-      const edit = await postJson(conv.id, `queue/${item.id}`, { parts: [{ type: "text", text: "新" }] });
+      const item = enqueueMessage(conv.id, [{ type: "text", text: "old" }]);
+      const edit = await postJson(conv.id, `queue/${item.id}`, { parts: [{ type: "text", text: "new" }] });
       expect(edit!.status).toBe(200);
-      expect(queueSnapshotFor(conv.id)!.items[0]!.preview).toBe("新");
+      expect(queueSnapshotFor(conv.id)!.items[0]!.preview).toBe("new");
       const missing = await del(conv.id, "queue/does-not-exist");
       expect(missing!.status).toBe(404);
       const removed = await del(conv.id, `queue/${item.id}`);
@@ -280,7 +280,7 @@ describe("messages StartOrSteer + queue/* 端点", () => {
     }
   });
 
-  test("压缩进行中 messages 返回 409(防压缩落库覆盖吞消息)", async () => {
+  test("messages during compaction returns 409 (prevents compaction overwrite)", async () => {
     const conv = makeConversation("c-q-mutex");
     registerConversation(conv);
     const { compressing } = await import("./generation-state");
@@ -296,11 +296,11 @@ describe("messages StartOrSteer + queue/* 端点", () => {
   });
 });
 
-// 派发 E2E:当前流收尾后,队首待生成被点火、其用户消息本体落库进历史(跨引擎平价的最小证据:
-// 派发只调 generateAnswer,引擎无感)。用假 OpenAI SSE 上游精确控轮,第一轮响应前注入排队项,
-// 断言它在第一轮收尾后被接力点火。
-describe("消息发送队列派发(收尾续跑)", () => {
-  test("第一轮进行中入队 → 收尾后自动点火第二轮,队首消息落库进历史", async () => {
+// Dispatch E2E: after current stream finishes, head queued item triggers and persists
+// via generateAnswer. Uses a fake OpenAI SSE upstream to enqueue during turn 1.
+//
+describe("message queue dispatch (post-turn continuation)", () => {
+  test("enqueue during turn 1 -> auto-dispatches turn 2 on finish and persists message", async () => {
     const { startFakeOpenAiSse } = await import("../test-utils/fake-openai-sse");
     const { model, provider } = await import("../model-providers");
     const { defaultState } = await import("../app-config/defaults");
@@ -309,14 +309,14 @@ describe("消息发送队列派发(收尾续跑)", () => {
     const conv = makeConversation("c-q-dispatch");
     persistConversation(conv);
     registerConversation(conv);
-    // 第一条用户消息落库(队列派发的是「第二条」)。
+    // First user message persisted (queue dispatches the second).
     conv.messages.push({
       id: "c-q-dispatch-n1",
       selectIndex: 0,
       messages: [{
         id: "c-q-dispatch-m1",
         role: "USER",
-        parts: [{ type: "text", text: "第一轮" }],
+        parts: [{ type: "text", text: "turn 1" }],
         annotations: [],
         createdAt: new Date().toISOString(),
         finishedAt: null,
@@ -325,10 +325,10 @@ describe("消息发送队列派发(收尾续跑)", () => {
     } as never);
     persistConversation(conv);
 
-    // 假上游两轮:第一轮 beforeRespond 注入排队项(模拟「生成中补发」),第二轮作答。
+    // Fake upstream with 2 turns: turn 1 enqueues during beforeRespond, turn 2 replies.
     const server = await startFakeOpenAiSse([
-      { content: "回答一", beforeRespond: () => { enqueueMessage(conv.id, [{ type: "text", text: "第二轮问题" }]); } },
-      { content: "回答二" },
+      { content: "reply 1", beforeRespond: () => { enqueueMessage(conv.id, [{ type: "text", text: "turn 2 question" }]); } },
+      { content: "reply 2" },
     ]);
     try {
       const ourModel = model("fake-model", "Dispatch Test");
@@ -344,16 +344,16 @@ describe("消息发送队列派发(收尾续跑)", () => {
       next.settings.fastModelId = "";
       setState(next as State);
 
-      await generateAnswer(conv); // 第一轮(期间入队)
-      await waitUntil(() => server.requests.length >= 2); // 等第二轮被派发点火
+      await generateAnswer(conv); // turn 1 (enqueues during response)
+      await waitUntil(() => server.requests.length >= 2); // wait for turn 2 dispatch
 
-      // 硬证据:上游收到两次请求 = 当前流收尾触发了队列派发;第二条用户消息已落库进历史。
+      // Upstream received 2 requests and second user message is persisted in history.
       expect(server.requests.length).toBe(2);
       const queuedUserNode = conv.messages.find((n) =>
-        n.messages.some((m) => m.role === "USER" && JSON.stringify(m.parts).includes("第二轮问题")),
+        n.messages.some((m) => m.role === "USER" && JSON.stringify(m.parts).includes("turn 2 question")),
       );
       expect(queuedUserNode).toBeTruthy();
-      expect(hasQueuedMessages(conv.id)).toBe(false); // 队列已排空
+      expect(hasQueuedMessages(conv.id)).toBe(false); // queue drained
     } finally {
       await server.close();
       clearMessageQueue(conv.id);
@@ -361,7 +361,7 @@ describe("消息发送队列派发(收尾续跑)", () => {
     }
   });
 
-  test("失败自动暂停:首轮失败后队列保留且 paused,不再自动续跑", async () => {
+  test("auto-pause on failure: keeps queue paused without auto-continuing", async () => {
     const { startFakeOpenAiSse } = await import("../test-utils/fake-openai-sse");
     const { model, provider } = await import("../model-providers");
     const { defaultState } = await import("../app-config/defaults");
@@ -373,14 +373,14 @@ describe("消息发送队列派发(收尾续跑)", () => {
     conv.messages.push({
       id: "c-q-fail-n1", selectIndex: 0,
       messages: [{
-        id: "c-q-fail-m1", role: "USER", parts: [{ type: "text", text: "会失败" }],
+        id: "c-q-fail-m1", role: "USER", parts: [{ type: "text", text: "will fail" }],
         annotations: [], createdAt: new Date().toISOString(), finishedAt: null, translation: null,
       }],
     } as never);
     persistConversation(conv);
 
-    // 剧本只给一轮,但让它失败:第二轮 turn 不存在则假上游 500 → 走失败分支。
-    const server = await startFakeOpenAiSse([{ content: "x", beforeRespond: () => { enqueueMessage(conv.id, [{ type: "text", text: "待续" }]); } }]);
+    // Script has 1 turn; missing turn 2 returns 500 -> triggers failure pause.
+    const server = await startFakeOpenAiSse([{ content: "x", beforeRespond: () => { enqueueMessage(conv.id, [{ type: "text", text: "pending" }]); } }]);
     try {
       const ourModel = model("fake-model", "Fail Test");
       const ourProvider = provider({
@@ -395,11 +395,11 @@ describe("消息发送队列派发(收尾续跑)", () => {
       next.settings.fastModelId = "";
       setState(next as State);
 
-      // 首轮正常返回,但收尾时队列派发会请求第二轮——假上游剧本耗尽返回 500 → 失败分支 pause。
+      // Turn 1 succeeds, dispatch requests turn 2 -> 500 -> failure branch pauses queue.
       await generateAnswer(conv);
       await waitUntil(() => server.requests.length >= 2);
       await waitUntil(() => isQueuePaused(conv.id));
-      // 失败保留队列项(待用户 resume),不自动清空。
+      // Failure keeps queued items for user resume without clearing.
       expect(isQueuePaused(conv.id)).toBe(true);
     } finally {
       await server.close();
@@ -409,19 +409,19 @@ describe("消息发送队列派发(收尾续跑)", () => {
   });
 });
 
-// ── 终局三态(用户问题①,对齐 Codex ThreadIdleCause)──────────────────────
-// Interrupted(用户 stop/打断) → 队列冻结不点火;Failed(失败) → pause;Completed → 续跑。
-// 上述派发测试已锁 Completed/Failed,此处锁 Interrupted 的状态机与端到端行为。
-describe("终局三态:打断冻结", () => {
-  test("hold 保留全部项且快照分态呈现 interrupted;resume 一并解除", () => {
+// ── Terminal 3-state (matching Codex ThreadIdleCause) ─────────────────────
+// Interrupted (user stop) -> hold; Failed -> pause; Completed -> continue.
+// Completed/Failed are locked above; below locks Interrupted.
+describe("terminal 3-state: interrupt hold", () => {
+  test("hold keeps all items with snapshot interrupted; resume clears both", () => {
     const cid = "q-hold";
-    enqueueMessage(cid, [{ type: "text", text: "待命" }]);
+    enqueueMessage(cid, [{ type: "text", text: "standby" }]);
     holdMessageQueue(cid);
     expect(isQueueHeldByInterrupt(cid)).toBe(true);
-    expect(isQueuePaused(cid)).toBe(false); // 与失败暂停是两个标志位
-    expect(queueLength(cid)).toBe(1); // 冻结不丢项
-    // 快照分态:打断冻结 = interrupted(用户自己的决定,前端中性提示 + 继续);
-    // 失败暂停 = failed(错误恢复,警示色);两者并存时 failed 优先(用户需要知道出了错)。
+    expect(isQueuePaused(cid)).toBe(false); // separate flag from failure pause
+    expect(queueLength(cid)).toBe(1); // hold keeps items
+    // Snapshot reason: interrupted (user stop) vs failed (error recovery);
+    // when both are set, failed takes precedence.
     expect(queueSnapshotFor(cid)?.held).toBe("interrupted");
     pauseMessageQueue(cid);
     expect(queueSnapshotFor(cid)?.held).toBe("failed");
@@ -432,18 +432,18 @@ describe("终局三态:打断冻结", () => {
     clearMessageQueue(cid);
   });
 
-  test("hold 后再入队的新消息也被冻结住;release(直发入口)才解冻", () => {
+  test("messages enqueued after hold stay held until release", () => {
     const cid = "q-hold-2";
     holdMessageQueue(cid);
-    enqueueMessage(cid, [{ type: "text", text: "后来的" }]);
+    enqueueMessage(cid, [{ type: "text", text: "later" }]);
     expect(isQueueHeldByInterrupt(cid)).toBe(true);
-    // 显式解冻(空闲直发入口/voice 直发入口同款)。
+    // Explicit release (same as idle direct send / voice send).
     releaseMessageQueueHold(cid);
     expect(isQueueHeldByInterrupt(cid)).toBe(false);
     clearMessageQueue(cid);
   });
 
-  test("端到端:stop 打断在跑流 → 队列不接棒点火;resume 后才续跑", async () => {
+  test("e2e: stop interrupts active stream -> queue does not auto-dispatch until resume", async () => {
     const { startFakeOpenAiSse } = await import("../test-utils/fake-openai-sse");
     const { model, provider } = await import("../model-providers");
     const { defaultState } = await import("../app-config/defaults");
@@ -455,28 +455,28 @@ describe("终局三态:打断冻结", () => {
     conv.messages.push({
       id: "c-q-stop-n1", selectIndex: 0,
       messages: [{
-        id: "c-q-stop-m1", role: "USER", parts: [{ type: "text", text: "在跑" }],
+        id: "c-q-stop-m1", role: "USER", parts: [{ type: "text", text: "running" }],
         annotations: [], createdAt: new Date().toISOString(), finishedAt: null, translation: null,
       }],
     } as never);
     persistConversation(conv);
 
-    // 剧本:第一轮带工具调用,beforeRespond 挂起(生成确在进行、流未回)期间入队并
-    // 模拟用户停止——确定性制造「模型正在工作被打断」的窗口;之后的轮次若被请求到
-    // = 队列错误点火,是测试的失败信号。
+    // Turn 1 suspends in beforeRespond while enqueuing and simulating user stop;
+    // if turn 2 is requested before resume, the test fails.
+    //
     const firstRespondGate = new Promise<void>(() => {});
     let releaseFirstRespond = (_: void) => {};
     void new Promise<void>((resolve) => { releaseFirstRespond = resolve; });
     const server = await startFakeOpenAiSse([
       {
-        content: "正在工作",
+        content: "working",
         toolCalls: [{ id: "t1", name: "no_such_tool", arguments: "{}" }],
         beforeRespond: async () => {
-          enqueueMessage(conv.id, [{ type: "text", text: "排队别跑" }]);
-          await firstRespondGate; // 等测试侧完成 stop 三连后才放行第一轮流
+          enqueueMessage(conv.id, [{ type: "text", text: "queued do not run" }]);
+          await firstRespondGate; // wait until test triggers stop sequence
         },
       },
-      { content: "不该出现的第二轮" },
+      { content: "unexpected turn 2" },
     ]);
     try {
       const ourModel = model("fake-model", "Stop Test");
@@ -492,9 +492,9 @@ describe("终局三态:打断冻结", () => {
       next.settings.fastModelId = "";
       setState(next as State);
 
-      const gen = generateAnswer(conv); // 第一轮启动(卡在 beforeRespond 门上)
-      // 等首个请求抵达(生成确在进行),随后模拟用户按停止:stop 端点同款三连
-      // (abort → delete 登记 → holdMessageQueue)。
+      const gen = generateAnswer(conv); // start turn 1 (blocks on beforeRespond gate)
+      // Wait for first request, then simulate stop endpoint (abort -> delete -> holdMessageQueue).
+      //
       await new Promise<void>((resolve) => {
         const timer = setInterval(() => {
           if (server.requests.length >= 1) { clearInterval(timer); resolve(); }
@@ -503,16 +503,16 @@ describe("终局三态:打断冻结", () => {
       abortGeneration(conv.id, "interrupted");
       generating.delete(conv.id);
       holdMessageQueue(conv.id);
-      releaseFirstRespond(); // 放行第一轮流——应立即被 abort 截断
-      await gen; // 中止分支收尾:hold 已就位,finally 的派发被门控拦下
+      releaseFirstRespond(); // release turn 1 stream — should abort immediately
+      await gen; // abort settles with hold active, blocking finally dispatch
 
-      // 队列原封不动:仍在、且被冻结。
+      // Queue intact and held.
       expect(hasQueuedMessages(conv.id)).toBe(true);
       expect(isQueueHeldByInterrupt(conv.id)).toBe(true);
-      // 上游没有收到第二个请求 = 队列没有接棒点火(核心断言)。
+      // Upstream received no second request (core assertion).
       expect(server.requests.length).toBe(1);
 
-      // resume 解冻:用户显式继续,队首派发点火。
+      // resume unholds and dispatches head item.
       resumeMessageQueue(conv.id);
       const { dispatchMessageQueue } = await import("./orchestrator");
       dispatchMessageQueue(conv.id);
@@ -521,7 +521,7 @@ describe("终局三态:打断冻结", () => {
           if (server.requests.length >= 2) { clearInterval(timer); resolve(); }
         }, 10);
       });
-      expect(hasQueuedMessages(conv.id)).toBe(false); // 队首已派发出队
+      expect(hasQueuedMessages(conv.id)).toBe(false); // head item dispatched
     } finally {
       await server.close();
       clearMessageQueue(conv.id);
@@ -529,7 +529,7 @@ describe("终局三态:打断冻结", () => {
     }
   });
 
-  test("端到端:接管中止(replaced)不冻结队列——即使旧流收尾抢在新流登记之前", async () => {
+  test("e2e: replaced abort does not hold queue even if old stream settles before new registration", async () => {
     const { startFakeOpenAiSse } = await import("../test-utils/fake-openai-sse");
     const { model, provider } = await import("../model-providers");
     const { defaultState } = await import("../app-config/defaults");
@@ -541,19 +541,19 @@ describe("终局三态:打断冻结", () => {
     conv.messages.push({
       id: "c-q-replaced-n1", selectIndex: 0,
       messages: [{
-        id: "c-q-replaced-m1", role: "USER", parts: [{ type: "text", text: "第一条" }],
+        id: "c-q-replaced-m1", role: "USER", parts: [{ type: "text", text: "first" }],
         annotations: [], createdAt: new Date().toISOString(), finishedAt: null, translation: null,
       }],
     } as never);
     persistConversation(conv);
 
-    // 事故窗口(2026-09-20 用户测试 1):messages 入口 abort 旧流后先 await OCR,再登记新流。
-    // 旧流的 catch 若抢先执行,旧实现按「注册表里没有别的 controller」推断成打断 → 冻结
-    // 队列,之后所有入队都显示「已暂停」且永不自动派发。锁定:意图 replaced 不冻结。
+    // Regression window: messages aborts old stream then awaits OCR before registering new stream;
+    // old stream catch must not treat replaced as user interrupt and hold the queue.
+    //
     let releaseFirstRespond = (_: void) => {};
     const firstRespondGate = new Promise<void>((resolve) => { releaseFirstRespond = resolve; });
     const server = await startFakeOpenAiSse([
-      { content: "旧流", beforeRespond: () => firstRespondGate },
+      { content: "old stream", beforeRespond: () => firstRespondGate },
     ]);
     try {
       const ourModel = model("fake-model", "Replaced Test");
@@ -571,18 +571,18 @@ describe("终局三态:打断冻结", () => {
 
       const gen = generateAnswer(conv);
       await waitUntil(() => server.requests.length >= 1);
-      // 写入口同款:声明 replaced 并清登记,但「新流」迟迟不登记(模拟慢 OCR 窗口)。
+      // Mark replaced and clear registry while delaying new stream registration (slow OCR window).
       abortGeneration(conv.id, "replaced");
       generating.delete(conv.id);
-      enqueueMessage(conv.id, [{ type: "text", text: "接管期间入队" }]);
+      enqueueMessage(conv.id, [{ type: "text", text: "enqueued during takeover" }]);
       releaseFirstRespond();
       await gen;
 
       expect(isQueueHeldByInterrupt(conv.id)).toBe(false);
       expect(isQueuePaused(conv.id)).toBe(false);
       expect(queueSnapshotFor(conv.id)?.held).toBeNull();
-      // 续跑归接管方:被 replaced 的旧流收尾不派发队首(否则会抢在接管方登记之前点火,
-      // 把排队消息排到用户刚发的消息之前)。排队项原地等待,上游没有第二个请求。
+      // Replaced old stream does not dispatch head item (takeover owns continuation).
+      //
       expect(hasQueuedMessages(conv.id)).toBe(true);
       expect(server.requests.length).toBe(1);
     } finally {
@@ -593,26 +593,26 @@ describe("终局三态:打断冻结", () => {
   });
 });
 
-// ── steering(用户问题②,对齐 Codex pending_input)──────────────────────
-// 生成中补发的消息在「下一模型请求边界」(当前工具批结束)注入,不等整轮完成。
-describe("steering 轮边界注入", () => {
-  test("通道:push 幂等、drain 只取仍在 FIFO 的项、remove 按 id 剔除", () => {
+// ── steering (matching Codex pending_input) ──────────────────────────────
+// Messages sent during generation inject at the next model request boundary.
+describe("steering turn-boundary injection", () => {
+  test("channel: push is idempotent, drain only takes items still in FIFO, remove by id", () => {
     const cid = "s-chan";
     const a = enqueueMessage(cid, [{ type: "text", text: "a" }]);
     const b = enqueueMessage(cid, [{ type: "text", text: "b" }]);
     pushSteeringMessage(cid, a.id, [{ type: "text", text: "a" }]);
     pushSteeringMessage(cid, b.id, [{ type: "text", text: "b" }]);
-    // 同 id 重复推送只留最新。
-    pushSteeringMessage(cid, a.id, [{ type: "text", text: "a改" }]);
-    // 撤回 b:drain 的 isStillQueued 过滤把它滤掉。
+    // Repeated push for same id keeps latest.
+    pushSteeringMessage(cid, a.id, [{ type: "text", text: "a-edited" }]);
+    // Withdraw b: drain filters it out via isStillQueued.
     removeQueuedMessage(cid, b.id);
     const drained = drainSteeringMessages(cid, (itemId) =>
       (queueSnapshotFor(cid)?.items.some((it) => it.id === itemId)) ?? false);
     expect(drained.map((it) => it.id)).toEqual([a.id]);
-    expect(drained[0]!.parts[0]).toMatchObject({ text: "a改" });
-    // 排水后通道为空(重复 drain 返回空)。
+    expect(drained[0]!.parts[0]).toMatchObject({ text: "a-edited" });
+    // Channel empty after drain.
     expect(drainSteeringMessages(cid, () => true)).toEqual([]);
-    // 编辑路径:push 后 remove 按 id 剔除。
+    // Edit path: remove by id after push.
     const c = enqueueMessage(cid, [{ type: "text", text: "c" }]);
     pushSteeringMessage(cid, c.id, [{ type: "text", text: "c" }]);
     removeSteeringMessage(cid, c.id);
@@ -621,7 +621,7 @@ describe("steering 轮边界注入", () => {
     clearSteeringChannel(cid);
   });
 
-  test("端到端:工具轮边界注入——第二个请求体里出现补发文本,队列同步移除", async () => {
+  test("e2e: tool-round boundary injection — steering text appears in request 2 and is removed from queue", async () => {
     const { startFakeOpenAiSse } = await import("../test-utils/fake-openai-sse");
     const { model, provider } = await import("../model-providers");
     const { defaultState } = await import("../app-config/defaults");
@@ -633,24 +633,24 @@ describe("steering 轮边界注入", () => {
     conv.messages.push({
       id: "c-q-steer-n1", selectIndex: 0,
       messages: [{
-        id: "c-q-steer-m1", role: "USER", parts: [{ type: "text", text: "开始" }],
+        id: "c-q-steer-m1", role: "USER", parts: [{ type: "text", text: "start" }],
         annotations: [], createdAt: new Date().toISOString(), finishedAt: null, translation: null,
       }],
     } as never);
     persistConversation(conv);
 
-    // 剧本:第一轮发一个工具调用 → 工具批执行完后循环到达 steering 边界(注入发生),
-    // 第二轮作答。beforeRespond 在第一轮请求前入队+推送 steering(模拟生成中补发)。
+    // Turn 1 issues a tool call; after tool batch, loop hits steering boundary and injects.
+    //
     const server = await startFakeOpenAiSse([
       {
-        content: "先查一下",
+        content: "checking first",
         toolCalls: [{ id: "t1", name: "no_such_tool", arguments: "{}" }],
         beforeRespond: () => {
-          const item = enqueueMessage(conv.id, [{ type: "text", text: "补充:记得看最新版" }]);
-          pushSteeringMessage(conv.id, item.id, [{ type: "text", text: "补充:记得看最新版" }]);
+          const item = enqueueMessage(conv.id, [{ type: "text", text: "Note: check latest version" }]);
+          pushSteeringMessage(conv.id, item.id, [{ type: "text", text: "Note: check latest version" }]);
         },
       },
-      { content: "好的,已结合补充看完" },
+      { content: "Got it, checked with your note" },
     ]);
     try {
       const ourModel = model("fake-model", "Steer Test");
@@ -666,27 +666,27 @@ describe("steering 轮边界注入", () => {
       next.settings.fastModelId = "";
       setState(next as State);
 
-      await generateAnswer(conv); // 全程跑完(两轮请求)
+      await generateAnswer(conv); // full run (2 requests)
 
-      // 硬证据 1:第二个请求体的 messages 末尾有补发文本的 user turn(注入发生)。
+      // 1) Request 2 messages include injected user turn.
       expect(server.requests.length).toBe(2);
       const secondBody = server.requests[1]! as { messages?: Array<{ role: string; content: string }> };
       const messages = secondBody.messages ?? [];
-      const steerTurn = messages.find((m) => m.role === "user" && String(m.content).includes("记得看最新版"));
+      const steerTurn = messages.find((m) => m.role === "user" && String(m.content).includes("check latest version"));
       expect(steerTurn).toBeTruthy();
-      // 注入位:在工具结果(role:"tool")之后。
+      // Injected after tool result (role:"tool").
       const lastToolIdx = messages.map((m) => m.role).lastIndexOf("tool");
       const steerIdx = messages.indexOf(steerTurn!);
       expect(steerIdx).toBeGreaterThan(lastToolIdx);
 
-      // 硬证据 2:补发消息已落库为 user 节点(对用户可见)。
+      // 2) Steering message persisted as a user node.
       const steerNode = conv.messages.find((n) =>
-        n.messages.some((m) => m.role === "USER" && JSON.stringify(m.parts).includes("记得看最新版")),
+        n.messages.some((m) => m.role === "USER" && JSON.stringify(m.parts).includes("check latest version")),
       );
       expect(steerNode).toBeTruthy();
-      // 硬证据 3:队列已移除该项(已注入≠待触发,收尾不再派发第三轮)。
+      // 3) Item removed from queue (no 3rd turn dispatched).
       expect(hasQueuedMessages(conv.id)).toBe(false);
-      expect(server.requests.length).toBe(2); // 没有第三轮
+      expect(server.requests.length).toBe(2); // no 3rd turn
     } finally {
       await server.close();
       clearMessageQueue(conv.id);
@@ -695,7 +695,7 @@ describe("steering 轮边界注入", () => {
     }
   });
 
-  test("端到端:纯文本流的最终轮也是边界——同一生成内续采样,不走收尾派发(Codex needs_follow_up)", async () => {
+  test("e2e: final round of plain text stream is also a boundary — continues in same generation", async () => {
     const { startFakeOpenAiSse } = await import("../test-utils/fake-openai-sse");
     const { model, provider } = await import("../model-providers");
     const { defaultState } = await import("../app-config/defaults");
@@ -707,18 +707,18 @@ describe("steering 轮边界注入", () => {
     conv.messages.push({
       id: "c-q-steer-final-n1", selectIndex: 0,
       messages: [{
-        id: "c-q-steer-final-m1", role: "USER", parts: [{ type: "text", text: "直接回答" }],
+        id: "c-q-steer-final-m1", role: "USER", parts: [{ type: "text", text: "answer directly" }],
         annotations: [], createdAt: new Date().toISOString(), finishedAt: null, translation: null,
       }],
     } as never);
     persistConversation(conv);
 
     const server = await startFakeOpenAiSse([
-      { content: "一轮答完", beforeRespond: () => {
-        const item = enqueueMessage(conv.id, [{ type: "text", text: "接着这条" }]);
-        pushSteeringMessage(conv.id, item.id, [{ type: "text", text: "接着这条" }]);
+      { content: "turn 1 done", beforeRespond: () => {
+        const item = enqueueMessage(conv.id, [{ type: "text", text: "continue from here" }]);
+        pushSteeringMessage(conv.id, item.id, [{ type: "text", text: "continue from here" }]);
       } },
-      { content: "续采样的第二轮" },
+      { content: "continued turn 2" },
     ]);
     try {
       const ourModel = model("fake-model", "FinalBoundary Test");
@@ -735,23 +735,23 @@ describe("steering 轮边界注入", () => {
       setState(next as State);
 
       await generateAnswer(conv);
-      // 第一轮请求体不含补发(它在第一轮响应期间才到达)。
+      // Turn 1 request does not contain steering text (arrived during response).
       const firstBody = server.requests[0]! as { messages?: Array<{ role: string; content: string }> };
-      expect((firstBody.messages ?? []).some((m) => String(m.content).includes("接着这条"))).toBe(false);
-      // 同一次 generateAnswer 内发出了第二个请求(await 已返回,两轮都在其中),且第二轮
-      // 请求体回放了第一轮 assistant 正文、其后紧跟补发 user turn——模型知道自己刚说过什么。
+      expect((firstBody.messages ?? []).some((m) => String(m.content).includes("continue from here"))).toBe(false);
+      // Second request fires inside same generateAnswer, replaying turn 1 assistant text followed by steer user.
+      //
       expect(server.requests.length).toBe(2);
       const second = server.requests[1]! as { messages: Array<{ role: string; content: string; tool_calls?: unknown }> };
-      const replayIdx = second.messages.findIndex((m) => m.role === "assistant" && String(m.content).includes("一轮答完"));
-      const steerIdx = second.messages.findIndex((m) => m.role === "user" && String(m.content).includes("接着这条"));
+      const replayIdx = second.messages.findIndex((m) => m.role === "assistant" && String(m.content).includes("turn 1 done"));
+      const steerIdx = second.messages.findIndex((m) => m.role === "user" && String(m.content).includes("continue from here"));
       expect(replayIdx).toBeGreaterThan(-1);
       expect(steerIdx).toBe(replayIdx + 1);
-      expect("tool_calls" in second.messages[replayIdx]!).toBe(false); // 无工具的回放不带 tool_calls 键
-      // 数据序 [user_1, ai_1(定格), steer_user, ai_2],ai_2 正文恰为第二轮,队列已清,不再派发第三轮。
+      expect("tool_calls" in second.messages[replayIdx]!).toBe(false); // no tool_calls on tool-free replay
+      // Node order [user_1, ai_1 (sealed), steer_user, ai_2]; queue cleared, no 3rd turn.
       const roles = conv.messages.map((n) => n.messages[n.selectIndex]?.role);
       expect(roles).toEqual(["USER", "ASSISTANT", "USER", "ASSISTANT"]);
-      expect(textFromParts(conv.messages[1]!.messages[0]!.parts)).toBe("一轮答完");
-      expect(textFromParts(conv.messages[3]!.messages[0]!.parts)).toBe("续采样的第二轮");
+      expect(textFromParts(conv.messages[1]!.messages[0]!.parts)).toBe("turn 1 done");
+      expect(textFromParts(conv.messages[3]!.messages[0]!.parts)).toBe("continued turn 2");
       expect(conv.messages[1]!.messages[0]!.finishedAt).toBeTruthy();
       expect(conv.messages[3]!.messages[0]!.finishedAt).toBeTruthy();
       expect(hasQueuedMessages(conv.id)).toBe(false);
@@ -765,7 +765,7 @@ describe("steering 轮边界注入", () => {
     }
   });
 
-  test("端到端:steer 边界节点分裂——ai_1 定格 + steer user + ai_2 接管,与 Codex transcript 同构", async () => {
+  test("e2e: steer boundary splits node — ai_1 sealed + steer user + ai_2 takes over", async () => {
     const { startFakeOpenAiSse } = await import("../test-utils/fake-openai-sse");
     const { model, provider } = await import("../model-providers");
     const { defaultState } = await import("../app-config/defaults");
@@ -777,23 +777,23 @@ describe("steering 轮边界注入", () => {
     conv.messages.push({
       id: "c-q-steer-split-n1", selectIndex: 0,
       messages: [{
-        id: "c-q-steer-split-m1", role: "USER", parts: [{ type: "text", text: "开始" }],
+        id: "c-q-steer-split-m1", role: "USER", parts: [{ type: "text", text: "start" }],
         annotations: [], createdAt: new Date().toISOString(), finishedAt: null, translation: null,
       }],
     } as never);
     persistConversation(conv);
 
-    // 剧本:第一轮带工具调用(在轮边界触发 steerBoundary 分裂),第二轮作答进 ai_2。
+    // Turn 1 calls a tool (triggers steerBoundary split); turn 2 writes into ai_2.
     const server = await startFakeOpenAiSse([
       {
-        content: "先查一下",
+        content: "checking first",
         toolCalls: [{ id: "t1", name: "no_such_tool", arguments: "{}" }],
         beforeRespond: () => {
-          const item = enqueueMessage(conv.id, [{ type: "text", text: "插话补充" }]);
-          pushSteeringMessage(conv.id, item.id, [{ type: "text", text: "插话补充" }]);
+          const item = enqueueMessage(conv.id, [{ type: "text", text: "interjection" }]);
+          pushSteeringMessage(conv.id, item.id, [{ type: "text", text: "interjection" }]);
         },
       },
-      { content: "结合插话继续作答" },
+      { content: "continuing with interjection" },
     ]);
     try {
       const ourModel = model("fake-model", "Split Test");
@@ -809,13 +809,13 @@ describe("steering 轮边界注入", () => {
       next.settings.fastModelId = "";
       setState(next as State);
 
-      await generateAnswer(conv); // 全程跑完(两轮请求,steer 在轮边界被吸收并分裂)
+      await generateAnswer(conv); // full run (2 requests, steer splits at boundary)
       await waitUntil(() => server.requests.length >= 2);
-      // 等收尾(队列已移除 steer 项,不再派发第三轮)。
+      // Queue cleared, no 3rd turn.
       await waitUntil(() => !generating.has(conv.id));
 
-      // 核心断言:数据序是 [user_1, ai_1, steer_user, ai_2](逐项同构 Codex
-      // [assistant_r1, user_steer, assistant_r2])。延续输出落在 steer user 之后。
+      // Core assertion: node order is [user_1, ai_1, steer_user, ai_2].
+      //
       const roles = conv.messages.map((n) => n.messages[n.selectIndex]?.role);
       expect(roles).toEqual(["USER", "ASSISTANT", "USER", "ASSISTANT"]);
 
@@ -823,28 +823,28 @@ describe("steering 轮边界注入", () => {
       const steerUser = conv.messages[2]!.messages[conv.messages[2]!.selectIndex]!;
       const ai2 = conv.messages[3]!.messages[conv.messages[3]!.selectIndex]!;
 
-      // ai_1 已定格(finishedAt 落上),内容恰是分裂前的产出:首轮正文 + 工具卡。
-      // 分裂后一个字节都不再进来——2026-09-20 实测事故形态就是第二轮正文继续写进
-      // 已定格的 ai_1(应用器创建时解构缓存了落点),这里锁死。
+      // ai_1 is sealed with pre-split output only (turn 1 text + tool card).
+      // No bytes from turn 2 leak into ai_1.
+      //
       expect(ai1.role).toBe("ASSISTANT");
       expect(ai1.finishedAt).toBeTruthy();
       expect(ai1.parts.some((p) => (p as { type?: string }).type === "tool")).toBe(true);
-      expect(textFromParts(ai1.parts)).toBe("先查一下");
+      expect(textFromParts(ai1.parts)).toBe("checking first");
 
-      // steer user 是完整气泡,带 steered 注解(可选元数据)。
+      // steer user is a full bubble with steered annotation.
       expect(steerUser.role).toBe("USER");
-      expect(JSON.stringify(steerUser.parts)).toContain("插话补充");
+      expect(JSON.stringify(steerUser.parts)).toContain("interjection");
       expect((steerUser.annotations as Array<{ type?: string }>).some((a) => a.type === "steered")).toBe(true);
 
-      // ai_2 接管后续流式:正文恰等于第二轮产出(不是跨轮累积的整段回填),已定格,
-      // 无 loading 残留,不携带 ai_1 的工具 part(分裂干净)。
+      // ai_2 owns turn 2 output cleanly (sealed, no loading, no ai_1 tool parts).
+      //
       expect(ai2.role).toBe("ASSISTANT");
-      expect(textFromParts(ai2.parts)).toBe("结合插话继续作答");
+      expect(textFromParts(ai2.parts)).toBe("continuing with interjection");
       expect(ai2.finishedAt).toBeTruthy();
       expect(ai2.parts.some((p) => (p as { type?: string }).type === "loading")).toBe(false);
       expect(ai2.parts.some((p) => (p as { type?: string }).type === "tool")).toBe(false);
 
-      // 队列已移除 steer 项(已注入≠待触发),没有第三轮。
+      // Steer item removed from queue, no 3rd turn.
       expect(hasQueuedMessages(conv.id)).toBe(false);
       expect(server.requests.length).toBe(2);
     } finally {
@@ -855,7 +855,7 @@ describe("steering 轮边界注入", () => {
     }
   });
 
-  test("端到端:steer 落在「有工具卡但无正文」轮次——ai_1 定格保留工具足迹,延续进 ai_2", async () => {
+  test("e2e: steer on tool-only turn — ai_1 keeps tool card, continuation goes to ai_2", async () => {
     const { startFakeOpenAiSse } = await import("../test-utils/fake-openai-sse");
     const { model, provider } = await import("../model-providers");
     const { defaultState } = await import("../app-config/defaults");
@@ -867,25 +867,25 @@ describe("steering 轮边界注入", () => {
     conv.messages.push({
       id: "c-q-steer-toolonly-n1", selectIndex: 0,
       messages: [{
-        id: "c-q-steer-toolonly-m1", role: "USER", parts: [{ type: "text", text: "开始" }],
+        id: "c-q-steer-toolonly-m1", role: "USER", parts: [{ type: "text", text: "start" }],
         annotations: [], createdAt: new Date().toISOString(), finishedAt: null, translation: null,
       }],
     } as never);
     persistConversation(conv);
 
-    // 剧本:第一轮直接调工具、无正文文本(content 省略)。工具卡由循环层在轮边界前建好,
-    // ai_1 非空(isEmptyAssistantPlaceholder 判 false)——定格保留工具足迹,延续进 ai_2。
-    // (空占位剔除那条 C2 分支在工具循环里不可达:工具卡必然先于 steerBoundary 落上,
-    //  它是真实工作足迹,理应定格保留,不制造「空气泡」。)
+    // Turn 1 invokes a tool with no text; ai_1 is non-empty and sealed with the tool card.
+    //
+    //
+    //
     const server = await startFakeOpenAiSse([
       {
         toolCalls: [{ id: "t1", name: "no_such_tool", arguments: "{}" }],
         beforeRespond: () => {
-          const item = enqueueMessage(conv.id, [{ type: "text", text: "抢先插话" }]);
-          pushSteeringMessage(conv.id, item.id, [{ type: "text", text: "抢先插话" }]);
+          const item = enqueueMessage(conv.id, [{ type: "text", text: "early interjection" }]);
+          pushSteeringMessage(conv.id, item.id, [{ type: "text", text: "early interjection" }]);
         },
       },
-      { content: "收到插话,直接作答" },
+      { content: "got interjection, answering directly" },
     ]);
     try {
       const ourModel = model("fake-model", "ToolOnlySplit Test");
@@ -905,7 +905,7 @@ describe("steering 轮边界注入", () => {
       await waitUntil(() => server.requests.length >= 2);
       await waitUntil(() => !generating.has(conv.id));
 
-      // ai_1 定格(含工具卡),数据序 [user_1, ai_1(定格), steer_user, ai_2]。
+      // ai_1 sealed with tool card; order [user_1, ai_1, steer_user, ai_2].
       const roles = conv.messages.map((n) => n.messages[n.selectIndex]?.role);
       expect(roles).toEqual(["USER", "ASSISTANT", "USER", "ASSISTANT"]);
       const ai1 = conv.messages[1]!.messages[conv.messages[1]!.selectIndex]!;
@@ -913,10 +913,10 @@ describe("steering 轮边界注入", () => {
       const ai2 = conv.messages[3]!.messages[conv.messages[3]!.selectIndex]!;
       expect(ai1.finishedAt).toBeTruthy();
       expect(ai1.parts.some((p) => (p as { type?: string }).type === "tool")).toBe(true);
-      expect(textFromParts(ai1.parts)).toBe(""); // 分裂后第二轮正文不得回流进 ai_1
-      expect(JSON.stringify(steerUser.parts)).toContain("抢先插话");
+      expect(textFromParts(ai1.parts)).toBe(""); // turn 2 text must not leak into ai_1
+      expect(JSON.stringify(steerUser.parts)).toContain("early interjection");
       expect((steerUser.annotations as Array<{ type?: string }>).some((a) => a.type === "steered")).toBe(true);
-      expect(textFromParts(ai2.parts)).toBe("收到插话,直接作答");
+      expect(textFromParts(ai2.parts)).toBe("got interjection, answering directly");
       expect(ai2.finishedAt).toBeTruthy();
     } finally {
       await server.close();

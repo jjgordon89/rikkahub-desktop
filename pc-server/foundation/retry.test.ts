@@ -1,4 +1,4 @@
-// foundation/retry.test.ts — withRetry / RetryableHttpError 行为锁定(台账 §4.3)
+// foundation/retry.test.ts — Tests for withRetry and RetryableHttpError
 
 import { describe, expect, test } from "bun:test";
 import {
@@ -8,25 +8,25 @@ import {
   withRetry,
 } from "./retry";
 
-describe("isRetryableHttpStatus(对齐 Android TTSProviderException.isRetryable)", () => {
-  test("408/429/5xx 可重试", () => {
+describe("isRetryableHttpStatus", () => {
+  test("408/429/5xx are retryable", () => {
     expect(isRetryableHttpStatus(408)).toBe(true);
     expect(isRetryableHttpStatus(429)).toBe(true);
     expect(isRetryableHttpStatus(500)).toBe(true);
     expect(isRetryableHttpStatus(502)).toBe(true);
     expect(isRetryableHttpStatus(599)).toBe(true);
   });
-  test("确定性错误不重试(400/401/403/404/422)", () => {
+  test("deterministic errors (400/401/403/404/422) are not retryable", () => {
     for (const s of [400, 401, 403, 404, 422]) expect(isRetryableHttpStatus(s)).toBe(false);
   });
-  test("2xx/3xx 不在重试域(本就不该作为错误传入)", () => {
+  test("2xx/3xx are not retryable", () => {
     expect(isRetryableHttpStatus(200)).toBe(false);
     expect(isRetryableHttpStatus(301)).toBe(false);
   });
 });
 
 describe("RetryableHttpError", () => {
-  test("携带 statusCode 并按其暴露 isRetryable", () => {
+  test("carries statusCode and exposes isRetryable", () => {
     expect(new RetryableHttpError("rate", 429).isRetryable).toBe(true);
     expect(new RetryableHttpError("bad key", 401).isRetryable).toBe(false);
     expect(new RetryableHttpError("boom", 500).statusCode).toBe(500);
@@ -34,18 +34,18 @@ describe("RetryableHttpError", () => {
 });
 
 describe("isRetryableHttpError", () => {
-  test("HTTP 错误按状态码", () => {
+  test("evaluates HTTP errors by status code", () => {
     expect(isRetryableHttpError(new RetryableHttpError("x", 503))).toBe(true);
     expect(isRetryableHttpError(new RetryableHttpError("x", 400))).toBe(false);
   });
-  test("网络瞬断(无状态码)一律可重试", () => {
+  test("treats network errors without status code as retryable", () => {
     expect(isRetryableHttpError(new Error("fetch failed"))).toBe(true);
     expect(isRetryableHttpError(new Error("ECONNRESET"))).toBe(true);
   });
 });
 
 describe("withRetry", () => {
-  test("首次成功:不重试,返回结果", async () => {
+  test("returns immediately on first success without retrying", async () => {
     let calls = 0;
     const out = await withRetry(() => {
       calls += 1;
@@ -55,7 +55,7 @@ describe("withRetry", () => {
     expect(calls).toBe(1);
   });
 
-  test("可重试错退避后成功:按 500→1000 各一次,共 3 次尝试", async () => {
+  test("retries with 500->1000ms backoff and succeeds on attempt 3", async () => {
     let calls = 0;
     const delays: number[] = [];
     const started = Date.now();
@@ -69,11 +69,11 @@ describe("withRetry", () => {
     );
     expect(out).toBe("recovered");
     expect(calls).toBe(3);
-    expect(delays).toEqual([500, 1000]); // 指数退避序列
-    expect(Date.now() - started).toBeGreaterThanOrEqual(1400); // 500+1000 余量
+    expect(delays).toEqual([500, 1000]); // exponential backoff
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1400); // 500+1000 margin
   });
 
-  test("确定性错误(400)立即抛出,不重试", async () => {
+  test("throws immediately on deterministic 400 error without retrying", async () => {
     let calls = 0;
     await expect(
       withRetry(() => {
@@ -84,7 +84,7 @@ describe("withRetry", () => {
     expect(calls).toBe(1);
   });
 
-  test("达上限后抛出最后一次错误", async () => {
+  test("throws last error after exhausting retries", async () => {
     let calls = 0;
     await expect(
       withRetry(
@@ -98,7 +98,7 @@ describe("withRetry", () => {
     expect(calls).toBe(3);
   });
 
-  test("自定义 shouldRetry 可改写判据", async () => {
+  test("custom shouldRetry overrides retry predicate", async () => {
     let calls = 0;
     await expect(
       withRetry(
@@ -109,10 +109,10 @@ describe("withRetry", () => {
         { maxAttempts: 5, baseDelayMs: 1, shouldRetry: () => false },
       ),
     ).rejects.toThrow("network");
-    expect(calls).toBe(1); // 即便网络错也被自定义判据拦下
+    expect(calls).toBe(1); // blocked by custom predicate
   });
 
-  test("等待中被 abort:以 AbortError 收尾,不再重试", async () => {
+  test("aborts during backoff wait with AbortError", async () => {
     const controller = new AbortController();
     let calls = 0;
     const pending = withRetry(
@@ -122,13 +122,13 @@ describe("withRetry", () => {
       },
       { maxAttempts: 5, baseDelayMs: 10_000, signal: controller.signal },
     );
-    // 第一次失败进入长退避等待时打断
+    // Abort while waiting on long backoff after first failure
     setTimeout(() => controller.abort(), 50);
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-    expect(calls).toBe(1); // 只跑了首次,长退避没等到就被打断
+    expect(calls).toBe(1); // aborted before second attempt
   });
 
-  test("fn 内部抛 AbortError:视作主动中止,原样抛不重试", async () => {
+  test("rethrows AbortError from fn without retrying", async () => {
     let calls = 0;
     await expect(
       withRetry(() => {
@@ -139,7 +139,7 @@ describe("withRetry", () => {
     expect(calls).toBe(1);
   });
 
-  test("onRetry 回报尝试序号与错误", async () => {
+  test("onRetry reports attempt number and error", async () => {
     const seen: Array<{ attempt: number; status?: number }> = [];
     await withRetry(
       (attempt) =>

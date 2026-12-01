@@ -1,22 +1,22 @@
-// api/node-delta.ts — 流式节点帧的增量判定(专题2 H-b,纯函数,单测覆盖)
+// api/node-delta.ts — Incremental delta detection for streaming node frames (Topic 2 H-b, pure functions, unit-tested)
 //
-// 问题:node_update 每个 33ms 合并帧都携带完整的、累积增长中的 MessageNode,对流长 N
-// 总传输量 O(N²);前端每帧 parse + 整节点替换 → GC churn,与 H-a 高亮叠加时主线程雪上
-// 加霜,多标签页(1.5.0)共享流时帧越大放大越狠。
+// Problem: every 33ms coalesced node_update frame carries the full growing MessageNode, costing O(N^2) bytes for stream length N;
+// frontend parses and replaces the whole node every frame -> GC churn, compounding H-a highlighting on the main thread,
+// and amplified further when multiple tabs (1.5.0) share the stream.
 //
-// 解法:flush 时把当前节点与"上次已广播指纹"比对——
-// - 仅 text/reasoning 的纯前缀增长(该 part 其余字段逐字节一致)→ text_delta 帧,
-//   字节量 O(delta);
-// - 任何其他变化(part 增删/类型变/工具输入输出/message 增删/selectIndex/元字段)
-//   → 全量 node_update 关键帧兜底。
+// Solution: on flush, compare current node against the last broadcast fingerprint —
+// - Pure prefix growth of text/reasoning only (other part fields byte-identical) -> text_delta frame,
+//   O(delta) bytes;
+// - Any other change (part add/remove/type change/tool I/O/message add/remove/selectIndex/metadata)
+//   -> fall back to full node_update keyframe.
 //
-// 正确性不依赖"生成只会追加"的假设:是否可增量由逐 part 实测比对决定(startsWith,
-// 引擎级 memcmp,300KB ~10µs)。客户端以 baseLen 自校验(容忍快照重叠、拒绝空洞),
-// 失配即重订阅拿全量快照——增量帧丢失或错乱永远不会画错,只会退化为一次重同步。
+// Correctness does not assume append-only generation: delta eligibility is verified per part (startsWith,
+// engine-level memcmp, ~10us for 300KB). Client self-validates with baseLen (tolerates snapshot overlap, rejects gaps),
+// and resubscribes for a full snapshot on mismatch — lost or reordered deltas never misrender, only degrade to a resync.
 
 import type { MessageNode } from "../foundation/types";
 
-/** 可增量的 tool part:output 恰为单个 text 条目(bash 部分输出回写的常态形状)。 */
+/** Delta-eligible tool part: output is a single text item (normal shape for streaming bash output). */
 function isStreamableToolPart(part: Record<string, unknown>): boolean {
   if (part.type !== "tool" || !Array.isArray(part.output) || part.output.length !== 1) return false;
   const entry = part.output[0] as Record<string, unknown> | null;
@@ -30,7 +30,7 @@ export interface TextDeltaEntry {
   text: string;
 }
 
-/** string:可增量的文本载体(value=文本,meta=该 part 其余字段的 JSON);json:整体指纹。 */
+/** string: delta-eligible text carrier (value=text, meta=JSON of other part fields); json: whole fingerprint. */
 type PartShape =
   | { kind: "string"; type: string; value: string; meta: string }
   | { kind: "json"; type: string; value: string };
@@ -42,7 +42,7 @@ export interface NodeBroadcastFingerprint {
   parts: PartShape[];
 }
 
-/** 对节点当前状态取指纹;结构不可识别(选中 message 缺失等)返回 null → 永远走关键帧。 */
+/** Compute fingerprint of current node state; returns null if structure is unrecognized (e.g. missing selected message) -> always keyframe. */
 export function fingerprintNode(node: MessageNode): NodeBroadcastFingerprint | null {
   const msg = node.messages[node.selectIndex];
   if (!msg || typeof msg.id !== "string" || !Array.isArray(msg.parts)) return null;
@@ -56,9 +56,9 @@ export function fingerprintNode(node: MessageNode): NodeBroadcastFingerprint | n
       const { reasoning, ...meta } = part;
       parts.push({ kind: "string", type: "reasoning", value: reasoning, meta: JSON.stringify(meta) });
     } else if (isStreamableToolPart(part)) {
-      // 工作区 bash 流式输出(M2-2):tool part 的 output 为单 text 条目时,把该文本作为
-      // 可增量载体,其余字段(input/approvalState/条目 metadata…)全部进 meta 指纹——
-      // meta 一变(如截断后挂 details)自动回退关键帧,正确性不依赖追加假设。
+      // Workspace bash streaming output (M2-2): when tool part output is a single text item, treat that text as
+      // delta-eligible and fold all other fields (input/approvalState/item metadata...) into meta fingerprint —
+      // any meta change (e.g. attaching details after truncation) falls back to keyframe; correctness does not assume append-only.
       const output = (part as unknown as { output: [{ type: "text"; text: string }] }).output;
       const metaShape = { ...part, output: [{ ...output[0], text: "" }] };
       parts.push({ kind: "string", type: "tool", value: output[0].text, meta: JSON.stringify(metaShape) });
@@ -75,10 +75,10 @@ export function fingerprintNode(node: MessageNode): NodeBroadcastFingerprint | n
 }
 
 /**
- * 比对两个指纹。
- * 返回 null = 不可增量(需 node_update 关键帧);
- * 返回 []   = 与上一帧完全一致(可不发帧);
- * 否则为可直接进 text_delta 帧的增量列表。
+ * Compare two fingerprints.
+ * Returns null = not delta-eligible (requires node_update keyframe);
+ * Returns []   = identical to previous frame (can skip sending);
+ * Otherwise returns the list of deltas for a text_delta frame.
  */
 export function diffFingerprints(
   prev: NodeBroadcastFingerprint,

@@ -1,8 +1,8 @@
-// agents/global-agents.test.ts — 全局工作区指引(pc-data/AGENTS.md,引擎中立)行为锁。
-// 钉住:候选名序与 pi 同构(AGENTS.md 优先,CLAUDE.md 就地编辑不产生第二份)、
-// 无文件时 exists=false 带模板、写入即 exists=true 且内容往返、512KB 上限拒绝。
-// 经 *In 参数化注入隔离目录(对齐 json-store 惯例)——piAgentDir 是进程级共享单例,
-// 同进程其他测试文件(如 resources.test.ts 写 GLOBAL-INSTRUCTIONS)会互相污染。
+// agents/global-agents.test.ts — Behavior lock for global workspace instructions (pc-data/AGENTS.md, engine-neutral).
+// Locks: candidate name order matches pi (AGENTS.md first, CLAUDE.md edited in place without creating a second file),
+// exists=false with template when missing, exists=true with round-trip content after write, 512KB limit rejection.
+// Injects isolated dir via *In parameters (matching json-store convention) — piAgentDir is a process-wide singleton,
+// so other test files in the same process (e.g. resources.test.ts writing GLOBAL-INSTRUCTIONS) would pollute each other.
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,8 +14,8 @@ function freshDir(): string {
   return mkdtempSync(join(tmpdir(), "rkh-gagents-"));
 }
 
-describe("global-agents(pc-data/AGENTS.md,引擎中立)", () => {
-  test("无文件:exists=false,fileName 引导 AGENTS.md,模板在场", () => {
+describe("global-agents (pc-data/AGENTS.md, engine-neutral)", () => {
+  test("missing file: exists=false, fileName suggests AGENTS.md, template present", () => {
     const dir = freshDir();
     try {
       const state = readGlobalAgentsFileIn(dir);
@@ -26,7 +26,7 @@ describe("global-agents(pc-data/AGENTS.md,引擎中立)", () => {
     }
   });
 
-  test("写入即创建标准名,内容往返;再读 exists=true", () => {
+  test("write creates canonical name with round-trip content; subsequent read has exists=true", () => {
     const dir = freshDir();
     try {
       writeGlobalAgentsFileIn(dir, "# My rules\n\nAlways answer in Chinese.");
@@ -39,7 +39,7 @@ describe("global-agents(pc-data/AGENTS.md,引擎中立)", () => {
     }
   });
 
-  test("已有 CLAUDE.md(候选序内)时:读它、就地编辑,不产生被遮蔽的第二份", () => {
+  test("existing CLAUDE.md (in candidate order): reads and edits in place without creating a shadowed second file", () => {
     const dir = freshDir();
     try {
       writeFileSync(join(dir, "CLAUDE.md"), "legacy rules", "utf8");
@@ -52,7 +52,7 @@ describe("global-agents(pc-data/AGENTS.md,引擎中立)", () => {
     }
   });
 
-  test("超 512KB 拒写,原内容不损坏", () => {
+  test("rejects writes over 512KB without corrupting existing content", () => {
     const dir = freshDir();
     try {
       writeGlobalAgentsFileIn(dir, "base");
@@ -63,17 +63,17 @@ describe("global-agents(pc-data/AGENTS.md,引擎中立)", () => {
     }
   });
 
-  test("候选存在但读取失败(EBUSY 等):按不存在降级,不把异常抛进生成链", () => {
+  test("candidate exists but read fails (e.g. EBUSY): degrades as missing without throwing into generation", () => {
     const dir = freshDir();
     try {
       writeFileSync(join(dir, "AGENTS.md"), "content", "utf8");
-      // 用目录顶替文件让 readFileSync 抛 EISDIR——模拟反病毒锁文件等瞬时读失败。
+      // Replace file with a directory so readFileSync throws EISDIR — simulates transient read failure like AV file lock.
       rmSync(join(dir, "AGENTS.md"));
       mkdirSync(join(dir, "AGENTS.md"));
       const state = readGlobalAgentsFileIn(dir);
-      // statSync.isDirectory() 在候选探测处已过滤目录 → findGlobalContextFileIn 跳过,
-      // 走"不存在"分支。真正命中 catch 的是"是文件但读不出"——用权限位不可行
-      // (Windows 权限模型不同),这里至少锁住目录形态不抛。
+      // statSync.isDirectory() already filters directories during candidate probe -> findGlobalContextFileIn skips it
+      // and takes the "missing" branch. The real catch path is "file exists but unreadable" — permission bits are not
+      // portable on Windows, so this at least locks that a directory does not throw.
       expect(state.exists).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });

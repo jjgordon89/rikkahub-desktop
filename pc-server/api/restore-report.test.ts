@@ -1,4 +1,4 @@
-// api/restore-report.test.ts — DELETE data/restore-report 清除上次云端恢复的降级报告(「知道了」)。
+// api/restore-report.test.ts — DELETE data/restore-report clears the degradation report from the last cloud restore (dismiss).
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,13 +30,13 @@ beforeEach(() => {
 });
 
 describe("data/restore-report", () => {
-  test("清除报告", async () => {
+  test("clears report", async () => {
     const res = await dismiss();
     expect(res?.status).toBe(200);
     expect(state.settings.lastRestoreReport).toBeNull();
   });
 
-  test("没有报告时幂等", async () => {
+  test("is idempotent when no report exists", async () => {
     await dismiss();
     const res = await dismiss();
     expect(res?.status).toBe(200);

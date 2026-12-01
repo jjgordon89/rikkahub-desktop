@@ -1,9 +1,9 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/edit-diff.ts(v0.83.0)。除本头注与 import
-// 路径外逐字保留:BOM 剥离/换行归一/精确→fuzzy 匹配链/重叠检测/unified patch/展示 diff。
-// 已删 computeEditsDiff(及 EditDiffResult/EditDiffError):pi 用它做 TUI 审批预览,PC 由
-// M2 渲染器从 details.diff 取,该函数在 PC 生产零调用(C1-③,死代码)。真实编辑的边界断言
-// 在 edit.ts 的 EditOperations(createBoundedEditOperations)层,不受影响。
+// Source: packages/coding-agent/src/core/tools/edit-diff.ts (v0.83.0). Kept verbatim except this header
+// and import paths: BOM stripping, newline normalization, exact->fuzzy match chain, overlap detection,
+// unified patch, and display diff. Removed computeEditsDiff (and EditDiffResult/EditDiffError): pi uses it
+// for TUI approval preview, while PC renders from details.diff (zero production callers, dead code).
+// Actual edit boundary assertions live in edit.ts EditOperations (createBoundedEditOperations).
 /**
  * Shared diff computation utilities for the edit and similar tools.
  */

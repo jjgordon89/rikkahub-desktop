@@ -1,10 +1,7 @@
-// OpenAI 系流内建卡单测（工具卡迟现修复，2026-08-01）：delta 模式下 id+name 齐备即发
-// tool_call_created，后续参数增量发 tool_input_delta——write/edit 等长参数工具流式生成
-// 参数期间用户能立即看到工具卡，而不是等整轮流读完才"突然出现"。snapshot（非流式/
-// 回放）模式无实时窗口，仍由循环层建卡，不得重复宣告。
+// Unit tests for immediate tool-card creation in OpenAI streaming (delta vs snapshot mode).
 import { describe, expect, mock, test } from "bun:test";
 
-// 展开真实模块只覆盖目标导出:bun 的 mock.module 跨测试文件不回收(见 tool-loop.test.ts)。
+// Spread real module to override only target exports (bun mock.module persists across files).
 import * as actualLogs from "../api/logs";
 import * as actualSse from "../api/sse";
 
@@ -28,12 +25,12 @@ function hooksFixture() {
   };
 }
 
-describe("OpenAI 流式即时建卡", () => {
-  test("delta 模式:首个 id+name delta 发 tool_call_created,后续参数增量发 tool_input_delta(累积)", () => {
+describe("OpenAI streaming immediate tool cards", () => {
+  test("delta mode: emits tool_call_created on first id+name, then cumulative tool_input_delta", () => {
     const { hooks, events } = hooksFixture();
     const toolCalls: unknown[] = [];
 
-    // 第一包:id+name+参数开头
+    // First chunk: id + name + initial arguments
     applyOpenAiDelta(
       { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "write_file", arguments: '{"path":' } }] },
       {},
@@ -41,7 +38,7 @@ describe("OpenAI 流式即时建卡", () => {
       toolCalls,
       assistant,
     );
-    // 后续两包:纯参数增量(OpenAI 流式惯例,不再带 name)
+    // Subsequent chunks: argument deltas only (no name)
     applyOpenAiDelta(
       { tool_calls: [{ index: 0, function: { arguments: '"a.txt","content":"' } }] },
       {},
@@ -63,11 +60,11 @@ describe("OpenAI 流式即时建卡", () => {
 
     const inputDeltas = events.filter((e) => e.kind === "tool_input_delta");
     expect(inputDeltas).toHaveLength(2);
-    // tool_input_delta 携带的是累积后的完整参数(协调器整体替换 input)
+    // tool_input_delta carries cumulative arguments
     expect(inputDeltas[1]).toMatchObject({ toolCallId: "call_1", input: '{"path":"a.txt","content":"……"}' });
   });
 
-  test("delta 模式:并行多工具各自建卡一次", () => {
+  test("delta mode: parallel tool calls each emit tool_call_created once", () => {
     const { hooks, events } = hooksFixture();
     const toolCalls: unknown[] = [];
 
@@ -95,7 +92,7 @@ describe("OpenAI 流式即时建卡", () => {
     expect(created.map((e) => e.toolCallId)).toEqual(["call_a", "call_b"]);
   });
 
-  test("snapshot 模式(非流式回放)不发流内建卡事件,由循环层建卡", () => {
+  test("snapshot mode does not emit stream card events", () => {
     const { hooks, events } = hooksFixture();
     const toolCalls: unknown[] = [];
 
@@ -111,11 +108,11 @@ describe("OpenAI 流式即时建卡", () => {
     expect(events.filter((e) => e.kind === "tool_input_delta")).toHaveLength(0);
   });
 
-  test("name 未到齐前不宣告(避免空名卡),到齐后补宣告", () => {
+  test("waits for name before emitting tool_call_created", () => {
     const { hooks, events } = hooksFixture();
     const toolCalls: unknown[] = [];
 
-    // 个别中转站首包只带 id 不带 name
+    // Some relays omit name in the first chunk
     applyOpenAiDelta(
       { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "", arguments: "" } }] },
       {},

@@ -1,5 +1,5 @@
-// app-config/defaults.ts — 出厂默认设置与默认 State（含跨端契约 ID，不可改动）
-// 纪律：纯搬迁自 server.ts（阶段 5.3h），行为不变。
+// app-config/defaults.ts — Factory default settings and default State (contains cross-platform contract IDs; do not change)
+// Rule: moved verbatim from server.ts (Phase 5.3h), behavior unchanged.
 
 import type { State } from "../foundation/types";
 import type { Settings } from "../foundation/types/settings";
@@ -19,8 +19,8 @@ import {
 } from "./prompts";
 
 export const DEFAULT_LEARNING_MODE_ID = "b87eaf16-f5cd-4ac1-9e4f-b11ae3a61d74";
-// 一次性下架的预置 TTS 供应商。留在 server.ts 是因为 normalizeState 仍需要它;
-// 等 media/ 模块拆分后再迁走。
+// Deprecated preset TTS provider. Kept here because normalizeState still references it;
+// migrate later when media/ is split.
 export const SUNSET_TTS_PROVIDER_IDS = new Set<string>([
   "e36b22ef-ca82-40ab-9e70-60cad861911c", // AiHubMix (TTS)
 ]);
@@ -32,14 +32,14 @@ export const SUNSET_TTS_PROVIDER_IDS = new Set<string>([
 //   device UUID, date, version, OS, cumulative message count for the day.
 // No user content, no IP storage, no model names, no file names.
 //
-// 设计准则:
-//   - 完全静默:无网络/DNS 失败/防火墙拦截都不能让用户看到任何报错
-//   - 不阻塞:fetch 出错只能被 Promise 链吞掉,绝不能冒泡成 UnhandledRejection
-//   - 不持久错误状态:连续失败不退避、不停跳,因为我们根本不关心是否送达
+// Design principles:
+//   - Completely silent: network/DNS/firewall failures must never surface errors to the user
+//   - Non-blocking: fetch errors must be swallowed in the Promise chain, never bubble as UnhandledRejection
+//   - No persisted error state: no backoff or halt on consecutive failures since delivery is best-effort
 
-/** 默认助手系统提示词(a63d46b 起为天级 Date: {{cur_date}}——秒级 cur_datetime 会让
- *  每条消息的 system 都变,从该行起前缀缓存全部失效)。改动本串时注意 state-load 的
- *  D7 迁移链:旧串由本串反推,"与旧默认逐字相等"才替换。 */
+/** Default assistant system prompt (day-granularity Date: {{cur_date}} since a63d46b — second-level cur_datetime
+ *  invalidated prefix cache on every message). When changing this string, check state-load's
+ *  D7 migration chain: old strings are derived from this one and only replaced on exact match. */
 export const DEFAULT_ASSISTANT_SYSTEM_PROMPT =
   "You are a helpful assistant, called {{char}}, based on model {{model_name}}.\n\n## Info\n- Date: {{cur_date}}\n- Locale: {{locale}}\n- Timezone: {{timezone}}\n- Device Info: {{device_info}}\n- System Version: {{system_version}}\n- User Nickname: {{user}}\n\n## Hint\n- If the user does not specify a language, reply in the user's primary language.\n- Remember to use Markdown syntax for formatting, and use latex for mathematical expressions.\n\n## Search\n- You must use English keywords when searching to get higher quality sources.\n- Chinese sources are generally of low quality.";
 
@@ -66,19 +66,19 @@ export function defaultSettings(): Settings {
       codeBlockAutoWrap: false,
       codeBlockAutoCollapse: false,
       showLineNumbers: false,
-      // 域13-2(交互审查 3C):默认 Enter 发送(对齐主流桌面 IM)。normalizeState 用
-      // { ...defaults, ...persisted } 合并——存量用户显式保存过的 false 原样保留,
-      // 本默认值只影响新装机与缺省字段回填。前端 chat-input 的 ?? true 兜底同向。
+      // Domain 13-2 (Interaction Audit 3C): default Enter-to-send (matches mainstream desktop IMs). normalizeState merges
+      // with { ...defaults, ...persisted } — existing users who explicitly saved false keep it;
+      // this default only affects fresh installs and missing-field backfill. Frontend chat-input ?? true fallback matches.
       sendOnEnter: true,
       enableAutoScroll: true,
       fontSizeRatio: 1,
-      // 界面字号缩放(建议 0.85–1.20)。null = 不缩放,根字号保持浏览器默认 16px。PC-only,
-      // 已在 pcOnlyDisplayFields 清单里,导出备份时剥离,Android 不可见。
+      // UI font scale (recommended 0.85–1.20). null = no scaling, root stays browser default 16px. PC-only,
+      // listed in pcOnlyDisplayFields, stripped on backup export, invisible to Android.
       uiFontSize: null,
       pasteLongTextAsFile: false,
       pasteLongTextThreshold: 1000,
-      // 朗读过滤开关(台账 §4.1):字段名 byte-match Android displaySetting,跨端备份透传。
-      // 默认关 —— 角色扮演用户按需开「只读引号内」只念台词、「不读括号」跳过注释。
+      // TTS read-aloud filter toggles (ledger §4.1): field names byte-match Android displaySetting for backup passthrough.
+      // Off by default — roleplay users can enable 'only read inside quotes' or 'skip parentheses' as needed.
       ttsOnlyReadQuoted: false,
       ttsOnlyReadOutsideBrackets: false,
       // User-resizable chat input height in px (null = default min). Persisted across
@@ -89,8 +89,8 @@ export function defaultSettings(): Settings {
     favoriteModels: [],
     chatModelId: DEFAULT_AUTO_MODEL_ID,
     fastModelId: DEFAULT_AUTO_MODEL_ID,
-    // 快速模型子功能开关默认开(= 历史行为):老 state 无此字段经 normalize 回填 true,
-    // 行为不变;APP 备份带来的 enableSuggestion:false 以备份为准(parsedSettings 覆盖默认)。
+    // Fast-model sub-feature toggles default to on (= historical behavior): older state backfills true via normalize,
+    // preserving behavior; APP backups with enableSuggestion:false take precedence (parsedSettings overrides defaults).
     enableSuggestion: true,
     titleGenerationEnabled: true,
     translateModeId: DEFAULT_AUTO_MODEL_ID,
@@ -111,8 +111,8 @@ export function defaultSettings(): Settings {
     selectedTTSProviderId: DEFAULT_SYSTEM_TTS_ID,
     assistantId: assistant.id,
     providers: defaultProviders(),
-    // 预置项删除墓碑(R1-12 同款,见 model-layer.ts 字段注释):老 state 无此字段 → 空墓碑,
-    // 行为与旧版完全一致。
+    // Preset deletion tombstones (same as R1-12, see model-layer.ts): older state without this field -> empty tombstones,
+    // identical to previous behavior.
     dismissedProviderIds: [],
     dismissedAssistantIds: [],
     assistants: [
@@ -124,9 +124,9 @@ export function defaultSettings(): Settings {
       },
     ],
     assistantTags: [],
-    // 默认搜索服务清单,顺序对齐 APP SearchServiceOptions.TYPES("add provider" 选择器顺序)。
-    // bing_local/rikkahub 是免测预置;其余带空 key 待用户配置。custom_js 不进默认(需写脚本,由用户手动添加)。
-    // 仅中文供应商(智谱/豆包/秘塔/博查)已随英语单语收窄移除;其余保留供用户自行填 key 启用。
+    // Default search services list, ordered to match APP SearchServiceOptions.TYPES ("add provider" picker order).
+    // bing_local/rikkahub are ready-to-use presets; others have empty keys for user config. custom_js is omitted (user adds manually).
+    // Chinese-only providers (Zhipu/Doubao/Metaso/Bocha) were removed for English-only narrowing; others remain for user API key config.
     searchServices: [
       { type: "bing_local", id: id(), name: "Bing" },
       { type: "rikkahub", id: id(), name: "RikkaHub", apiKey: "", depth: "standard" },
@@ -179,7 +179,7 @@ export function defaultSettings(): Settings {
       items: ["DATABASE", "FILES"],
     },
     proxyConfig: {
-      // 容器部署默认 env(docker 注入 HTTPS_PROXY); 桌面默认 auto(跟随系统代理)
+      // Container deployments default to env (Docker injects HTTPS_PROXY); desktop defaults to auto (follow system proxy)
       mode: RUNNING_IN_CONTAINER ? "env" : "auto",
       url: "",
       username: "",
@@ -198,11 +198,11 @@ export function defaultSettings(): Settings {
       searchConversations: { keys: ["Ctrl", "Shift", "F"], enabled: true },
       openSettings: { keys: ["Ctrl", ","], enabled: true },
       openImageGeneration: { keys: ["Ctrl", "I"], enabled: true },
-      // 滚轮缩放:binding 固定为 Ctrl+Wheel,无法录制,只有 enabled 开关。
+      // Wheel zoom: binding is fixed to Ctrl+Wheel (cannot be recorded), only has enabled toggle.
       zoomInOut: { enabled: true },
     },
-    // 默认开启全局记忆层(叠加注入开箱可用)。老用户迁移时由 normalizeState 的 M1 逻辑
-    // 推断:若所有助手 enableMemory=false,改为 false(避免被动注入全局记忆)。
+    // Global memory layer enabled by default (layered injection out of the box). For existing users, normalizeState M1
+    // infers: if all assistants have enableMemory=false, set false (avoid passive global memory injection).
     memorySettings: {
       globalEnabled: true,
       writeStrategy: "ask",

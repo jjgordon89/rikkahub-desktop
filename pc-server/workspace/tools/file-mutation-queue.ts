@@ -1,7 +1,7 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/file-mutation-queue.ts(v0.83.0),
-// 除本头注外逐字保留。不变量:绝不在 abort 监听器里 reject(那会在文件系统操作还在
-// 飞行时提前释放队列),每个 await 后检查 signal.aborted——见 write/edit 的 execute。
+// Source: packages/coding-agent/src/core/tools/file-mutation-queue.ts (v0.83.0).
+// Invariant: never reject inside abort listener (would release queue while I/O is in flight);
+// check signal.aborted after each await.
 
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";

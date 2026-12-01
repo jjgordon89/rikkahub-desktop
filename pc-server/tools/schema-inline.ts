@@ -1,24 +1,24 @@
-// tools/schema-inline.ts — MCP 工具 inputSchema 的 $ref 内联展开(单一净化层)
+// tools/schema-inline.ts — Inline $ref expansion for MCP tool inputSchemas (single sanitization layer)
 //
-// 为什么:开源 MCP 工具的 schema 越来越常用 $defs/$ref 复用子结构。我们的出线路里
-// OpenAI/Claude 对完整 schema($defs+$ref 原样)是兼容的,但 Google 原生路
-// (functionDeclarations.parameters 是 OpenAPI 子集)不认 $ref——悬空引用即 400,
-// 拒掉整条请求(安卓 #1974 实证)。在工具声明单源处(openAiMcpTools)展开,聊天引擎
-// 三家协议与 pi 引擎(general-tools/workspace-tools 复用同一声明)天然继承,未来
-// 新引擎亦然——这是比安卓(转换层各自展开)更靠上游的单点。
+// Why: open-source MCP tool schemas increasingly use $defs/$ref. While OpenAI/Claude accept
+// full schemas ($defs+$ref), Google's native API (functionDeclarations.parameters, an OpenAPI
+// subset) rejects $ref with 400 (Android #1974). Expanding at the single source (openAiMcpTools)
+// means all chat providers, pi engine (general-tools/workspace-tools), and future engines inherit it.
 //
-// 展开规则(镜像安卓 McpToolSchema.kt cf79246b,行为逐条对齐):
-//   - 只沿承载子 Schema 的关键字遍历;enum/const/default/examples 等字面量数据
-//     即使含 "$ref" 字段也原样保留(它们不是 schema)。
-//   - 与 $ref 同级的关键字(description/default 等)覆盖被引用定义的同名键。
-//   - 循环引用在回到自身处截断,只保留被引用定义的 type。
-//   - 无法解析的引用(外部 URL/指针不存在)去掉 $ref,退化为不限制类型——发悬空
-//     引用必 400,发宽松 schema 只是模型少一层约束。
-//   - 展开后 $defs 整体丢弃(已无人引用)。
+//
+//
+// Expansion rules (mirroring Android McpToolSchema.kt cf79246b):
+//   - Only traverse sub-schema keywords; literal data like enum/const/default/examples
+//     are kept verbatim even if they contain "$ref" (not schemas).
+//   - Sibling keywords alongside $ref (description/default, etc.) override referenced keys.
+//   - Circular references break at self-reference, keeping only the referenced type.
+//   - Unresolvable refs (external URLs / missing pointers) drop $ref and degrade to unconstrained
+//     (dangling refs always 400; a looser schema only drops a constraint).
+//   - Drop $defs after expansion (no longer referenced).
 
 import type { JsonValue } from "../foundation/types";
 
-/** 值为子 Schema(或其数组)的关键字——递归展开沿这些键下行。 */
+/** Keywords whose values are sub-schemas (or arrays thereof) — traversed recursively. */
 const SCHEMA_KEYWORDS = new Set([
   "items",
   "prefixItems",
@@ -38,7 +38,7 @@ const SCHEMA_KEYWORDS = new Set([
   "contentSchema",
 ]);
 
-/** 值为「名称 -> 子 Schema」映射的关键字。 */
+/** Keywords whose values are name -> sub-schema maps. */
 const SCHEMA_MAP_KEYWORDS = new Set([
   "properties",
   "patternProperties",
@@ -47,7 +47,7 @@ const SCHEMA_MAP_KEYWORDS = new Set([
   "definitions",
 ]);
 
-/** 工具 inputSchema 里没有任何文档内引用时返回 true,调用方可跳过克隆(零开销快路径)。 */
+/** Returns true if inputSchema has no in-document refs, allowing callers to skip cloning (fast path). */
 function hasLocalRef(node: JsonValue): boolean {
   if (Array.isArray(node)) return node.some(hasLocalRef);
   if (node !== null && typeof node === "object") {
@@ -59,7 +59,7 @@ function hasLocalRef(node: JsonValue): boolean {
   return false;
 }
 
-/** 解析文档内 JSON Pointer 引用(如 #/$defs/Foo);找不到或非文档内引用返回 null。 */
+/** Resolve an in-document JSON Pointer ref (e.g. #/$defs/Foo); returns null if missing or external. */
 function resolvePointer(root: JsonValue, ref: string): JsonValue | null {
   if (!ref.startsWith("#")) return null;
   const tokens = ref.slice(1).split("/").filter(Boolean)
@@ -83,7 +83,7 @@ function inlineSchema(schema: JsonValue, root: JsonValue, resolving: ReadonlySet
   if (schema === null || typeof schema !== "object") return schema;
   const record = schema as Record<string, JsonValue>;
   const ref = typeof record.$ref === "string" ? record.$ref : null;
-  // 先递归子结构(剥掉 $ref 键本身),同级关键字先就位——它们之后要覆盖被引用定义。
+  // Recurse into sub-structures first (stripping $ref); sibling keywords will override the referenced def.
   const inlined: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(record)) {
     if (key === "$ref") continue;
@@ -103,10 +103,10 @@ function inlineSchema(schema: JsonValue, root: JsonValue, resolving: ReadonlySet
   const target = resolvePointer(root, ref);
   let expanded: Record<string, JsonValue>;
   if (target === null || target === undefined) {
-    // 无法解析:去掉 $ref,退化为不限制类型(发悬空引用必 400,宽松 schema 只是少一层约束)。
+    // Unresolvable: drop $ref and degrade to unconstrained (dangling ref always 400).
     expanded = {};
   } else if (resolving.has(ref)) {
-    // 循环引用:回到自身处截断,只保留被引用定义的 type。
+    // Circular ref: break at self-reference, keeping only the referenced definition's type.
     const targetType = target !== null && typeof target === "object" && !Array.isArray(target)
       ? (target as Record<string, JsonValue>).type
       : undefined;
@@ -117,17 +117,17 @@ function inlineSchema(schema: JsonValue, root: JsonValue, resolving: ReadonlySet
       ? (expandedNode as Record<string, JsonValue>)
       : {};
   }
-  // 与 $ref 同级的关键字覆盖被引用定义(展开值在前,本地键在后)。
+  // Sibling keywords override referenced definition (expanded first, local keys after).
   return { ...expanded, ...inlined };
 }
 
-/** MCP 工具 inputSchema 出线净化:内联展开所有文档内 $ref,丢弃 $defs。
- *  无 $ref 的 schema 原对象返回(调用方零拷贝成本,数量占绝大多数)。 */
+/** Outbound sanitization for MCP tool inputSchema: inline all in-document $refs and drop $defs.
+ *  Schemas without $ref are returned as-is (zero-copy fast path for the common case). */
 export function inlineMcpToolSchema(schema: JsonValue): JsonValue {
   if (!hasLocalRef(schema)) return schema;
   const inlined = inlineSchema(schema, schema, new Set());
-  // $defs/$definitions 是纯引用容器,展开后已无人引用——留在根上只会白占 token
-  // (Google 路还会因未知关键字增加 400 面),丢弃。
+  // $defs/$definitions are pure ref containers, unused after expansion — keeping them wastes tokens
+  // (and increases 400 risk on Google); drop them.
   if (inlined !== null && typeof inlined === "object" && !Array.isArray(inlined)) {
     const { $defs: _defs, definitions: _definitions, ...rest } = inlined as Record<string, JsonValue>;
     return rest;

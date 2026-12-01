@@ -1,19 +1,8 @@
-// 工具调用协议契约:跨引擎、跨 provider 的"退化工具卡不得投影成空"不变式。
-//
-// 动机(2026-09-05 / 09-07 三起同族报障,均表现为火山 400):
-// ① 续传稀疏数组洞 → input 里 null 项(MissingParameter input.role);
-// ② 历史 reasoning 项私有形态(input.role);
-// ③ Responses 双 id 串台产空参幽灵卡 → MissingParameter input.arguments。
-// 三次触发物不同,但都是同一个类:**某条投影路径把"缺失"表达成了空值,而严格端点按
-// 必填校验拒整个请求**。逐点修永远修不完——每接一个新引擎/新 provider 就多一批投影点。
-//
-// 本文件把不变式机械化,两道防线:
-// - A(行为):喂同一个退化工具卡(空 input + 空 output,即"有调用无结果"的落库形态),
-//   要求每条上线路径都产出非空 arguments 与非空结果内容。这是所有严格端点的公共下界。
-// - B(完整性):协议判别符(function_call / function_call_output / tool_result /
-//   role:"tool" / functionResponse / role:"toolResult")的构造点文件集必须与登记表一致。
-//   新引擎一旦自建投影而没走 tools/format.ts 的两个单源函数,本测试立刻变红——它不判断
-//   新代码对不对,它强迫作者做出并登记这个决定(同 backup/android-contract-sync.test.ts 纪律)。
+// Tool-call protocol contract: degenerate tool cards must never project to empty arguments or results.
+// Two guards:
+// - A (behavior): feed a degenerate tool card (empty input + empty output) through every wire path
+//   and assert non-empty arguments and non-empty result content.
+// - B (completeness): every file constructing protocol tool-call/result items must be registered.
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -30,7 +19,7 @@ import {
 import { chatToolCallsFromNormalized, responseApiToolCallItems } from "../inference-engine/providers";
 import { seedPiSessionFromHistory } from "../pi-engine/context-encoder";
 
-/** 退化工具卡:参数与结果双缺。旧 id 串台产的幽灵卡、中断残留卡都是这个形状。 */
+/** Degenerate tool card: missing both arguments and output. */
 const DEGENERATE: ToolPart = {
   type: "tool",
   toolCallId: "call_degenerate",
@@ -50,25 +39,25 @@ function nonEmpty(value: unknown): boolean {
     return value.length > 0 && value.every((entry) => {
       if (typeof entry === "string") return entry.trim().length > 0;
       if (entry && typeof entry === "object" && "text" in entry) return String((entry as { text?: unknown }).text ?? "").trim().length > 0;
-      return true; // 图片等非文本块自带内容
+      return true; // Non-text blocks (e.g. images) carry their own content
     });
   }
   if (value && typeof value === "object") return Object.keys(value).length > 0;
   return false;
 }
 
-describe("A 行为:退化工具卡在每条上线路径都不得投影成空", () => {
-  test("Responses 历史编码(对话模式第二问的实际来源)", () => {
+describe("A behavior: degenerate tool cards never project to empty on any wire path", () => {
+  test("Responses history encoding", () => {
     const items = responseApiMessagesFromUiMessages([assistantRow()]) as Array<Record<string, unknown>>;
     const call = items.find((item) => item.type === "function_call")!;
     const output = items.find((item) => item.type === "function_call_output")!;
     expect(nonEmpty(call.arguments)).toBe(true);
     expect(nonEmpty(output.output)).toBe(true);
-    // call_id 两侧必须配对,否则上游报 "No tool output found for function call"。
+    // call_id must match on both sides, otherwise upstream reports missing tool output.
     expect(call.call_id).toBe(output.call_id);
   });
 
-  test("chat-completions 历史编码 + Google contents(经同一 ApiMessage 中间层)", () => {
+  test("chat-completions history encoding + Google contents", () => {
     const items: Array<Record<string, unknown>> = [];
     appendAssistantApiMessages(items as never, assistantRow(), true);
     const assistantTurn = items.find((item) => Array.isArray(item.tool_calls))!;
@@ -77,8 +66,7 @@ describe("A 行为:退化工具卡在每条上线路径都不得投影成空", (
     expect(nonEmpty(toolCalls[0]!.function.arguments)).toBe(true);
     expect(nonEmpty(toolTurn.content)).toBe(true);
 
-    // Google 侧消费同一中间层:functionCall.args 是对象(空对象合法),functionResponse
-    // 的 result 文本不得为空——Gemini 不按必填拒,但"无结果"的表述必须与另两系一致。
+    // Google consumes the same intermediate layer: functionResponse result text must be non-empty.
     const contents = googleContentsFromApiMessages(items as never);
     const responseTurn = contents.find((entry) =>
       Array.isArray(entry.parts) && entry.parts.some((part) => part && typeof part === "object" && "functionResponse" in part),
@@ -87,7 +75,7 @@ describe("A 行为:退化工具卡在每条上线路径都不得投影成空", (
     expect(nonEmpty(fr.response.result)).toBe(true);
   });
 
-  test("Claude tool_result(Anthropic 明确拒空 text block)", () => {
+  test("Claude tool_result (Anthropic rejects empty text blocks)", () => {
     const block = claudeToolResultBlock({
       role: "tool",
       tool_call_id: DEGENERATE.toolCallId,
@@ -97,13 +85,13 @@ describe("A 行为:退化工具卡在每条上线路径都不得投影成空", (
     expect(nonEmpty(block.content)).toBe(true);
   });
 
-  test("流式续传投影(本轮 encodeNextTurn 的唯一入口)", () => {
+  test("streaming continuation projection (encodeNextTurn)", () => {
     const normalized = [{ id: "call_degenerate", name: "lookup", arguments: "" }];
     expect(nonEmpty(responseApiToolCallItems(normalized)[0]!.arguments)).toBe(true);
     expect(nonEmpty(chatToolCallsFromNormalized(normalized)[0]!.function.arguments)).toBe(true);
   });
 
-  test("pi 引擎(工作区模式)上下文编码", () => {
+  test("pi engine (workspace mode) context encoding", () => {
     const manager = SessionManager.inMemory(process.cwd());
     seedPiSessionFromHistory({
       manager,
@@ -115,25 +103,22 @@ describe("A 行为:退化工具卡在每条上线路径都不得投影成空", (
   });
 });
 
-// ── B 完整性:协议构造点文件集登记 ────────────────────────────────────────────
-// 登记表 = "已审阅过、确认经 tools/format.ts 单源投影(或本身就是那个单源)"的文件。
+// ── B completeness: registered protocol construction files ───────────────────
+// Files audited to project through tools/format.ts single-source helpers.
 const REGISTERED_PROTOCOL_FILES: ReadonlySet<string> = new Set([
-  // 三家 provider 的消息编码器:tool_calls.arguments 经 toolArgumentsJson,
-  // 结果项经 toolResultTextForApi / claudeBlocksFromUiParts(内部同一占位常量)。
+  // Provider message encoders: toolArgumentsJson + toolResultTextForApi / claudeBlocksFromUiParts.
   "inference-engine/message-builder.ts",
-  // Gemini Interactions 路的 step 构造:function_call.arguments 从 toolArgumentsJson/
-  // JSON.parse 收口、function_result 经 toolResultTextForApi(空输出占位同常量)。
+  // Gemini Interactions step construction.
   "inference-engine/interactions.ts",
-  // 流式工具循环的 provider 适配层(含续传投影 responseApiToolCallItems /
-  // chatToolCallsFromNormalized 与三家 encodeNextTurn)。
+  // Streaming tool-loop provider adapter layer.
   "inference-engine/providers.ts",
-  // 审批续跑的结果项回放。
+  // Approval continuation result replay.
   "conversations/orchestrator.ts",
-  // 工作区引擎:DB 历史 → pi 消息(toolResult 空输出补同一占位常量)。
+  // Workspace engine: DB history -> pi messages.
   "pi-engine/context-encoder.ts",
 ]);
 
-/** 协议判别符:出现即意味着"这里在构造发给模型的工具调用/结果项"。 */
+/** Protocol discriminators indicating tool-call/result construction. */
 const PROTOCOL_MARKERS = [
   'type: "function_call"',
   'type: "function_call_output"',
@@ -161,8 +146,8 @@ function sourceFiles(dir: string): string[] {
   return out;
 }
 
-describe("B 完整性:协议构造点必须登记(新引擎的强制路口)", () => {
-  test("构造点文件集与登记表一致", () => {
+describe("B completeness: protocol construction sites must be registered", () => {
+  test("construction files match registry", () => {
     const found = new Set<string>();
     for (const file of sourceFiles(SERVER_ROOT)) {
       const source = readFileSync(file, "utf8");
@@ -172,13 +157,12 @@ describe("B 完整性:协议构造点必须登记(新引擎的强制路口)", ()
     const unregistered = [...found].filter((file) => !REGISTERED_PROTOCOL_FILES.has(file)).sort();
     expect(
       unregistered,
-      `以下文件在构造发给模型的工具调用/结果项,但未登记:\n  ${unregistered.join("\n  ")}\n` +
-        "请确认它的 arguments 经 tools/format.ts 的 toolArgumentsJson、结果内容经 toolResultTextForApi " +
-        "(Claude 系走 claudeBlocksFromUiParts,共用 UNRESOLVED_TOOL_RESULT_TEXT),然后登记进 " +
-        "REGISTERED_PROTOCOL_FILES。空 arguments / 空结果内容会被严格端点(火山等)按必填校验 400。",
+      `Unregistered files constructing tool-call/result items:\n  ${unregistered.join("\n  ")}\n` +
+        "Ensure arguments use toolArgumentsJson and results use toolResultTextForApi (or claudeBlocksFromUiParts), " +
+        "then add them to REGISTERED_PROTOCOL_FILES.",
     ).toEqual([]);
-    // 登记表不得留下已删除/已重构掉的陈旧条目。
+    // Registry must not retain stale entries.
     const stale = [...REGISTERED_PROTOCOL_FILES].filter((file) => !found.has(file)).sort();
-    expect(stale, `登记表存在陈旧条目(文件已不再构造协议项):\n  ${stale.join("\n  ")}`).toEqual([]);
+    expect(stale, `Stale registry entries (no longer construct protocol items):\n  ${stale.join("\n  ")}`).toEqual([]);
   });
 });

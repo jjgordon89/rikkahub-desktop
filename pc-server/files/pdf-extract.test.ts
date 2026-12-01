@@ -1,7 +1,8 @@
-// pdf-extract.test.ts — 专题4:PDF 流式提取(fz_stream + fd)的回归防线。
-// 程序化构造一份 xref 偏移正确的最小 PDF,真实走 mupdf wasm:验证 Stream 句柄的
-// read/seek 回调链路(readSync 直读进 wasm 堆窗口)能解析出文本,且逐页进度回调可用。
-// ⚠️ 若本测试失败在 openDocument,大概率是有人把流式打开"简化"回了整文件 buffer。
+// pdf-extract.test.ts — Topic 4: regression guard for streaming PDF extraction (fz_stream + fd).
+// Programmatically builds a minimal PDF with valid xref offsets and runs it through mupdf wasm
+// to verify the Stream read/seek callback path (readSync directly into the wasm heap window)
+// extracts text and invokes per-page progress callbacks.
+// Warning: if this test fails at openDocument, streaming open was likely regressed to full-file buffering.
 
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -31,8 +32,8 @@ function buildMinimalPdf(text: string): Buffer {
   return Buffer.from(pdf, "latin1");
 }
 
-describe("extractPdfText(fz_stream 流式打开)", () => {
-  test("fd 流式解析出文本并逐页回调进度", async () => {
+describe("extractPdfText (fz_stream streaming open)", () => {
+  test("extracts text via fd streaming and reports per-page progress", async () => {
     const dir = mkdtempSync(join(tmpdir(), "rikka-pdf-"));
     const pdfPath = join(dir, "hello.pdf");
     writeFileSync(pdfPath, buildMinimalPdf("Hello RikkaHub"));

@@ -1,5 +1,5 @@
-// tools/execution.ts — 工具执行调度器（executeToolCall：搜索/技能/本地/记忆/MCP 分发、结果 → UI parts、二进制落盘）
-// 纪律：纯搬迁自 server.ts（阶段 5.3e），行为不变。
+// tools/execution.ts — Tool execution dispatcher (search/skills/local/memory/MCP, UI parts, binary file saves).
+// Rule: pure move from server.ts (phase 5.3e), behavior unchanged.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { bumpAnalyticsMcpCount, bumpAnalyticsSearchCount } from "../app-config/analytics";
@@ -27,11 +27,8 @@ import { executeBrowserTool, isBrowserTool } from "./browser-tools";
 import { executeSshTool, isSshTool } from "./ssh-tools";
 import { executeTelegramTool, isTelegramTool } from "./telegram-tools";
 
-/** save_memory 工具执行(1.3.2)。模型只提议 content,应用按 writeStrategy 决定落地方式:
- *  - always_assistant + 助手层启用 → 直接存助手层
- *  - always_global + 全局层启用 → 直接存全局层
- *  - ask(默认)、或 always_* 但对应层未启用(M3 矛盾组合降级)→ 进待确认队列
- *  ★ 返回值不含 pending: true —— 生成不在此暂停(区别于 ask_user 的审批挂起机制,§6.2)。 */
+/** Execute save_memory tool (1.3.2): routes to assistant/global store or pending queue per writeStrategy.
+ *  Does not pause generation (unlike ask_user approval suspension). */
 async function runSaveMemoryTool(
   assistant: Assistant,
   args: Record<string, JsonValue>,
@@ -53,9 +50,7 @@ async function runSaveMemoryTool(
     return { status: "saved", scope: "global", content: mem.content };
   }
 
-  // 进待确认队列。context 从 executeToolCall 透传(流式路径含当前会话 + 节点),用于前端确认
-  // 面板标注来源会话(标题快照)。非流式路径 context 缺失 → conversationId 留空(仅丧失来源追溯,
-  // 不影响核心入队/确认流程)。
+  // Enqueue for user confirmation with optional conversation context for source attribution.
   const result = await memoryStore.enqueuePending({
     conversationId: context?.conversationId ?? "",
     conversationTitle: context?.conversationTitle,
@@ -65,8 +60,8 @@ async function runSaveMemoryTool(
     messageNodeId: context?.messageNodeId,
   });
   broadcastMemoryUpdate();
-  if (result === null) return { status: "deduped" };       // M7:与现有 pending 完全相同,跳过
-  if (result === "overflow") return { status: "overflow" }; // M7:队列已满,徽章变体高亮提醒
+  if (result === null) return { status: "deduped" };       // M7: identical to existing pending item
+  if (result === "overflow") return { status: "overflow" }; // M7: pending queue full
   return { status: "queued", pendingId: result.pendingId };
 }
 
@@ -108,15 +103,9 @@ export async function executeToolCall(
     return executeTelegramTool(name, args);
   }
   if (name === "save_memory") return runSaveMemoryTool(assistant, args, context);
-  // 工作区工具（pi 移植层）：会话必须绑定工作区，守卫链在 runtime 内（同 search_web
-  // 关闭后拒执的语义：历史残留调用招拒绝文案回灌模型）。
+  // Workspace tools (pi port): requires bound workspace; guards live in runtime.
   if (isWorkspaceToolName(name)) return runWorkspaceTool(name, args, context);
-  // 联网搜索是可关闭的工具(全局 enableWebSearch 开关)。关闭后,tools 数组里不再声明
-  // search_web,但历史消息里残留的 search tool_call 仍会诱导模型再次调用——而本函数原本
-  // 无条件执行真搜索,造成"关了搜索 AI 照样搜"的 bug。加守卫与 use_skill(6266) /
-  // callMcpTool(5912) 的"本轮未启用则拒绝执行"语义对齐(安卓等价:未注册到本轮 tools 表
-  // 的工具根本查不到 execute)。throw 经调用方 catch 转成 tool_result 回灌,模型看到
-  // "已禁用"即停止。
+  // Guard web search against historical tool_call invocations when enableWebSearch is off.
   if (name === "search_web") {
     if (!state.settings.enableWebSearch) {
       throw new Error(
@@ -153,19 +142,13 @@ export async function executeToolCall(
   }
   if (name.startsWith("mcp__")) {
     bumpAnalyticsMcpCount();
-    // 专题9 MCP OAuth 2.1 + D13(复查):调用前只补新"目标服务器"的临期令牌——旧实现
-    // 串行刷全部服务器,一个坏端点的网络超时会拖慢所有无关工具调用。刷新结果写回
-    // state,后续取 state.settings.mcpServers 即最新。
+    // Topic 9 MCP OAuth 2.1 + D13: refresh only the target server's expiring token before invocation.
     const target = resolveMcpToolServer(assistant, name, state.settings.mcpServers);
     if (target) await ensureFreshMcpToken(target.server);
     try {
       return await callMcpTool(assistant, name, args, state.settings.mcpServers, addLog);
     } catch (err) {
-      // 决策④(7.2):MCP 失败把开发者向报错升级为机器可读的【结构化诊断】再回灌——模型靠
-      // kind/retryable/action 一眼分清"可自救(重试/换工具)"还是"不可自救(告知用户)",
-      // 不再对授权过期等救不活的故障死磕烧轮次。原始 exception 保留在 cause 尾部备查。
-      // 错误仍走 toolExecutionErrorPayload 的 {error} 字符串契约,只是内容换成诊断文本——
-      // 契约零变更,UI 失败卡与消息回放层不受影响。诊断抛出的同时喂给 Supervisor 记账。
+      // Decision 4 (7.2): convert MCP failures into structured diagnostics for the model and report to Supervisor.
       throw mcpToolFailureError(target?.server ?? null, name, err);
     }
   }
@@ -183,9 +166,7 @@ async function saveToolBinaryContent(data: string, mime: string, prefix: string)
   return `/api/files/${fileId}/content`;
 }
 
-/** 把各种工具原始返回值归一化为 ToolResult。
- *  特别地，MCP 返回的图片不再直接落盘，而是以 fileCreations 描述符交给协调器处理，
- *  避免工具执行层直接修改 state.files。 */
+/** Normalize raw tool outputs to ToolResult; MCP images are returned as fileCreations descriptors for the orchestrator. */
 export async function toolResultToParts(toolResult: unknown): Promise<ToolResult> {
   if (isRecord(toolResult) && Array.isArray(toolResult.output)) {
     const fileCreations: Array<{ data: string; mime: string; prefix: string }> = [];
@@ -217,7 +198,7 @@ export async function toolResultToParts(toolResult: unknown): Promise<ToolResult
         const data = String(item.data ?? item.base64 ?? "");
         const mime = String(item.mimeType ?? item.mime_type ?? "image/png");
         if (data) {
-          // 不直接保存文件，把描述符交给协调器，由它统一写盘并生成 /api/files/{id}/content URL。
+          // Hand off descriptor to orchestrator to persist and generate /api/files/{id}/content URL.
           fileCreations.push({ data, mime, prefix: "mcp-image" });
         }
         continue;
@@ -236,7 +217,7 @@ export async function toolResultToParts(toolResult: unknown): Promise<ToolResult
   return { output: [{ type: "text", text: JSON.stringify(toolResult) }] };
 }
 
-/** 将 ToolResult 中的 fileCreations 落盘，并补充对应的 image parts。 */
+/** Persist ToolResult fileCreations to disk and append corresponding image parts. */
 export async function realizeToolResult(result: ToolResult): Promise<ToolOutputEntry[]> {
   const extra: MessagePart[] = [];
   if (result.fileCreations) {

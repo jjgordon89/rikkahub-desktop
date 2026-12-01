@@ -1,5 +1,4 @@
-// tools/definitions.ts — 工具定义生成
-// 纪律：根据 assistant / settings 切片生成 OpenAI 格式的 function tool schema，不读写 state。
+// tools/definitions.ts — OpenAI-format function tool schema generation (pure, no state access)
 
 import { formatKeyLocal, getStringArray, isRecord } from "../foundation/utils";
 import type { Assistant, JsonValue, MemorySettings } from "../foundation/types";
@@ -101,10 +100,8 @@ export function openAiSkillTools(assistant: Assistant, listSkillsImpl = listSkil
 export function openAiLocalTools(assistant: Assistant, memorySettings: MemorySettings) {
   const enabled = new Set((assistant.localTools ?? []).map((tool) => isRecord(tool) ? String(tool.type ?? "") : String(tool)));
   const tools = [];
-  // save_memory(1.3.2):模型只负责"提议"记忆,不感知层级(全局/助手对模型透明)。暴露条件:
-  //   (助手层 enableMemory 或 全局层 globalEnabled)至少一个开
-  //   且 writeStrategy !== "readonly"(只读模式不暴露,模型只看注入的已有记忆)
-  // 替代旧的 memory_tool(create/edit/delete)——v1 废弃模型 edit/delete,定位歧义从根本上绕开(N3)。
+  // save_memory (1.3.2): exposed when either assistant or global memory is enabled and
+  // writeStrategy !== "readonly" (replaces deprecated memory_tool edit/delete).
   const canWriteMemory = (assistant.enableMemory || memorySettings.globalEnabled)
     && memorySettings.writeStrategy !== "readonly";
   if (canWriteMemory) {
@@ -212,9 +209,7 @@ export function openAiMcpTools(assistant: Assistant, mcpServers: JsonValue[]) {
           function: {
             name: `mcp__${String(tool.name ?? "").replace(/[^a-zA-Z0-9_-]/g, "_")}`,
             description: String(tool.description ?? `MCP tool from ${serverName}`),
-            // $ref 内联展开(安卓 cf79246b 同款):Google 原生路不认悬空引用,整条请求
-            // 400;展开在声明单源处做,聊天引擎三家协议与 pi 引擎同源继承。无 $ref 时
-            // 原对象透传(零拷贝)。
+            // Inline $ref (required by Google native API); zero-copy passthrough when no $ref exists.
             parameters: tool.inputSchema && typeof tool.inputSchema === "object"
               ? inlineMcpToolSchema(tool.inputSchema)
               : { type: "object", properties: {} },

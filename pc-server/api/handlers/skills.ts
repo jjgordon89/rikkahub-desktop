@@ -1,5 +1,5 @@
-// api/handlers/skills.ts — 技能路由（skills 列表/详情/文件/导入）
-// 纪律：纯搬迁自 server.ts routeApi()。
+// api/handlers/skills.ts — Skill routes (list, detail, files, import).
+// Discipline: extracted verbatim from server.ts routeApi().
 
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,8 +10,8 @@ import { updateSettings } from "../../app-config";
 import { importSkillFromBuffer, importSkillFromGitHub } from "../../tools/skills-import";
 
 export async function handleSkillRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
-  // P4:列表带诊断(available=false 的技能 pi 拒加载,前端内联警告;字段只增不减,
-  // 旧消费方向后兼容)。
+  // P4: list includes diagnostics (pi refuses available=false skills; frontend shows inline warnings;
+  // additive fields only for backwards compatibility).
   if (path === "skills" && request.method === "GET") return json(listSkillsWithDiagnostics());
   const skillFiles = path.match(/^skills\/([^/]+)\/files$/);
   if (skillFiles && request.method === "GET") {
@@ -35,8 +35,8 @@ export async function handleSkillRoutes(request: Request, _url: URL, path: strin
     if (!dir) return error("Invalid skill name", 400);
     mkdirSync(dir, { recursive: true });
     const content = String(body.content ?? defaultSkillContent(requestedName));
-    // 原子写(对齐 APP 9f02586d):先写同目录临时文件再 rename 覆盖——写到一半失败
-    // 时原文件完好,不会出现半截 SKILL.md 让技能既在列表又加载失败。
+    // Atomic write (matches mobile 9f02586d): write temp file in same dir then rename — if a write
+    // fails mid-way, the original file stays intact without a half-written SKILL.md.
     const target = join(dir, "SKILL.md");
     const temp = join(dir, ".SKILL.md.tmp");
     writeFileSync(temp, content);
@@ -45,9 +45,8 @@ export async function handleSkillRoutes(request: Request, _url: URL, path: strin
     if (!metadata) return error("Skill frontmatter must include name and description", 400);
     return json({ status: "ok", skill: { ...metadata, content } });
   }
-  // 复制技能为整棵目录树(SKILL.md + 随附脚本/资料),frontmatter name 同步改新名。
-  // 新名由前端算好序号后缀传入(与各设置条目「名字(N)」同款命名纪律);服务端只验
-  // 合法性,不承担取名。
+  // Duplicate the entire skill directory tree (SKILL.md + bundled scripts/assets), updating frontmatter name.
+  // The frontend computes the numbered suffix name; the server only validates it.
   if (path === "skills/copy" && request.method === "POST") {
     const body = await readJson<{ name?: string; targetName?: string }>(request);
     const name = String(body.name ?? "").trim();
@@ -68,9 +67,8 @@ export async function handleSkillRoutes(request: Request, _url: URL, path: strin
     }
   }
   if (path === "skills/import-file" && request.method === "POST") {
-    // 对齐安卓 commit af9b1f35：支持从本地文件导入单个 Markdown 或 ZIP 技能包。
-    // 前端用 multipart/form-data 把文件 POST 上来；这里取出二进制内容后委派给
-    // importSkillFromBuffer 处理。
+    // Matches Android commit af9b1f35: import a single Markdown file or ZIP skill bundle.
+    // Frontend POSTs multipart/form-data; extract bytes and delegate to importSkillFromBuffer.
     try {
       const form = await request.formData();
       const file = form.get("file");

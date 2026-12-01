@@ -1,35 +1,18 @@
 import { PLAN_MODE_SYSTEM_PROMPT } from "../agents/agent-mode";
-// pi-engine/resources.ts — pi 会话资源装配(P4,方案 §三/§4.2 的落点)
+// pi-engine/resources.ts — pi session resource assembly (P4)
 //
-// 统一管理模型的执行层:每类资源只有一个"家",pi 每次会话由此注满——
-// - 技能:唯一技能库 pc-data/skills/(additionalSkillPaths)+ noSkills:true 在路径层
-//   封死 pi 默认目录(agentDir/skills 与 cwd/.pi/skills,"不搞项目级"落实在源头);
-//   skillsOverride 再做 assistant.enabledSkills 白名单 + 滤 project 来源(防御纵深)。
-// - 设置:SettingsManager.inMemory + projectTrusted:false——零文件 I/O,工作区里的
-//   .pi/settings.json 与 .pi/SYSTEM.md(resource-loader.discoverSystemPromptFile 按
-//   projectTrusted 门控)两个不可信注入面一并封死(P1 纪要遗留项)。
-// - AGENTS.md(全局+项目两层,全部走 pi 原生上下文件通道):
-//   全局层(引擎中立的家 pc-data/AGENTS.md,见 agents/global-agents.ts)经
-//   agentsFilesOverride 以 virtual file 注入(SDK 官方宿主姿势,examples/sdk/
-//   07-context-files.ts 同款)——渲染进 pi 原生 <project_context>/<project_instructions>
-//   管线,与项目层同格式;上游对上下文件的任何改进(渲染/去重/权重)自动继承。
-//   项目层走 pi 原生 loadProjectContextFiles(cwd 祖先链),同一 override 里做
-//   词法过滤(越出工作区边界的祖先滤掉,提示词层与工具层同一边界纪律)。
-//   排序:全局件 unshift 在 override 输出首位 = pi 原生 agentDir 全局件的既有序。
-// - 人设+记忆:appendSystemPrompt 单一插槽(§3.4,只放我们自己的域:人设/记忆/
-//   搜索指引/教学行/注入面),内容会话级冻结(见下)。
-// - 扩展/prompt 模板/主题:v1 全关(noExtensions/noPromptTemplates/noThemes),
-//   pi 的资源面只开技能与上下文文件两类。
+// Unified resource assembly for each pi session:
+// - Skills: single skill store pc-data/skills/ via additionalSkillPaths + noSkills:true to block pi defaults;
+//   skillsOverride applies assistant.enabledSkills allowlist and filters project-scoped skills.
+// - Settings: SettingsManager.inMemory + projectTrusted:false (zero file I/O, blocks untrusted .pi/SYSTEM.md).
+// - AGENTS.md: global pc-data/AGENTS.md injected as virtual file first, followed by lexically bounded project files.
+// - Persona + memory: single appendSystemPrompt slot, frozen per conversation for prefix cache stability.
+// - Extensions / prompt templates / themes: disabled in v1.
 //
-// 冻结纪律(§4.8/§9.2):appendSystemPrompt 同会话内必须逐字节稳定;上下文件
-// 在 ResourceLoader.reload 时点定格(每轮生成装配一次,用户编辑下轮生效——与
-// 技能开关同语义)。
-// - 人设:renderTemplate 含时间类模板变量,渲染结果按 会话+助手+原文指纹 冻结——
-//   原文中途被改 → 指纹变 → 重渲染(与聊天引擎"改人设立即生效"同语义,破一次缓存);
-//   原文不变 → 时间变量定格在首轮。
-// - 记忆/最近会话:直接复用聊天引擎的 frozenContextBlocks(同一冻结生命周期与
-//   失效面:设置页手动改记忆 → invalidateContextSnapshots → 两个引擎同时重建)。
-// - 搜索指引/教学行:内容只随设置变(服务名/技能库路径),天然稳定。
+// Freezing discipline: appendSystemPrompt must be byte-stable within a conversation.
+// - Persona: frozen by conversation + assistant + raw template fingerprint (re-renders only if edited).
+// - Memory / recent conversations: reuses chat engine's frozenContextBlocks.
+// - Search guidance / instructions: stable unless settings change.
 
 import { mkdirSync } from "node:fs";
 import { isAbsolute, resolve, sep } from "node:path";
@@ -51,14 +34,13 @@ export interface PiSessionResources {
   settingsManager: SettingsManager;
 }
 
-// ---- 人设冻结快照(LRU,套路同 inference-engine/context-snapshots) ----
+// ---- Frozen persona snapshots (LRU, same pattern as inference-engine/context-snapshots) ----
 
 const MAX_SNAPSHOTS = 200;
 const personaSnapshots = new Map<string, string>();
 
-/** 生效人设原文:会话级 systemPrompt(助手允许时)优先,否则助手人设——
- *  与聊天引擎 conversationTransformedMessages 的 effectiveSystemPrompt 同一规则。
- *  子智能体具有严格隔离上下文，绝不继承父助手的完整系统提示词（commit 692439cef 对齐）。 */
+/** Effective raw system prompt: conversation-level systemPrompt (if allowed) else assistant prompt.
+ *  Subagents have isolated context and never inherit the parent assistant's full system prompt. */
 function personaSource(conversation: Conversation, assistant: Assistant): string {
   if (SubAgentToolPolicies.isSubAgent(conversation.id)) {
     const custom = String(conversation.systemPrompt ?? "").trim();
@@ -89,16 +71,14 @@ function frozenPersona(conversation: Conversation, assistant: Assistant, model: 
   return rendered;
 }
 
-/** 单测隔离用。 */
+/** For unit test isolation. */
 export function invalidatePiPersonaSnapshots(): void {
   personaSnapshots.clear();
 }
 
-// ---- appendSystemPrompt 组装 ----
+// ---- appendSystemPrompt assembly ----
 
-/** 技能安装落点教学(§3.1:模型自装资源必须落到我们的家;<available_skills> 的
- *  location 自带自举,这行把"装新技能装到哪"说死)+ 审批语义披露(§3.4 安全披露:
- *  工具可能要用户批准,被拒就调整,别原样重试)。 */
+/** Skill installation path guidance + tool approval disclosure. */
 function stableGuidanceLines(): string {
   const dir = skillsDir.replace(/\\/g, "/");
   return [
@@ -107,9 +87,8 @@ function stableGuidanceLines(): string {
   ].join("\n");
 }
 
-/** pi 会话的 appendSystemPrompt 条目(有序;pi 侧以 \n\n join 追加在引擎 Guidelines 之后、
- *  <project_context> 之前,system-prompt.ts:165 实证)。分段各有恰当冻结源,拼接结果
- *  同会话内字节稳定。导出仅供测试断言冻结性。 */
+/** Ordered appendSystemPrompt entries for pi (joined with \n\n after engine Guidelines, before <project_context>).
+ *  Byte-stable within a conversation. Exported for freeze-stability tests. */
 export function buildPiAppendSystemPrompt(
   conversation: Conversation,
   assistant: Assistant,
@@ -133,10 +112,9 @@ export function buildPiAppendSystemPrompt(
   ].filter(Boolean);
 }
 
-// ---- 边界过滤 ----
+// ---- Boundary filtering ----
 
-/** 词法子树判定(与 workspace/approval.isLexicallyOutsideRoot 同前缀语义,Windows
- *  大小写不敏感)。AGENTS.md 过滤不碰 realpath:提示词层不执行任何东西,词法足够。 */
+/** Lexical subtree check (case-insensitive on Windows). Lexical check suffices for prompt-layer AGENTS.md filtering. */
 function isWithinRoot(path: string, root: string): boolean {
   const cmp = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
   const target = cmp(resolve(path));
@@ -144,42 +122,36 @@ function isWithinRoot(path: string, root: string): boolean {
   return target === rootCmp || target.startsWith(rootCmp.endsWith(sep) ? rootCmp : rootCmp + sep);
 }
 
-// ---- diagnostics 上报(按内容键控:同一告警重复 reload 只报一次,内容变了复报) ----
+// ---- Diagnostics reporting (deduplicated by content across reloads) ----
 
 const reportedDiagnostics = new Set<string>();
 
-/** 技能开关/库路径变更后调用,让同一告警在新配置下重新评估是否上报。 */
+/** Call when skill toggles or paths change so diagnostics are re-evaluated. */
 export function invalidateReportedSkillDiagnostics(): void {
   reportedDiagnostics.clear();
 }
 
-// ---- 装配入口 ----
+// ---- Assembly entry point ----
 
-/** 每轮生成装配一次(与 createAgentSession 一次一会话同频)。技能清单/AGENTS.md 随
- *  装配时点定格(pi ResourceLoader 加载一次),会话中途改技能开关下轮生效——与聊天
- *  引擎 tools 逐轮重建同语义。 */
+/** Assembled once per generation turn (matching createAgentSession). Skill list and AGENTS.md
+ *  are snapshotted at reload time; mid-session changes take effect next turn. */
 export async function createPiSessionResources(options: {
   conversation: Conversation;
   assistant: Assistant;
   model: Model;
-  /** 会话工作目录(pi cwd,AGENTS.md 祖先链起点)。 */
+  /** Session working directory (pi cwd, starting point for AGENTS.md ancestor walk). */
   cwd: string;
-  /** 工作区边界根(AGENTS.md 过滤基准)。 */
+  /** Workspace boundary root (filter boundary for AGENTS.md). */
   root: string;
-  /** P8 注入面统一:lorebook/模式注入的系统位文本(before/after_system_prompt),
-   *  追加在人设/记忆之后、stableGuidanceLines 之前——与聊天引擎 systemParts 同位。 */
+  /** System-position lorebook/mode injections (before/after_system_prompt), appended after persona/memory. */
   extraAppendSystemPrompt?: string[];
-  /** 压缩保留窗口覆盖(pi chars/4 估算口径)。手动压缩装配点传
-   *  MANUAL_COMPACT_KEEP_RECENT_TOKENS(门槛/保留都调低,rationale 见 runner.ts 常量);
-   *  不传 = pi 默认 20000(生成会话的 threshold/overflow 自动压缩用)。 */
+  /** Optional keepRecentTokens override (pi chars/4 estimate). Manual compaction passes
+   *  MANUAL_COMPACT_KEEP_RECENT_TOKENS; omitted defaults to pi's 20000. */
   compactionKeepRecentTokens?: number;
 }): Promise<PiSessionResources> {
   const { conversation, assistant, model, cwd, root, extraAppendSystemPrompt, compactionKeepRecentTokens } = options;
-  // inMemory:零文件 I/O(不读不写任何 settings.json);projectTrusted:false 是给
-  // resource-loader 的发现逻辑看的(.pi/SYSTEM.md 门控)。压缩面 P5 接管:threshold/
-  // overflow 自动压缩显式开启(数值与 pi 默认一致,但不再依赖库默认值漂移),
-  // reserveTokens/keepRecentTokens 取 pi 默认;重试等其余会话行为仍取 pi 默认值。
-  // thinkingBudgets:Google 2.x 预算通道与聊天引擎同数值(model-bridge 四键投影,方言单源)。
+  // inMemory: zero file I/O; projectTrusted:false gates .pi/SYSTEM.md discovery.
+  // Auto-compaction enabled explicitly; thinkingBudgets match chat engine via model-bridge.
   const settingsManager = SettingsManager.inMemory(
     {
       compaction: {
@@ -191,8 +163,7 @@ export async function createPiSessionResources(options: {
     { projectTrusted: false },
   );
   const enabledSkills = new Set(getStringArray(assistant.enabledSkills));
-  // 技能库目录是我们的家,确保存在(与 tools/skills.listSkills 同款自愈)——否则冷启动
-  // 未开过技能页时,pi 每轮 reload 都会对 additionalSkillPaths 报"path does not exist"。
+  // Ensure skills directory exists so pi reload does not warn 'path does not exist' on cold start.
   mkdirSync(skillsDir, { recursive: true });
 
   const resourceLoader = new DefaultResourceLoader({
@@ -209,11 +180,9 @@ export async function createPiSessionResources(options: {
       diagnostics,
     }),
     agentsFilesOverride: ({ agentsFiles }) => {
-      // 项目层:词法边界过滤(pi 默认 agentDir 全局件不在工作区内,天然被滤)。
+      // Project layer: lexical boundary filter (excludes files outside workspace root).
       const project = agentsFiles.filter((file) => isAbsolute(file.path) && isWithinRoot(file.path, root));
-      // 全局层:virtual file 注入首位(SDK 官方宿主姿势)——渲染走 pi 原生
-      // <project_instructions> 管线,与项目层同格式;reload 时点定格,内容只在
-      // 每轮生成装配时读(用户编辑下轮生效,与技能开关同语义)。
+      // Global layer: inject virtual file first via pi's native <project_instructions> pipeline.
       const globalFile = readGlobalAgentsFile();
       return {
         agentsFiles: globalFile.exists
@@ -223,11 +192,10 @@ export async function createPiSessionResources(options: {
     },
     appendSystemPrompt: buildPiAppendSystemPrompt(conversation, assistant, model, extraAppendSystemPrompt),
   });
-  // sdk 只对自建 loader 调 reload(sdk.ts:182-186),外部传入的必须自己加载。
+  // SDK only calls reload() on self-created loaders; external loaders must reload explicitly.
   await resourceLoader.reload();
 
-  // 技能校验告警面向用户在设置页内联展示(api/handlers/skills 的独立校验);这里只把
-  // pi 实际加载时的诊断落进错误中心(warn),让"技能没被加载"有迹可循。
+  // Record pi skill-loading diagnostics as warnings in the error center.
   for (const diagnostic of resourceLoader.getSkills().diagnostics) {
     const key = `${diagnostic.path ?? ""}|${diagnostic.message}`;
     if (reportedDiagnostics.has(key)) continue;
@@ -235,7 +203,7 @@ export async function createPiSessionResources(options: {
     reportError(
       "pi-engine",
       "warn",
-      `技能资源诊断:${diagnostic.message}${diagnostic.path ? `(${diagnostic.path})` : ""}`,
+      `Skill resource diagnostic: ${diagnostic.message}${diagnostic.path ? ` (${diagnostic.path})` : ""}`,
       undefined,
       "pi_skill_diagnostic",
       { path: diagnostic.path ?? "", message: diagnostic.message },

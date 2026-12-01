@@ -1,6 +1,5 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/utils/mime.ts(v0.83.0),除本头注外逐字保留。
-// read 工具用魔数嗅探判定图片(而非扩展名),动图/JPEG-XL 等模型不支持的变体返回 null。
+// Vendored from pi's utils/mime.ts (v0.83.0). Sniffs image MIME types by magic bytes; unsupported variants return null.
 
 import { open } from "node:fs/promises";
 

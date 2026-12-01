@@ -1,8 +1,6 @@
-// P1 真模型端到端验证脚本(开发用,不进产品路径):
-// 读真实 state.json → findModel 同款选择逻辑 → model-bridge 映射 → pi 会话跑一轮真请求。
-// 同时实证 project-trust:SDK 无 UI 场景下会话创建与 prompt 全程不得出现任何交互询问。
-// 运行: cd pc-server && bun scripts/pi-e2e.ts [modelId或显示名]
-// 安全纪律:绝不打印 apiKey;只打印 provider 名称/类型/baseUrl 与模型 id。
+// P1 live-model e2e verification script (dev-only).
+// Usage: cd pc-server && bun scripts/pi-e2e.ts [modelId or displayName]
+// Security: never print apiKey; only provider name/type/baseUrl and model id.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,8 +12,7 @@ import { statePath } from "../foundation/paths";
 import type { Model, Provider } from "../foundation/types";
 import { createPiModelRuntime, mapProviderModelToPi } from "../pi-engine/model-bridge";
 
-// 与生产(bootstrap.ts)同款:出站 fetch 走用户代理配置 + 品牌 UA。不装的话 Google 等
-// 需代理端点在脚本里裸连超时,验证的不是真实链路。
+// Match production (bootstrap.ts): install proxy interceptor + branded UA.
 function readState(): { settings: { providers: Provider[]; proxyConfig?: unknown } } {
 	return JSON.parse(readFileSync(statePath, "utf-8")) as {
 		settings: { providers: Provider[]; proxyConfig?: unknown };
@@ -26,23 +23,23 @@ function pickTarget(wanted: string | undefined): { provider: Provider; model: Mo
 	const state = readState();
 	const providers = state.settings.providers.filter((p) => p.enabled);
 	if (wanted) {
-		// 与 model-providers findModel 同款匹配(id 或 modelId;另放宽显示名方便手工调用)。
+		// Match by id, modelId, or displayName for convenience.
 		for (const providerItem of providers) {
 			const modelItem = providerItem.models.find(
 				(m) => m.id === wanted || m.modelId === wanted || m.displayName === wanted,
 			);
 			if (modelItem) return applyOverwrite(providerItem, modelItem);
 		}
-		throw new Error(`在启用的 provider 里找不到模型 ${wanted}`);
+		throw new Error(`Model not found among enabled providers: ${wanted}`);
 	}
 	for (const providerItem of providers) {
 		const modelItem = providerItem.models.find((m) => m.type === "CHAT");
 		if (modelItem) return applyOverwrite(providerItem, modelItem);
 	}
-	throw new Error("没有任何启用的 provider 配有 CHAT 模型");
+	throw new Error("No enabled provider has a CHAT model configured");
 }
 
-/** providerOverwrite 展开,与 model-providers findModel 逐字同语义。 */
+/** Expand providerOverwrite, matching model-providers findModel semantics. */
 function applyOverwrite(providerItem: Provider, modelItem: Model): { provider: Provider; model: Model } {
 	const overwrite = modelItem.providerOverwrite;
 	if (overwrite && typeof overwrite === "object" && overwrite.type) {
@@ -55,8 +52,7 @@ function applyOverwrite(providerItem: Provider, modelItem: Model): { provider: P
 }
 
 async function main(): Promise<void> {
-	// 先装代理拦截器再选目标(镜像生产 bootstrap 时序:拦截器→系统代理预热→应用生效
-	// 代理):后续 pi SDK 的所有出站 fetch 自动继承用户代理配置与品牌 UA。
+	// Install proxy interceptor before selecting target so all pi SDK fetches inherit proxy & UA.
 	const proxyConfig = readState().settings.proxyConfig as import("../foundation/types").ProxyConfig;
 	installProxyFetchInterceptor(() => proxyConfig);
 	await primeSystemProxyCache();
@@ -67,11 +63,11 @@ async function main(): Promise<void> {
 	console.log(`[pi-e2e] model: ${model.modelId} (${model.displayName})`);
 
 	const mapped = mapProviderModelToPi(provider, model);
-	if (!mapped.ok) throw new Error(`映射失败: ${mapped.reason}`);
+	if (!mapped.ok) throw new Error(`Mapping failed: ${mapped.reason}`);
 	if (mapped.mapping.kind === "registered") {
 		console.log(`[pi-e2e] pi api: ${mapped.mapping.config.api}, baseUrl: ${mapped.mapping.config.baseUrl}`);
 	} else {
-		console.log(`[pi-e2e] pi builtin provider: ${mapped.mapping.providerId} (订阅供应商,内建定义为权威)`);
+		console.log(`[pi-e2e] pi builtin provider: ${mapped.mapping.providerId} (subscription provider, builtin definition is authoritative)`);
 	}
 
 	const { runtime, model: piModel } = await createPiModelRuntime(mapped.mapping);
@@ -100,7 +96,7 @@ async function main(): Promise<void> {
 						.message;
 					if (message?.role === "assistant") {
 						usage = message.usage;
-						if (message.errorMessage) console.error(`[pi-e2e] 模型错误: ${message.errorMessage}`);
+						if (message.errorMessage) console.error(`[pi-e2e] Model error: ${message.errorMessage}`);
 						if (Array.isArray(message.content)) {
 							assistantText = message.content
 								.filter((c): c is { type: "text"; text: string } => (c as { type?: string }).type === "text")
@@ -114,16 +110,16 @@ async function main(): Promise<void> {
 		});
 
 		const timeout = new Promise<never>((_, reject) => {
-			setTimeout(() => reject(new Error(`60s 超时;已见事件: ${seenEventTypes.join(",")}`)), 60_000);
+			setTimeout(() => reject(new Error(`60s timeout; events seen: ${seenEventTypes.join(",")}`)), 60_000);
 		});
-		await Promise.race([Promise.all([session.prompt("请只回答一个数字:1+1=?"), turnDone]), timeout]);
+		await Promise.race([Promise.all([session.prompt("Reply with a single number only: 1+1=?"), turnDone]), timeout]);
 
 		console.log(`[pi-e2e] events: ${[...new Set(seenEventTypes)].join(", ")}`);
 		console.log(`[pi-e2e] assistant: ${JSON.stringify(assistantText)}`);
 		console.log(`[pi-e2e] usage: ${JSON.stringify(usage)}`);
-		console.log(`[pi-e2e] 用时 ${Date.now() - started}ms`);
-		if (!assistantText.trim()) throw new Error("真模型未返回文本");
-		console.log("[pi-e2e] PASS: 真模型端到端一轮成立;全程零交互询问(project-trust 无 UI 实证)");
+		console.log(`[pi-e2e] Elapsed ${Date.now() - started}ms`);
+		if (!assistantText.trim()) throw new Error("Model returned no text");
+		console.log("[pi-e2e] PASS: live-model e2e turn succeeded with zero interactive prompts");
 	} finally {
 		rmSync(tmpRoot, { recursive: true, force: true });
 	}

@@ -1,28 +1,26 @@
-// model-name-heuristic.test.ts — 启发式规整的验收用例。
-// 主体用例集 = 用户拍板的 15 例(2026-09-29),逐条编码;启发式路径的唯一权威标准。
-// 目录(官方名)路径的覆盖在 display-names.test.ts,本文件只锁「无目录时的下限」。
+// model-name-heuristic.test.ts — Acceptance tests for heuristic model display-name formatting.
 
 import { describe, expect, test } from "bun:test";
 import { isUnclaimedModelDisplayName, prettifyModelId } from "./model-name-heuristic";
 
-describe("isUnclaimedModelDisplayName — 未认领信号(渲染与落库共用的尺)", () => {
-  test("空 / 等于 id / 与 id 排版等价 = 未认领;有增量 = 已认领", () => {
+describe("isUnclaimedModelDisplayName", () => {
+  test("empty / equal to id / typographically equivalent = unclaimed; custom = claimed", () => {
     expect(isUnclaimedModelDisplayName("", "gpt-5.4")).toBe(true);
     expect(isUnclaimedModelDisplayName(undefined, "gpt-5.4")).toBe(true);
     expect(isUnclaimedModelDisplayName("gpt-5.4", "gpt-5.4")).toBe(true);
-    // 排版等价:只差大小写/连字/空格/点号(上游懒名抄写形态)
+    // Typographically equivalent: differs only in case/hyphens/spaces/dots
     expect(isUnclaimedModelDisplayName("K3", "k3")).toBe(true);
     expect(isUnclaimedModelDisplayName("Claude Opus 4.6", "claude-opus-4-6")).toBe(true);
     expect(isUnclaimedModelDisplayName("GPT 5.4 mini", "gpt-5.4-mini")).toBe(true);
-    // 有真增量:保持已认领
+    // Custom name: stays claimed
     expect(isUnclaimedModelDisplayName("Kimi K3", "k3")).toBe(false);
-    expect(isUnclaimedModelDisplayName("我的快枪手", "gpt-5.4")).toBe(false);
-    // 删词改写(非排版等价)刻意不纳入:与「上游轻量策展」不可靠区分
+    expect(isUnclaimedModelDisplayName("My Fast Model", "gpt-5.4")).toBe(false);
+    // Word-dropping rewrites are intentionally treated as claimed
     expect(isUnclaimedModelDisplayName("K2.7 Coding", "kimi-for-coding")).toBe(false);
   });
 });
 
-describe("prettifyModelId — 用户拍板用例集", () => {
+describe("prettifyModelId — core cases", () => {
   const cases: Array<[string, string]> = [
     ["gpt-5.4-mini", "GPT-5.4 mini"],
     ["gpt-5.3-codex-spark", "GPT-5.3 Codex Spark"],
@@ -44,67 +42,67 @@ describe("prettifyModelId — 用户拍板用例集", () => {
   });
 });
 
-describe("prettifyModelId — 形态边界", () => {
-  test("空与空白原样返回", () => {
+describe("prettifyModelId — edge cases", () => {
+  test("returns empty and whitespace unchanged", () => {
     expect(prettifyModelId("")).toBe("");
     expect(prettifyModelId("  ")).toBe("  ".trim());
   });
 
-  test("中转站前缀丢弃,只规整本地段", () => {
+  test("strips proxy prefix and formats local segment only", () => {
     expect(prettifyModelId("deepseek-ai/DeepSeek-V4-Flash")).toBe("DeepSeek V4 Flash");
     expect(prettifyModelId("Qwen/Qwen3-VL-32B-Instruct")).toBe("Qwen3 VL 32B Instruct");
     expect(prettifyModelId("moonshotai/kimi-k3")).toBe("Kimi K3");
   });
 
-  test("日期别名行与官方基名同名(2026-09 审计:官方名从不保留 8 位日期尾巴)", () => {
+  test("strips 8-digit date suffix to match base name", () => {
     expect(prettifyModelId("claude-haiku-4-5-20251001")).toBe("Claude Haiku 4.5");
   });
 
-  test("快照日期尾剥离,给干净基名(用户拍板 2026-09-29;目录主流形态是括注,启发式产不出)", () => {
+  test("strips snapshot date suffix for clean base name", () => {
     expect(prettifyModelId("gpt-4o-2024-05-13")).toBe("GPT-4o");
     expect(prettifyModelId("gpt-4o-mini-2024-07-18")).toBe("GPT-4o mini");
     expect(prettifyModelId("qwen3-max-2026-01-23")).toBe("Qwen3 Max");
   });
 
-  test("裸品牌-latest 连字保留:剥后只剩品牌词时 Latest 是唯一可区分内容(用户拍板 2026-09-29)", () => {
+  test("preserves Latest when stripping leaves only brand name", () => {
     expect(prettifyModelId("kimi-latest")).toBe("Kimi-Latest");
     expect(prettifyModelId("glm-latest")).toBe("GLM-Latest");
     expect(prettifyModelId("deepseek-latest")).toBe("DeepSeek-Latest");
-    // 剥后还有功能词的照常剥(官方惯例)
+    // Still strips -latest when variant words remain
     expect(prettifyModelId("mistral-large-latest")).toBe("Mistral Large");
     expect(prettifyModelId("gpt-5.2-chat-latest")).toBe("GPT-5.2 Chat");
     expect(prettifyModelId("mistral-code-latest")).toBe("Mistral Code");
   });
 
-  test("chatgpt-image 是 OpenAI 图像系别名,按家族产品名收口(用户拍板 2026-09-29)", () => {
+  test("normalizes chatgpt-image alias to family product name", () => {
     expect(prettifyModelId("chatgpt-image-latest")).toBe("GPT-Image");
   });
 
-  test("「品牌+X」缩写变体恒大写:目录全量实证 FlashX/AirX/TensorX 无一例外", () => {
+  test("capitalizes Brand+X shorthand variants (FlashX/AirX/TensorX)", () => {
     expect(prettifyModelId("glm-4.7-flashx")).toBe("GLM-4.7 FlashX");
     expect(prettifyModelId("glm-5.3-flashx")).toBe("GLM-5.3 FlashX");
     expect(prettifyModelId("glm-4.5-airx")).toBe("GLM-4.5 AirX");
-    // max/codex 是完整单词,x 属于词本身,不受影响
+    // max/codex are full words; trailing x is unaffected
     expect(prettifyModelId("qwen3-max")).toBe("Qwen3 Max");
     expect(prettifyModelId("gpt-5.3-codex-spark")).toBe("GPT-5.3 Codex Spark");
   });
 
-  test("已是混合形态的段不二次破坏大小写", () => {
+  test("preserves already mixed-case segments", () => {
     expect(prettifyModelId("gpt-4o-mini")).toBe("GPT-4o mini");
     expect(prettifyModelId("GLM-4.7")).toBe("GLM-4.7");
   });
 
-  test("点号分隔等同连字符;Gemini 家族 flash-lite 官方连字", () => {
+  test("treats dot separator like hyphen; preserves Gemini flash-lite", () => {
     expect(prettifyModelId("gemini-2.5-flash-lite")).toBe("Gemini 2.5 Flash-Lite");
   });
 
-  test("未知字母开头词默认首字母大写(通用兜底)", () => {
+  test("capitalizes unknown alphabetic words by default", () => {
     expect(prettifyModelId("some-future-model")).toBe("Some Future Model");
   });
 
-  test("幂等:二次规整不再变化", () => {
+  test("idempotent: second pass produces identical result", () => {
     const once = prettifyModelId("claude-opus-4-6");
-    // 启发式永不落库,渲染层对同一 id 重复调用必须稳定
+    // Repeated calls for the same id must be stable
     expect(prettifyModelId("claude-opus-4-6")).toBe(once);
   });
 });

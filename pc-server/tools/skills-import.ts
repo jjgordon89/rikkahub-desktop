@@ -1,5 +1,5 @@
-// tools/skills-import.ts — Skill 导入（GitHub 仓库拉取 / zip 或单文件导入，原子落盘 + 路径安全校验）
-// 纪律：纯搬迁自 server.ts（阶段 5.3c），行为不变。
+// tools/skills-import.ts — Skill import (GitHub repo fetch / zip or single-file import, atomic write + path safety check)
+// Rule: moved verbatim from server.ts (Phase 5.3c); behavior unchanged.
 
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fetchWithTimeout } from "../foundation/net";
@@ -21,13 +21,13 @@ function parseGitHubSkillUrl(repoUrl: string): GitHubSkillInfo | null {
   };
 }
 
-/** GitHub Contents API 请求 + 限流/HTTP 错误的人话化。导出供回归测试注入限流响应。 */
+/** GitHub Contents API request with human-readable rate-limit/HTTP errors. Exported for regression tests. */
 export async function githubJson(url: string) {
   const response = await fetchWithTimeout(url, { headers: { Accept: "application/vnd.github+json", "User-Agent": "RikkaHub-PC" } });
-  // 未登录的 GitHub API 每小时仅 60 次;超限给明确提示而不是笼统的"读取失败"
-  // (对齐 APP 9f02586d,响应体同款错误语义)。
+  // Unauthenticated GitHub API is limited to 60 req/hr; give a clear hint instead of generic read failure
+  // (aligned with Android 9f02586d).
   if ((response.status === 403 || response.status === 429) && response.headers.get("X-RateLimit-Remaining") === "0") {
-    throw new Error("GitHub API 请求次数已达上限，请稍后再试");
+    throw new Error("GitHub API rate limit exceeded, please try again later");
   }
   const text = await response.text();
   if (!response.ok) throw new Error(`GitHub ${response.status}: ${text.slice(0, 500) || response.statusText}`);
@@ -45,7 +45,7 @@ async function collectGitHubSkillFiles(info: GitHubSkillInfo, dirPath: string, b
     const relativePath = itemPath.replace(new RegExp(`^${basePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/?`), "");
     if (type === "file") {
       const downloadUrl = String(item.download_url ?? "");
-      if (!downloadUrl) throw new Error(`GitHub 文件没有 download_url: ${itemPath}`);
+      if (!downloadUrl) throw new Error(`GitHub file is missing download_url: ${itemPath}`);
       result.push({ relativePath: relativePath || itemPath.split("/").pop() || itemPath, downloadUrl });
     } else if (type === "dir") {
       await collectGitHubSkillFiles(info, itemPath, basePath, result);
@@ -55,34 +55,34 @@ async function collectGitHubSkillFiles(info: GitHubSkillInfo, dirPath: string, b
 
 export async function importSkillFromGitHub(repoUrl: string) {
   const info = parseGitHubSkillUrl(repoUrl);
-  if (!info) throw new Error("无效的 GitHub 仓库链接。支持 https://github.com/owner/repo 或 /tree/branch/sub/path");
+  if (!info) throw new Error("Invalid GitHub repository URL. Supports https://github.com/owner/repo or /tree/branch/sub/path");
   const files: GitHubSkillFile[] = [];
   await collectGitHubSkillFiles(info, info.path, info.path, files);
   const skillFile = files.find((file) => file.relativePath === "SKILL.md");
-  if (!skillFile) throw new Error("目录中未找到 SKILL.md");
+  if (!skillFile) throw new Error("SKILL.md not found in directory");
   const downloaded = new Map<string, Buffer>();
   for (const file of files) {
     const response = await fetchWithTimeout(file.downloadUrl, { headers: { "User-Agent": "RikkaHub-PC" }, timeoutMs: 60_000 });
-    if (!response.ok) throw new Error(`下载文件失败 ${file.relativePath}: ${response.status}`);
+    if (!response.ok) throw new Error(`Failed to download file ${file.relativePath}: ${response.status}`);
     downloaded.set(file.relativePath, Buffer.from(await response.arrayBuffer()));
   }
   const skillContent = downloaded.get("SKILL.md")?.toString("utf8") ?? "";
   const frontmatter = parseSkillFrontmatter(skillContent);
   const name = frontmatter.name?.trim();
-  if (!name) throw new Error("SKILL.md 格式错误：缺少 name 字段");
+  if (!name) throw new Error("Invalid SKILL.md format: missing name field");
   saveSkillFileBytesAtomically(name, downloaded);
   const metadata = skillMetadataFromFile(name);
   if (!metadata) throw new Error("Skill frontmatter must include name and description");
   return { ...metadata, content: skillContent };
 }
 
-// 对齐安卓 SkillManager.saveSkillFileBytesAtomically (commit af9b1f35)：
-// 1) 在 .{name}.staging.<rand>.tmp 中先写完整目录；2) rename 旧目录到
-// .{name}.backup.<rand>.tmp；3) 把 staging 重命名为正式目录；4) 删除 backup。
-// 任意一步失败都回滚到原状态。
+// Aligned with Android SkillManager.saveSkillFileBytesAtomically (commit af9b1f35):
+// 1) Write full dir into .{name}.staging.<rand>.tmp; 2) rename old dir to
+// .{name}.backup.<rand>.tmp; 3) rename staging to target dir; 4) delete backup.
+// Roll back to original state on any failure.
 function saveSkillFileBytesAtomically(skillName: string, files: Map<string, Buffer>) {
   const targetDir = safeSkillDir(skillName);
-  if (!targetDir) throw new Error("Skill name 无效");
+  if (!targetDir) throw new Error("Invalid skill name");
   mkdirSync(skillsDir, { recursive: true });
   const stagingDir = join(skillsDir, `.${skillName}.staging.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`);
   const backupDir = join(skillsDir, `.${skillName}.backup.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`);
@@ -92,13 +92,13 @@ function saveSkillFileBytesAtomically(skillName: string, files: Map<string, Buff
     for (const [relativePath, content] of files) {
       const target = resolve(root, relativePath);
       if (target !== root && !target.startsWith(root + "\\") && !target.startsWith(root + "/")) {
-        throw new Error(`非法文件路径：${relativePath}`);
+        throw new Error(`Invalid file path: ${relativePath}`);
       }
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content);
     }
     if (!existsSync(join(stagingDir, "SKILL.md"))) {
-      throw new Error("缺少 SKILL.md 文件");
+      throw new Error("Missing SKILL.md file");
     }
     if (existsSync(targetDir)) renameSync(targetDir, backupDir);
     renameSync(stagingDir, targetDir);
@@ -110,7 +110,7 @@ function saveSkillFileBytesAtomically(skillName: string, files: Map<string, Buff
   }
 }
 
-// 规范化 ZIP 条目路径：把反斜杠/前导斜杠/`.` 段抹掉，拒绝 `..`。
+// Normalize ZIP entry path: strip backslashes, leading slashes, and `.` segments; reject `..`.
 function normalizeZipEntryPath(path: string): string | null {
   const parts = path.replace(/\\/g, "/").replace(/^\/+/, "").split("/")
     .filter((part) => part.length > 0 && part !== ".");
@@ -137,10 +137,10 @@ function isZipBuffer(fileName: string, buf: Buffer): boolean {
   return sig === 0x04034b50 || sig === 0x06054b50 || sig === 0x08074b50;
 }
 
-// 镜像安卓 SkillsVM.importSkillMarkdown / importSkillsFromZip：
-//  - 单个 markdown：解析 frontmatter，原子写入；
-//  - zip：扫所有 SKILL.md，对每个根目录原子写入一组文件，跳过嵌套技能。
-// 返回成功导入的 skill 名称数组。失败抛错。
+// Mirrors Android SkillsVM.importSkillMarkdown / importSkillsFromZip:
+//  - single markdown: parse frontmatter, write atomically;
+//  - zip: scan all SKILL.md files, write each root skill dir atomically, skip nested skills.
+// Returns array of imported skill names; throws on failure.
 export function importSkillFromBuffer(fileName: string, buf: Buffer): string[] {
   if (isZipBuffer(fileName, buf)) {
     return importSkillsFromZipBuffer(buf);
@@ -148,17 +148,17 @@ export function importSkillFromBuffer(fileName: string, buf: Buffer): string[] {
   const content = buf.toString("utf8");
   const frontmatter = parseSkillFrontmatter(content);
   const name = frontmatter.name?.trim();
-  if (!name) throw new Error("SKILL.md 格式错误：缺少 name 字段");
-  if (!frontmatter.description?.trim()) throw new Error("SKILL.md 格式错误：缺少 description 字段");
+  if (!name) throw new Error("Invalid SKILL.md format: missing name field");
+  if (!frontmatter.description?.trim()) throw new Error("Invalid SKILL.md format: missing description field");
   saveSkillFileBytesAtomically(name, new Map([["SKILL.md", Buffer.from(content, "utf8")]]));
   return [name];
 }
 
 function importSkillsFromZipBuffer(buf: Buffer): string[] {
-  // 用现有的 readZipEntries（仅支持 store/deflate，跟安卓 ZipInputStream 覆盖
-  // 的基础情况一致）。把条目按规范化路径聚合到 Map 里。
+  // Use readZipEntries (supports store/deflate, matching Android ZipInputStream).
+  // Aggregate entries by normalized path into a Map.
   const rawEntries = readZipEntries(buf);
-  if (rawEntries.length === 0) throw new Error("压缩包为空或无法读取");
+  if (rawEntries.length === 0) throw new Error("Archive is empty or unreadable");
   const files = new Map<string, Buffer>();
   for (const entry of rawEntries) {
     const path = normalizeZipEntryPath(entry.name);
@@ -169,7 +169,7 @@ function importSkillsFromZipBuffer(buf: Buffer): string[] {
   const skillMdPaths = Array.from(files.keys())
     .filter((path) => path.split("/").pop()?.toLowerCase() === "skill.md")
     .sort();
-  if (skillMdPaths.length === 0) throw new Error("压缩包中未找到 SKILL.md");
+  if (skillMdPaths.length === 0) throw new Error("SKILL.md not found in archive");
 
   const skillBasePaths = skillMdPaths.map((path) => {
     const slash = path.lastIndexOf("/");
@@ -181,16 +181,16 @@ function importSkillsFromZipBuffer(buf: Buffer): string[] {
     const skillMdPath = skillMdPaths[i];
     const basePath = skillBasePaths[i];
     const skillBuf = files.get(skillMdPath);
-    if (!skillBuf) throw new Error(`读取失败：${skillMdPath}`);
+    if (!skillBuf) throw new Error(`Failed to read: ${skillMdPath}`);
     const skillContent = skillBuf.toString("utf8");
     const frontmatter = parseSkillFrontmatter(skillContent);
     const name = frontmatter.name?.trim();
-    if (!name) throw new Error(`${skillMdPath} 格式错误：缺少 name 字段`);
-    if (!frontmatter.description?.trim()) throw new Error(`${skillMdPath} 格式错误：缺少 description 字段`);
+    if (!name) throw new Error(`Invalid ${skillMdPath} format: missing name field`);
+    if (!frontmatter.description?.trim()) throw new Error(`Invalid ${skillMdPath} format: missing description field`);
 
     const skillFiles = new Map<string, Buffer>();
     for (const [path, content] of files) {
-      // 跳过嵌套技能内部文件
+      // Skip files inside nested skills
       const insideNested = skillBasePaths.some((otherBase, otherIndex) => {
         if (otherIndex === i) return false;
         return isPathInsideBase(path, otherBase) && (basePath.length === 0 || isPathInsideBase(otherBase, basePath));
@@ -203,7 +203,7 @@ function importSkillsFromZipBuffer(buf: Buffer): string[] {
     }
 
     if (!skillFiles.has("SKILL.md")) {
-      // 主入口文件大小写规范化（zip 里可能写成 Skill.md 等）
+      // Normalize entry filename casing (zip may contain Skill.md, etc.)
       skillFiles.set("SKILL.md", Buffer.from(skillContent, "utf8"));
     }
     saveSkillFileBytesAtomically(name, skillFiles);

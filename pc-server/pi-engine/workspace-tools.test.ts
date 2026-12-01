@@ -1,11 +1,4 @@
-// pi-engine/workspace-tools.test.ts — 七工具 customTools 的契约对照 + 审批内化行为(P3)
-//
-// 两类保障:
-// 1) 升级回归门:我们移植工具(customTools 声明来源)与 pi 原版工厂的 name/description/
-//    parameters 必须语义全等(键序无关;TypeBox 先 required 后 properties,纯序差)。
-//    pi 升级改工具面 → 本测试红,倒逼重新对齐移植层(方案 §〇 升级纪律)。
-// 2) 审批内化(方案 §4.4):auto 直执行;pending 挂卡等决定(放行→userApproved 执行/
-//    拒绝→历史契约文案抛错);中止时卡收敛 denied。
+// pi-engine/workspace-tools.test.ts — Contract parity and internalized approval tests for workspace customTools (P3).
 import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -114,8 +107,8 @@ function execOf(tool: { execute: unknown }): ExecFn {
   return tool.execute as ExecFn;
 }
 
-describe("契约对照(pi 升级回归门)", () => {
-  test("七工具 name/description/parameters 与 pi 原版语义全等(键序无关)", () => {
+describe("contract parity (pi upgrade regression gate)", () => {
+  test("all seven tools match pi upstream name/description/parameters semantically", () => {
     const cwd = process.cwd();
     const piFactories: Record<string, AnyTool> = {
       read: pi.createReadTool(cwd) as AnyTool,
@@ -135,12 +128,12 @@ describe("契约对照(pi 升级回归门)", () => {
         canonical(JSON.parse(JSON.stringify(theirs.parameters))),
       );
     }
-    // bash 是唯一在 pi 工厂产物上暴露 promptSnippet 的工具,顺带钉住镜像文案。
+    // bash is the only pi factory tool exposing promptSnippet; pin mirrored copy.
     const piBash = piFactories.bash as AnyTool & { promptSnippet?: string };
     expect(piBash.promptSnippet).toBe("Execute bash commands (ls, grep, find, etc.)");
   });
 
-  test("createPiWorkspaceTools:挂载矩阵 + sequential + snippet + edit prepareArguments", () => {
+  test("createPiWorkspaceTools: mount matrix + sequential + snippet + edit prepareArguments", () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "contract" });
     const conversation = bindConversation(workspace.id);
     const log = makeSink();
@@ -157,8 +150,8 @@ describe("契约对照(pi 升级回归门)", () => {
   });
 });
 
-describe("审批内化(execute 生命周期)", () => {
-  test("balanced 档区内读:免审直执行(零审批事件)", async () => {
+describe("internalized approval (execute lifecycle)", () => {
+  test("balanced profile in-workspace read: auto-executes with zero approval events", async () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "auto-read" });
     writeFileSync(join(workspace.root, "hello.txt"), "hello from pi tools\n");
     const conversation = bindConversation(workspace.id);
@@ -167,13 +160,12 @@ describe("审批内化(execute 生命周期)", () => {
     const read = tools.find((tool) => tool.name === "read")!;
     const result = await execOf(read)("call-read-1", { path: "hello.txt" });
     expect(result.content[0]?.text ?? "").toContain("hello from pi tools");
-    // 小文本读取本就无 details(与聊天引擎一致,不造假 metadata);
-    // details.workspace 的还原往返由下方 bash 用例(exitCode)钉住。
+    // Small text reads have no details; details.workspace round-trip is covered by the bash test below.
     expect(result.details).toEqual({});
     expect(approvalEvents(log)).toEqual([]);
   });
 
-  test("confirm_each 档 write:pending 挂卡 → 放行 → 落盘,事件序 pending→approved", async () => {
+  test("confirm_each write: pending -> approved -> writes file", async () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "gate-approve" });
     ws.updateWorkspace(workspace.id, { permissionPreset: "confirm_each" });
     const conversation = bindConversation(workspace.id);
@@ -189,7 +181,7 @@ describe("审批内化(execute 生命周期)", () => {
     expect(approvalEvents(log).map((state) => state.type)).toEqual(["pending", "approved"]);
   });
 
-  test("confirm_each 档 write:拒绝 → 历史契约文案抛错,文件未落盘,卡 denied", async () => {
+  test("confirm_each write: denied -> throws contract error without writing", async () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "gate-deny" });
     ws.updateWorkspace(workspace.id, { permissionPreset: "confirm_each" });
     const conversation = bindConversation(workspace.id);
@@ -198,15 +190,15 @@ describe("审批内化(execute 生命周期)", () => {
     const write = tools.find((tool) => tool.name === "write")!;
     const running = execOf(write)("call-write-2", { path: "evil.txt", content: "nope" });
     await waitUntil(() => approvalEvents(log).some((state) => state.type === "pending"));
-    expect(resolveToolApproval(conversation.id, "call-write-2", { approved: false, reason: "不允许" })).toBe(true);
-    await expect(running).rejects.toThrow("Tool execution denied by user. Reason: 不允许");
+    expect(resolveToolApproval(conversation.id, "call-write-2", { approved: false, reason: "Not allowed" })).toBe(true);
+    await expect(running).rejects.toThrow("Tool execution denied by user. Reason: Not allowed");
     expect(existsSync(join(workspace.root, "evil.txt"))).toBe(false);
     const states = approvalEvents(log);
     expect(states.map((state) => state.type)).toEqual(["pending", "denied"]);
-    expect(states[1]?.reason).toBe("不允许");
+    expect(states[1]?.reason).toBe("Not allowed");
   });
 
-  test("等待审批中生成被停止:AbortError 上抛,卡收敛 denied(绝不悬在 pending)", async () => {
+  test("aborted while awaiting approval: throws AbortError and transitions card to denied", async () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "gate-abort" });
     ws.updateWorkspace(workspace.id, { permissionPreset: "confirm_each" });
     const conversation = bindConversation(workspace.id);
@@ -224,13 +216,13 @@ describe("审批内化(execute 生命周期)", () => {
     expect(pendingToolApprovalCount()).toBe(0);
   });
 
-  test("balanced 档危险命令:pending 缘由带 Destructive 说明;拒绝后不执行", async () => {
+  test("balanced dangerous command: pending reason mentions Destructive; denied does not run", async () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "gate-danger" });
     const conversation = bindConversation(workspace.id);
     const log = makeSink();
     const tools = createPiWorkspaceTools({ conversation, assistant: fakeAssistant, sink: log.sink });
     const bash = tools.find((tool) => tool.name === "bash");
-    if (!bash) return; // K3:本机无 bash 时挂载矩阵不含 bash,该路径由 approval 单测覆盖
+    if (!bash) return; // K3: skip when bash is unavailable on this host
     const running = execOf(bash)("call-bash-1", { command: "rm -rf /" });
     await waitUntil(() => approvalEvents(log).some((state) => state.type === "pending"));
     const pending = approvalEvents(log)[0]!;
@@ -239,13 +231,13 @@ describe("审批内化(execute 生命周期)", () => {
     await expect(running).rejects.toThrow("Tool execution denied by user");
   });
 
-  test("balanced 档 bash 普通命令:免审执行,exitCode 进 workspace details", async () => {
+  test("balanced normal bash command: auto-executes with exitCode in workspace details", async () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "auto-bash" });
     const conversation = bindConversation(workspace.id);
     const log = makeSink();
     const tools = createPiWorkspaceTools({ conversation, assistant: fakeAssistant, sink: log.sink });
     const bash = tools.find((tool) => tool.name === "bash");
-    if (!bash) return; // K3 兜底矩阵机器跳过
+    if (!bash) return; // K3: skip when bash is unavailable
     const result = await execOf(bash)("call-bash-2", { command: "echo pi-p3-ok" });
     expect(result.content[0]?.text ?? "").toContain("pi-p3-ok");
     const details = result.details as { workspace?: { tool?: string; details?: { exitCode?: number } } };

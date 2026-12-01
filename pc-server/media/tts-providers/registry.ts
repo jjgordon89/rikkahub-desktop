@@ -1,16 +1,15 @@
-// media/tts-providers/registry.ts — 在线 TTS provider 注册表(§4.5)
-// 纪律:每家 provider 一个声明式 spec,只声明「差异」(endpoint/headers/body/parse/mime);
-// 公共骨架(apiKey 校验、120s 超时、addLog、{audio,mime,provider} 包装)留在 media/tts.ts
-// 的 generateSpeechWithTtsProvider。加新 provider = 往 TTS_PROVIDER_REGISTRY 加一项,
-// 不动主流程——对齐台账 §7.3/§7.4 的「单点注入/汇聚函数」哲学。
+// media/tts-providers/registry.ts — Online TTS provider registry (§4.5)
+// Rule: each provider is a declarative spec declaring only its differences (endpoint/headers/body/parse/mime);
+// shared scaffolding (apiKey check, 120s timeout, addLog, {audio,mime,provider} wrapper) lives in
+// generateSpeechWithTtsProvider in media/tts.ts.
 //
-// 协议字段逐字对齐 Android speech/src/main/java/me/rerere/tts/provider/providers/*.kt。
-// 重构铁律:8 家既有 provider 的 endpoint/headers/body 与重构前逐字节一致(唯一例外是
-// qwen 的计划内破坏性升级,见 normalize 迁移注释),由 registry.test.ts 字节级锁定。
+// Protocol fields match Android speech/src/main/java/me/rerere/tts/provider/providers/*.kt verbatim.
+// Refactor invariant: the 8 existing providers' endpoint/headers/body remain byte-identical
+// (except qwen's planned breaking upgrade, see normalize migration), locked by registry.test.ts.
 
 import type { JsonValue, TtsProvider } from "../../foundation/types";
 
-// 仅在线(provider 需要 apiKey + endpoint);system 走 Windows System.Speech,不在此表。
+// Online only (requires apiKey + endpoint); system uses Windows System.Speech and is excluded.
 export type OnlineTtsType = Exclude<TtsProvider["type"], "system">;
 
 export interface TtsProviderSpec {
@@ -25,7 +24,7 @@ function trimBase(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, "");
 }
 
-// ---- 音频解析工具(自 media/tts.ts 迁入,供各 spec.parse 复用) ----
+// ---- Audio parsing helpers (moved from media/tts.ts, reused by spec.parse) ----
 
 export function pcm16ToWav(pcm: Buffer, sampleRate = 24000, channels = 1): Buffer {
   const bitsPerSample = 16;
@@ -54,7 +53,7 @@ function decodeHexBytes(hexString: string): Buffer {
   return Buffer.from(clean, "hex");
 }
 
-// 收集 SSE 流式音频:逐事件 data 负载交给 parseData 解出一段字节,空行触发一帧。
+// Collect SSE streaming audio: pass each event's data payload to parseData; blank line ends a frame.
 async function collectSseAudio(
   response: Response,
   parseData: (data: string) => Buffer | null,
@@ -90,7 +89,7 @@ async function collectSseAudio(
   return Buffer.concat(chunks);
 }
 
-// 非流式整段二进制(openai/groq/xai/elevenlabs/step/fish-audio 共用)。
+// Non-streaming full binary response (shared by openai/groq/xai/elevenlabs/step/fish-audio).
 async function parseWholeBuffer(response: Response): Promise<Buffer> {
   return Buffer.from(await response.arrayBuffer());
 }
@@ -100,7 +99,7 @@ const bearer = (p: TtsProvider): Record<string, string> => ({
   "Content-Type": "application/json",
 });
 
-// ---- 注册表 ----
+// ---- Registry ----
 
 export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
   openai: {
@@ -160,8 +159,8 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
     endpoint: (p) => `${trimBase(p.baseUrl)}/t2a_v2`,
     headers: bearer,
     body: (p, text) => {
-      // emotion 软可选:空串("自动")=整个字段省略,让 MiniMax 依文本自选(对齐安卓;
-      // 发 "" 会被拒)。voice_setting 内仅 voice_id/speed 恒发。
+      // emotion is optional: empty string ("auto") omits the field so MiniMax picks automatically
+      // (sending "" is rejected). Only voice_id/speed are always sent in voice_setting.
       const voiceSetting: Record<string, JsonValue> = {
         voice_id: p.voiceId || "female-shaonv",
         speed: Number(p.speed ?? 1),
@@ -185,8 +184,8 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
     mime: () => "audio/mpeg",
   },
 
-  // qwen-audio-3.0(§4.5 升级):endpoint 换 SpeechSynthesizer,body 砍 language_type、
-  // 加 format/sample_rate。旧 qwen3-tts 前缀模型已被安卓拒绝,PC 在 normalize 层迁移。
+  // qwen-audio-3.0 (§4.5 upgrade): endpoint switched to SpeechSynthesizer, language_type removed,
+  // format/sample_rate added. Legacy qwen3-tts prefix models are migrated in normalize.
   qwen: {
     endpoint: (p) => `${trimBase(p.baseUrl)}/services/audio/tts/SpeechSynthesizer`,
     headers: (p) => ({
@@ -209,7 +208,7 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
         const encoded = raw.output?.audio?.data ?? "";
         return encoded ? Buffer.from(encoded, "base64") : null;
       });
-      // 服务端按 input.format 返回音频;wav 是裸 PCM 需包 WAV 头,mp3/opus 已是封装格式直通。
+      // Server returns audio in input.format; wav is raw PCM needing a WAV header, mp3/opus pass through.
       return (p.format || "wav") === "wav" ? pcm16ToWav(pcm, Number(p.sampleRate ?? 24000), 1) : pcm;
     },
     mime: (p) => ((p.format || "wav") === "wav" ? "audio/wav" : `audio/${p.format}`),
@@ -229,7 +228,7 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
 
   mimo: {
     endpoint: (p) => `${trimBase(p.baseUrl)}/chat/completions`,
-    // MiMo 用 api-key 头传 token(非 Authorization: Bearer)。
+    // MiMo passes token in api-key header (not Authorization: Bearer).
     headers: (p) => ({ "api-key": p.apiKey, "Content-Type": "application/json" }),
     body: (p, text) => ({
       model: p.model || "mimo-v2.5-tts",
@@ -251,7 +250,7 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
     mime: () => "audio/wav",
   },
 
-  // ---- §4.5 新增三家(协议逐字对齐 Android) ----
+  // ---- §4.5 Three new providers (protocol aligned verbatim with Android) ----
 
   elevenlabs: {
     endpoint: (p) =>
@@ -277,7 +276,7 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
       Accept: "application/octet-stream",
     }),
     body: (p, text) => {
-      // camelCase 字段名(阶跃官方 SDK 约定);instruction 仅 stepaudio-2.5-tts 生效,空串不下发。
+      // camelCase fields (Step official SDK convention); instruction applies only to stepaudio-2.5-tts and is omitted when empty.
       const body: Record<string, JsonValue> = {
         model: p.model || "step-tts-mini",
         input: text,
@@ -296,7 +295,7 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
 
   "fish-audio": {
     endpoint: (p) => `${trimBase(p.baseUrl)}/v1/tts`,
-    // FishAudio 把 model 放 header(非 body);reference_id=克隆音色,空串不下发。
+    // FishAudio puts model in header (not body); reference_id is cloned voice, omitted when empty.
     headers: (p) => ({
       Authorization: `Bearer ${p.apiKey}`,
       "Content-Type": "application/json",
@@ -320,10 +319,10 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
     mime: (p) => `audio/${p.format || "mp3"}`,
   },
 
-  // volcengine(豆包语音 V3 单向 SSE,对齐 Android VolcengineTTSProvider):
-  // 每事件 data 是整帧 JSON {code,message,data},code 20000000=末帧;音频为 base64 MP3。
-  // X-Api-Request-Id 每次合成必须换新 UUID(火山按请求 ID 幂等,复用会被去重吞帧);
-  // X-Api-Resource-Id 与控制台开通的服务绑定,填错是 403 的最常见来源。
+  // volcengine (Doubao Speech V3 unidirectional SSE, aligned with Android VolcengineTTSProvider):
+  // Each event data is JSON {code,message,data}, code 20000000 = final frame; audio is base64 MP3.
+  // X-Api-Request-Id must be a fresh UUID per synthesis (reusing it causes dedup frame drops);
+  // X-Api-Resource-Id binds to the console service (mismatch is the most common 403 cause).
   volcengine: {
     endpoint: (p) => `${trimBase(p.baseUrl)}/api/v3/tts/unidirectional/sse`,
     headers: (p) => ({
@@ -340,7 +339,7 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
         speaker: (p.speaker || "zh_female_vv_uranus_bigtts").trim(),
         audio_params: {
           format: "mp3",
-          // 火山语速刻度:0=正常,-50=半速,100=两倍速(对齐 Android coerceIn)。
+          // Volcengine speech rate scale: 0 = normal, -50 = half speed, 100 = double speed (aligned with Android coerceIn).
           speech_rate: Math.max(-50, Math.min(100, Math.round(Number(p.speechRate ?? 0)))),
         },
       },
@@ -359,8 +358,7 @@ export const TTS_PROVIDER_REGISTRY: Record<OnlineTtsType, TtsProviderSpec> = {
   },
 };
 
-// type 单源:media/tts.ts 的 normalize 与 api/handlers/media.ts 的 detail 路由都消费它,
-// 消灭两处写死的同步债(台账 Global Verify Sync 纪律)。
+// Single source for provider types: consumed by media/tts.ts normalize and api/handlers/media.ts detail route.
 export const TTS_PROVIDER_TYPES: readonly TtsProvider["type"][] = [
   "system",
   ...(Object.keys(TTS_PROVIDER_REGISTRY) as OnlineTtsType[]),

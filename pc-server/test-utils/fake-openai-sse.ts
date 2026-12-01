@@ -1,7 +1,5 @@
-// test-utils/fake-openai-sse.ts — 本地假 OpenAI chat/completions SSE 服务器
-// (pi-engine 冒烟与 runner 集成测试共用;SSE 帧格式抄自 pi 自家测试
-// pi/packages/ai/test/openai-completions-thinking-as-text.test.ts)。
-// 剧本制:每收到一个 POST 消耗一个 turn;剧本耗尽即 500(测试用例应精确声明轮数)。
+// test-utils/fake-openai-sse.ts — Local fake OpenAI chat/completions SSE server
+// Scripted turns: each POST consumes one turn; returns 500 once script is exhausted.
 
 import { once } from "node:events";
 import http from "node:http";
@@ -10,24 +8,23 @@ import type { AddressInfo } from "node:net";
 export interface FakeSseToolCall {
   id: string;
   name: string;
-  /** 完整 JSON 参数字符串(单帧发出;分帧累计路径由桥单测覆盖)。 */
+  /** Full JSON argument string (emitted in a single frame). */
   arguments: string;
 }
 
 export interface FakeSseTurn {
-  /** assistant 正文(单帧发出;分帧对桥无语义差,pi 客户端逐帧累计)。 */
+  /** Assistant text content (emitted in a single frame). */
   content?: string;
-  /** 本轮工具调用(P3:驱动 pi 执行 customTools;finish_reason 自动为 tool_calls)。 */
+  /** Tool calls for this turn (sets finish_reason to tool_calls). */
   toolCalls?: FakeSseToolCall[];
   usage?: { prompt_tokens: number; completion_tokens: number };
-  /** 收到请求后、写响应前执行:确定性模拟"LLM 调用进行中"发生的并发事件
-   *  (如压缩落库防线测试在摘要生成期间注入新消息)。 */
+  /** Hook executed after receiving request and before writing response to simulate concurrent events. */
   beforeRespond?: () => void | Promise<void>;
 }
 
 export interface FakeOpenAiSseServer {
   baseUrl: string;
-  /** 每个请求的完整 body(JSON 解析后),测试断言上下文回放用。 */
+  /** Parsed JSON body of each received request for test assertions. */
   requests: Array<Record<string, unknown>>;
   close(): Promise<void>;
 }

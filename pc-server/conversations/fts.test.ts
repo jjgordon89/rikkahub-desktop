@@ -1,6 +1,4 @@
-// conversations/fts 单元测试（P1-2）。
-// 契约：中英文子串匹配（与旧 includes 语义对齐）、短查询 LIKE 兜底、
-// 节点级增量同步、会话删除清理、从节点表重建自愈、[匹配] 高亮片段形状。
+// Unit tests for conversations/fts (trigram MATCH, short LIKE fallback, incremental sync, rebuild).
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 
@@ -31,7 +29,7 @@ function node(id: string, texts: string[]): MessageNode {
 }
 
 describe("replaceNodeFts / searchMessageFts", () => {
-  test("中文长查询走 MATCH，命中返回载荷与高亮片段", () => {
+  test("CJK query >= 3 chars uses MATCH and returns payload and snippet", () => {
     const db = freshDb();
     replaceNodeFts(db, "c1", node("n1", ["今天天气真好，我们去公园散步吧"]));
     const hits = searchMessageFts(db, "天气真好");
@@ -42,13 +40,13 @@ describe("replaceNodeFts / searchMessageFts", () => {
     expect(hits[0].snippet).toContain("天气真好");
   });
 
-  test("英文大小写不敏感（与旧 toLowerCase().includes() 对齐）", () => {
+  test("English search is case-insensitive", () => {
     const db = freshDb();
     replaceNodeFts(db, "c1", node("n1", ["The Quick Brown Fox"]));
     expect(searchMessageFts(db, "quick brown")).toHaveLength(1);
   });
 
-  test("中文 2 字查询走 LIKE 兜底，同样命中并带 [匹配] 标记", () => {
+  test("2-char CJK query uses LIKE fallback with [match] highlight", () => {
     const db = freshDb();
     replaceNodeFts(db, "c1", node("n1", ["今天天气真好"]));
     const hits = searchMessageFts(db, "天气");
@@ -56,14 +54,14 @@ describe("replaceNodeFts / searchMessageFts", () => {
     expect(hits[0].snippet).toContain("[天气]");
   });
 
-  test("连字符等特殊字符按字面匹配（短语转义，不解析为 FTS 语法）", () => {
+  test("matches hyphens and special characters literally via phrase escaping", () => {
     const db = freshDb();
     replaceNodeFts(db, "c1", node("n1", ["marker unique-search-12345 end"]));
     expect(searchMessageFts(db, "unique-search-12345")).toHaveLength(1);
     expect(searchMessageFts(db, "unique-nomatch-99999")).toHaveLength(0);
   });
 
-  test("LIKE 通配符按字面处理（% 不是通配）", () => {
+  test("treats LIKE wildcards (% _) literally", () => {
     const db = freshDb();
     replaceNodeFts(db, "c1", node("n1", ["discount 5% off"]));
     replaceNodeFts(db, "c1", node("n2", ["five percent"]));
@@ -72,7 +70,7 @@ describe("replaceNodeFts / searchMessageFts", () => {
     expect(hits[0].nodeId).toBe("n1");
   });
 
-  test("节点重写是替换语义：旧文本不再命中", () => {
+  test("replaceNodeFts replaces old text so previous content no longer matches", () => {
     const db = freshDb();
     const n = node("n1", ["old content here"]);
     replaceNodeFts(db, "c1", n);
@@ -82,7 +80,7 @@ describe("replaceNodeFts / searchMessageFts", () => {
     expect(searchMessageFts(db, "new words")).toHaveLength(1);
   });
 
-  test("空查询与空文本消息不产生行", () => {
+  test("ignores empty queries and empty message texts", () => {
     const db = freshDb();
     replaceNodeFts(db, "c1", node("n1", [""]));
     expect(ftsRowCount(db)).toBe(0);
@@ -91,7 +89,7 @@ describe("replaceNodeFts / searchMessageFts", () => {
 });
 
 describe("deleteConversationFts / clearAllFts", () => {
-  test("按会话删除只清该会话的行", () => {
+  test("deleteConversationFts removes only the target conversation's rows", () => {
     const db = freshDb();
     replaceNodeFts(db, "c1", node("n1", ["alpha text"]));
     replaceNodeFts(db, "c2", node("n2", ["beta text"]));
@@ -104,7 +102,7 @@ describe("deleteConversationFts / clearAllFts", () => {
 });
 
 describe("rebuildFtsFromNodeTable", () => {
-  test("从 pc_message_node 全量重建，损坏 JSON 跳过", () => {
+  test("rebuilds index from pc_message_node while skipping corrupted JSON", () => {
     const db = freshDb();
     db.exec(`CREATE TABLE pc_message_node (
       id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL,

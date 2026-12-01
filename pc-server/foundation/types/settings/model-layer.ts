@@ -4,8 +4,9 @@ export interface ModelLayerConfig {
   providers: Provider[];
   assistants: Assistant[];
   assistantTags: JsonValue[];
-  /** 预置项删除墓碑(R1-12 搜索服务同款):装载时豁免缺省补齐,防删掉的预置供应商/
-   *  助手重启复活。由删除端点写入,保存/重加撤销;只拦补齐,不删显式在场条目。 */
+  /** Tombstone for deleted preset items (same as R1-12 search services): skips default backfill on load
+   *  so deleted preset providers/assistants do not resurrect on restart. Written by delete endpoint,
+   *  cleared on save/re-add; only blocks backfill, never removes explicitly present entries. */
   dismissedProviderIds: string[];
   dismissedAssistantIds: string[];
 }

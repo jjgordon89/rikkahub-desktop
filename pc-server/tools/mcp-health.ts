@@ -1,16 +1,16 @@
-// tools/mcp-health.ts — MCP 连接健康：故障分类（模型可读诊断）+ 健康 Supervisor（后台探活/主动重连）。
+// tools/mcp-health.ts — MCP connection health: failure classification (model-readable diagnostics) + Health Supervisor (background probe/reconnect).
 //
-// 单一事实源 = McpHealthDiagnosis。一份判定、两处渲染：
-//   渲染 A（模型）：format.ts 把它渲染成结构化诊断单条回灌 tool_result（决策④）。
-//   渲染 B（UI）  ：supervisor 状态经 /api/events 通道推给 settings/extensions/mcp.tsx 状态灯（决策①）。
+// Single source of truth = McpHealthDiagnosis. One diagnosis, two renderers:
+//   Renderer A (model): format.ts renders structured diagnostics into tool_result (decision 4).
+//   Renderer B (UI): supervisor state pushed via /api/events to settings/extensions/mcp.tsx (decision 1).
 //
-// 纪律：
-//   - 健康状态是【内存态运行时数据】，不落盘、不进 settings、不进备份——与 state.logs 同类
-//     （重启 = 干净 idle 重新探活）。写 settings 会让 saveState 每次探活都全量重写 state.json。
-//   - 推送并入既有 /api/events 通道（事件名 mcp_health），【禁止新开常驻 SSE 端点】
-//     （连接预算纪律，sse.ts:101）。
-//   - 不推翻惰性握手模型，Supervisor 是叠加层：探活复用真实 tools/list（不依赖可选的 ping），
-//     重连成功预填 mcp 的 session 缓存，让用户的下一次真实调用是热的。
+// Rules:
+//   - Health state is in-memory runtime data: never persisted, never in settings/backups (like state.logs;
+//     restart = clean idle probe). Writing to settings would rewrite state.json on every probe.
+//   - Pushes via existing /api/events (event mcp_health); do not open a new persistent SSE endpoint
+//     (connection budget rule, sse.ts:101).
+//   - Layered over lazy handshake: probes reuse real tools/list (no optional ping dependency),
+//     and successful reconnect warms the MCP session cache for the next real call.
 
 import { isRecord } from "../foundation/utils";
 import type { JsonValue } from "../foundation/types";
@@ -18,30 +18,30 @@ import { mcpJsonRpc } from "./mcp";
 import { broadcastMcpHealth } from "../api/sse";
 
 // ---------------------------------------------------------------------------
-// 故障分类（决策④的翻译层：把开发者向报错升级为机器可读判定）
+// Failure classification (decision 4: turn raw errors into machine-readable diagnoses)
 // ---------------------------------------------------------------------------
 
 export type McpFailureKind =
-  | "network_transient"   // 网络抖动/超时 —— 模型可重试
-  | "auth_expired"        // 授权过期/鉴权失败 —— 只有用户重新授权能救
-  | "server_unavailable"  // 服务器持续不可用（后台重连失败达上限）—— 换路
-  | "config_error"        // 配置错误（URL 非法等）—— 用户改配置
+  | "network_transient"   // network jitter/timeout — model may retry
+  | "auth_expired"        // auth expired/unauthorized — requires user re-auth
+  | "server_unavailable"  // server persistently unavailable (reconnect limit reached) — switch tool
+  | "config_error"        // config error (invalid URL, etc.) — user must fix config
   | "unknown";
 
 export interface McpFailureClassification {
   kind: McpFailureKind;
-  /** 模型能否自救（重试/换工具）。auth_expired / config_error 恒 false。 */
+  /** Whether the model can self-recover (retry/switch). Always false for auth_expired / config_error. */
   retryable: boolean;
-  /** 给模型的机器可读建议动作。 */
+  /** Machine-readable recommended action for the model. */
   action: "retry_with_backoff" | "inform_user_reauthorize" | "try_alternative_tool" | "inform_user_fix_config" | "inform_user";
 }
 
-/** 从 exception 归一到故障分类。message 扫描与安卓 needsAuthorization / looksUnauthorized 同族，
- *  但面向"可自救性"而非仅"是否需要授权"。 */
+/** Normalize an exception into a failure classification. Message scanning aligns with Android
+ *  needsAuthorization / looksUnauthorized, focused on self-recoverability. */
 export function classifyMcpFailure(err: unknown): McpFailureClassification {
   const message = collectMessage(err).toLowerCase();
 
-  // 授权过期：401 / invalid_token / unauthorized。模型无法自救，须告知用户重新授权。
+  // Auth expired: 401 / invalid_token / unauthorized. Model cannot recover; user must re-authorize.
   if (
     message.includes("401") ||
     message.includes("unauthorized") ||
@@ -52,12 +52,12 @@ export function classifyMcpFailure(err: unknown): McpFailureClassification {
     return { kind: "auth_expired", retryable: false, action: "inform_user_reauthorize" };
   }
 
-  // 配置错误：URL 非法 / 服务器 URL 缺失。重试无意义，须用户改配置。
+  // Config error: invalid or missing server URL. Retrying is pointless; user must fix config.
   if (message.includes("must be http") || message.includes("url") && (message.includes("invalid") || message.includes("为空") || message.includes("非法"))) {
     return { kind: "config_error", retryable: false, action: "inform_user_fix_config" };
   }
 
-  // 网络瞬态：超时 / 连接重置 / 连接拒绝 / DNS。可自救（重试或换工具）。
+  // Network transient: timeout / connection reset / refused / DNS. Self-recoverable.
   if (
     message.includes("timed out") || message.includes("timeout") ||
     message.includes("econnreset") || message.includes("econnrefused") ||
@@ -68,7 +68,7 @@ export function classifyMcpFailure(err: unknown): McpFailureClassification {
     return { kind: "network_transient", retryable: true, action: "retry_with_backoff" };
   }
 
-  // HTTP 5xx：服务器侧问题，可能瞬态也可能持续。标可重试，交给重连退避兜底。
+  // HTTP 5xx: server-side error, possibly transient. Mark retryable and let backoff handle it.
   if (/\b5\d\d\b/.test(message)) {
     return { kind: "network_transient", retryable: true, action: "retry_with_backoff" };
   }
@@ -92,10 +92,10 @@ function collectMessage(err: unknown): string {
 }
 
 // ---------------------------------------------------------------------------
-// 结构化诊断回灌（决策④的模型侧渲染）
+// Structured diagnostic feedback (decision 4: model-side rendering)
 // ---------------------------------------------------------------------------
 
-/** 取服务器显示名（诊断标注用，容错）。 */
+/** Get server display name (for diagnostics, fault-tolerant). */
 function serverNameOf(server: Record<string, JsonValue> | null, toolName: string): string {
   if (!server) return toolName;
   const common = isRecord(server.commonOptions) ? server.commonOptions : {};
@@ -103,10 +103,10 @@ function serverNameOf(server: Record<string, JsonValue> | null, toolName: string
   return name || toolName;
 }
 
-/** 把 MCP 调用失败渲染成机器可读的结构化诊断 Error（回灌模型的 tool_result 文本本体）。
- *  格式：单行头（kind/retryable/action）+ 尾部 cause 保留原始细节。模型靠头做决策，
- *  不再对救不活的故障（授权过期等）死磕重试。
- *  解析方（前端失败卡）按 MCP_TOOL_FAILURE 前缀识别并还原结构化字段。 */
+/** Render an MCP call failure as a machine-readable structured diagnostic Error (for tool_result).
+ *  Format: single-line header (kind/retryable/action) + trailing cause with raw details.
+ *  Prevents models from retrying unrecoverable failures (e.g. expired auth).
+ *  Frontend failure cards parse the MCP_TOOL_FAILURE prefix to restore structured fields. */
 export function mcpToolFailureError(
   server: Record<string, JsonValue> | null,
   toolName: string,
@@ -122,19 +122,19 @@ export function mcpToolFailureError(
 }
 
 // ---------------------------------------------------------------------------
-// 健康 Supervisor（决策①③的后台探活/主动重连层）
+// Health Supervisor (decisions 1 & 3: background probe / active reconnect)
 // ---------------------------------------------------------------------------
 
-/** 单台 MCP 服务器的健康快照（前端状态灯的唯一数据源）。形状即线上契约 McpHealthEntryDto。 */
+/** Health snapshot for one MCP server (sole source for UI status indicator; matches McpHealthEntryDto). */
 export type McpHealthEntry =
   | { status: "ready" }
   | { status: "reconnecting"; attempt: number; maxAttempts: number }
   | { status: "failed"; kind: McpFailureKind; retryable: boolean; message: string; consecutiveFailures: number; checkedAt: number };
 
-/** 推给前端的整体快照：只含"被启用且被至少一个助手选中"的服务器（决策①：闲置服务器不探活、不出现在状态面）。 */
+/** Snapshot pushed to frontend: only enabled servers selected by at least one assistant (idle servers excluded). */
 export type McpHealthSnapshot = Record<string, McpHealthEntry>;
 
-/** 决策①的探活门槛：服务器被启用 且 被至少一个助手选中。闲置服务器永不探活、状态面永不标红。 */
+/** Decision 1 probe gate: server is enabled AND selected by at least one assistant. Idle servers are never probed. */
 export function isServerInUse(
   server: Record<string, JsonValue>,
   assistants: ReadonlyArray<{ mcpServers?: JsonValue }>,
@@ -157,19 +157,19 @@ interface ServerRuntime {
   probing: boolean;
 }
 
-/** 由 Supervisor 注入的依赖（bootstrap 显式接线，避免 tools → persistence/api 的反向硬依赖）。 */
+/** Dependencies injected into Supervisor (wired in bootstrap to avoid tools -> persistence/api cycles). */
 export interface McpHealthDeps {
   getServers: () => Array<Record<string, JsonValue>>;
   getAssistants: () => ReadonlyArray<{ mcpServers?: JsonValue }>;
-  /** 探活执行体：默认真实 tools/list；测试注入桩。返回 = 健康；抛错 = 故障。 */
+  /** Probe runner: defaults to real tools/list; stubbed in tests. Resolves = healthy; throws = unhealthy. */
   probe: (server: Record<string, JsonValue>) => Promise<unknown>;
 }
 
-/** 后台探活 + 主动重连 Supervisor。
- *  - 引擎无关：管的是"这台 MCP 服务器连没连上"，与"哪个引擎在用它"解耦。
- *    bootstrap 启动一次、监听配置变化 reconcile，对话/pi/未来引擎经 executeToolCall 自动继承。
- *  - 不推翻惰性握手：探活复用真实 tools/list；失败按指数退避主动重连（对齐 APP 1s→30s、5 次）。
- *  - 资源自律（连接预算）：同一时刻只探一台、单服务器失败退避封顶、闲置服务器不探。 */
+/** Background probe + active reconnect Supervisor.
+ *  - Engine-agnostic: tracks server connectivity independently of which engine uses it.
+ *    Started once in bootstrap, reconciles on config changes; all engines inherit via executeToolCall.
+ *  - Preserves lazy handshake: probes use tools/list; reconnects with exponential backoff (1s->30s, 5 tries).
+ *  - Connection budget: probes one server at a time, capped backoff, idle servers skipped. */
 export class McpHealthSupervisor {
   private readonly runtimes = new Map<string, ServerRuntime>();
   private readonly deps: McpHealthDeps;
@@ -179,32 +179,32 @@ export class McpHealthSupervisor {
     this.deps = deps;
   }
 
-  /** 当前快照（/api/events 初始帧 + 增量广播共用）。 */
+  /** Current snapshot (shared by /api/events initial frame and delta broadcasts). */
   snapshot(): McpHealthSnapshot {
     const out: McpHealthSnapshot = {};
     for (const [id, rt] of this.runtimes) out[id] = rt.entry;
     return out;
   }
 
-  /** 决策①：某服务器当前是否应被探活。 */
+  /** Decision 1: whether a server should currently be probed. */
   private inUse(server: Record<string, JsonValue>): boolean {
     return isServerInUse(server, this.deps.getAssistants());
   }
 
-  /** 配置变化时 reconcile：新上线服务器立即探一次，下线/失用服务器清态。 */
+  /** Reconcile on config change: probe newly active servers, clear state for removed/idle ones. */
   reconcile(): void {
     if (this.disposed) return;
     const servers = this.deps.getServers();
     const inUseIds = new Set(servers.filter((s) => this.inUse(s)).map((s) => String(s.id ?? "")));
 
-    // 清掉不再 in-use 的（禁用/取消选中/删除）——状态面跟着消失，不留孤儿。
+    // Remove servers no longer in use (disabled/unselected/deleted) so no orphans remain.
     for (const [id, rt] of this.runtimes) {
       if (!inUseIds.has(id)) {
         if (rt.reconnectTimer) clearTimeout(rt.reconnectTimer);
         this.runtimes.delete(id);
       }
     }
-    // 新出现的 in-use 服务器：登记并立即探一次。
+    // Newly in-use servers: register and probe immediately.
     for (const server of servers) {
       const id = String(server.id ?? "");
       if (!inUseIds.has(id) || this.runtimes.has(id)) continue;
@@ -219,7 +219,7 @@ export class McpHealthSupervisor {
     broadcastMcpHealth();
   }
 
-  /** 探活一台服务器（同一时间一台，probing 守卫防重入）。 */
+  /** Probe one server (probing guard prevents re-entry). */
   private async probe(server: Record<string, JsonValue>): Promise<void> {
     const id = String(server.id ?? "");
     const rt = this.runtimes.get(id);
@@ -227,7 +227,7 @@ export class McpHealthSupervisor {
     rt.probing = true;
     try {
       await this.deps.probe(server);
-      // 成功：清零失败计数、回到 ready、停掉任何挂起的重连。
+      // Success: reset failure count, mark ready, cancel any pending reconnect.
       rt.consecutiveFailures = 0;
       if (rt.reconnectTimer) { clearTimeout(rt.reconnectTimer); rt.reconnectTimer = null; }
       rt.entry = { status: "ready" };
@@ -242,8 +242,8 @@ export class McpHealthSupervisor {
   private onProbeFailure(server: Record<string, JsonValue>, rt: ServerRuntime, err: unknown): void {
     rt.consecutiveFailures += 1;
     const cls = classifyMcpFailure(err);
-    // auth/config 类不可自救——直接 failed 并停止重连（重试无意义，须用户介入）；
-    // 其余按指数退避主动重连，达到上限转 failed(server_unavailable)。
+    // auth/config errors are unrecoverable — mark failed immediately and stop reconnecting;
+    // others reconnect with exponential backoff until limit -> failed(server_unavailable).
     const fatal = cls.kind === "auth_expired" || cls.kind === "config_error";
     const exhausted = rt.consecutiveFailures >= MAX_RECONNECT_ATTEMPTS;
     if (fatal || exhausted) {
@@ -260,7 +260,7 @@ export class McpHealthSupervisor {
       broadcastMcpHealth();
       return;
     }
-    // 退避重连：1s/2s/4s/8s/16s（封顶 30s）。
+    // Backoff reconnect: 1s/2s/4s/8s/16s (capped at 30s).
     const attempt = rt.consecutiveFailures;
     rt.entry = { status: "reconnecting", attempt, maxAttempts: MAX_RECONNECT_ATTEMPTS };
     broadcastMcpHealth();
@@ -269,13 +269,13 @@ export class McpHealthSupervisor {
     rt.reconnectTimer = setTimeout(() => {
       rt.reconnectTimer = null;
       if (this.disposed) return;
-      // 重连前重读最新配置（探活期间可能被改/禁用）。
+      // Re-read latest config before reconnecting (may have been edited/disabled).
       const fresh = this.deps.getServers().find((s) => String(s.id ?? "") === String(server.id ?? ""));
       if (fresh && this.inUse(fresh)) void this.probe(fresh);
     }, delay);
   }
 
-  /** 用户手动触发重连（设置页"立即重连"按钮）：清失败计数、立即探一次。 */
+  /** Manual reconnect trigger (settings "Reconnect" button): reset failures and probe now. */
   retryNow(serverId: string): void {
     const server = this.deps.getServers().find((s) => String(s.id ?? "") === serverId);
     if (!server || !this.inUse(server)) return;
@@ -300,17 +300,17 @@ export class McpHealthSupervisor {
   }
 }
 
-/** 默认探活执行体：真实 tools/list（一次性 JSON-RPC，mcpJsonRpc 内部已带惰性重握手兜底）。 */
+/** Default probe runner: real tools/list (one-shot JSON-RPC with lazy re-handshake). */
 export const defaultMcpProbe: McpHealthDeps["probe"] = (server) => mcpJsonRpc(server, "tools/list");
 
 // ---------------------------------------------------------------------------
-// 进程级单例 + 启动接线（引擎无关层，bootstrap 启动一次）
+// Process-level singleton + startup wiring (engine-agnostic, started once in bootstrap)
 // ---------------------------------------------------------------------------
 
 let singleton: McpHealthSupervisor | null = null;
 
-/** bootstrap 启动一次：实例化 Supervisor 并立刻 reconcile（对当前配置探活一轮）。
- *  引擎无关——不挂在任何引擎编排器上，对话/pi/未来引擎经 executeToolCall 自动继承健康面。 */
+/** Called once in bootstrap: instantiate Supervisor and reconcile immediately.
+ *  Engine-agnostic — all engines inherit health tracking via executeToolCall. */
 export function startMcpHealthSupervisor(deps: Omit<McpHealthDeps, "probe"> & { probe?: McpHealthDeps["probe"] }): McpHealthSupervisor {
   if (singleton) return singleton;
   singleton = new McpHealthSupervisor({ probe: defaultMcpProbe, ...deps });
@@ -318,17 +318,17 @@ export function startMcpHealthSupervisor(deps: Omit<McpHealthDeps, "probe"> & { 
   return singleton;
 }
 
-/** 配置变化时调用（updateSettings 后）：重评探活集合。 */
+/** Called on config change (after updateSettings): re-evaluate probed set. */
 export function reconcileMcpHealth(): void {
   singleton?.reconcile();
 }
 
-/** 前端"立即重连"按钮。 */
+/** Frontend "Reconnect" button handler. */
 export function retryMcpServerNow(serverId: string): void {
   singleton?.retryNow(serverId);
 }
 
-/** 测试用：重置单例（避免跨用例泄漏定时器）。 */
+/** Test helper: reset singleton to avoid timer leaks across tests. */
 export function __resetMcpHealthForTest(): void {
   singleton?.dispose();
   singleton = null;

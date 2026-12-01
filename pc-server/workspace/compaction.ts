@@ -1,8 +1,4 @@
-// workspace/compaction.ts — agent 会话压缩的输入构建（方案 §9.8，借 pi CompactionDetails 思想）。
-// 职责：①工具 part 折为单行摘要进压缩输入（不折=工具活动被 summaryAsText 静默丢弃，
-// "压了个寂寞"）②从被压缩段提取 read/modified 文件与 bash 命令清单，作为结构化状态
-// 经 {additional_context} 注入，指示摘要模型保留。纯函数，不触碰会话状态。
-// 工具名同时认 pi 原名与安卓别名（跨端导入的会话也能正确压缩）。
+// workspace/compaction.ts — Build compaction input and workspace activity summary for agent conversations (pure functions).
 
 import type { JsonValue, Message, ToolPart } from "../foundation/types";
 import { isRecord } from "../foundation/utils";
@@ -40,7 +36,7 @@ function bashExitCode(part: ToolPart): number | null {
   return null;
 }
 
-/** 单个工具 part 的一行摘要（压缩输入用；含失败标注，摘要模型据此保留失败线索）。 */
+/** Single-line summary of a tool part for compaction input (includes failure marker). */
 export function toolSummaryLine(part: ToolPart): string {
   const name = part.toolName;
   const args = parseArgs(part);
@@ -57,7 +53,7 @@ export function toolSummaryLine(part: ToolPart): string {
   return `[tool] ${name}${failed}`;
 }
 
-/** summaryAsText 的 agent 口径：text 之外追加工具摘要行（只用于压缩输入，标题/建议不走这里）。 */
+/** Agent variant of summaryAsText that appends tool summary lines for compaction. */
 export function agentSummaryAsText(msg: Message, textSummary: string): string {
   const lines = msg.parts
     .filter((part): part is ToolPart => isRecord(part) && part.type === "tool")
@@ -71,7 +67,7 @@ export interface AgentActivity {
   commands: string[];
 }
 
-/** 从被压缩段提取工作区活动清单（去重保序；pi CompactionDetails 的 readFiles/modifiedFiles 思想）。 */
+/** Extract deduplicated read/modified files and bash commands from compacted messages. */
 export function extractAgentActivity(messages: Message[]): AgentActivity {
   const readFiles = new Set<string>();
   const modifiedFiles = new Set<string>();
@@ -85,7 +81,7 @@ export function extractAgentActivity(messages: Message[]): AgentActivity {
         const path = str(args.path);
         if (path) readFiles.add(path);
       } else if (WRITE_TOOLS.has(tool.toolName) || EDIT_TOOLS.has(tool.toolName)) {
-        // 失败的写入不算"已修改"(未落盘),但读取失败仍说明模型关注过该文件,保留。
+        // Failed writes are not counted as modified; failed reads are still kept as read.
         const path = str(args.path);
         if (path && !toolFailed(tool)) modifiedFiles.add(path);
       } else if (BASH_TOOLS.has(tool.toolName)) {
@@ -105,7 +101,7 @@ function formatList(items: string[]): string {
   return shown.join("\n");
 }
 
-/** 活动清单 → {additional_context} 注入文本；无活动时返回空串（不污染 chat 压缩提示词）。 */
+/** Format activity list for {additional_context}; returns empty string if no activity. */
 export function buildAgentCompactionContext(activity: AgentActivity): string {
   const sections: string[] = [];
   if (activity.readFiles.length > 0) sections.push(`Files read:\n${formatList(activity.readFiles)}`);

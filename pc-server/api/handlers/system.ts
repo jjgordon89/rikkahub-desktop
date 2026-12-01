@@ -1,5 +1,5 @@
-// api/handlers/system.ts — 系统杂项路由（health/ai-icon/fonts、context-limit/prompt-optimize、logs/stats/sponsors）
-// 纪律：纯搬迁自 server.ts routeApi()；辅助函数（字体/图标/统计等）暂经 ../../server 导入，待后续收敛。
+// api/handlers/system.ts — System routes (health/ai-icon/fonts, context-limit/prompt-optimize, logs/stats/sponsors)
+// Discipline: moved from server.ts routeApi(); helper imports from ../../server to be consolidated.
 
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -26,22 +26,17 @@ import { serveAIIcon } from "../../assets/icons";
 import { FONT_EXTENSIONS_SET, FONT_MIME, MAX_FONT_BYTES, fontCssName, fontExtension, isBareFileName, isFontFile, listBuiltinFonts, listCustomFonts, listSystemFonts, makeBundledFontEntry, resolveFontFile } from "../../assets/fonts";
 
 export async function handleSystemRoutes(request: Request, url: URL, path: string): Promise<Response | null> {
-  // 4-6:不回显绝对 dataDir 路径(未鉴权即可见的轻微信息泄露;无消费方读它)。
+  // 4-6: Do not expose absolute dataDir path on unauthenticated health endpoint.
   if (path === "health") return json({ ok: true, version: APP_VERSION });
-  // 专题6:UI 活动信标——前端在窗口可见且聚焦时定期上报,analytics 据此把"使用
-  // 时长"心跳限定在用户实际在用的时间段(托盘常驻/无头部署不再灌时长)。
+  // UI activity beacon: frontend reports focused active duration for analytics.
   if (path === "activity" && request.method === "POST") {
-    // C3:信标携带自上一拍以来的真实聚焦毫秒数(前端权威计量),后端钳制累加。
-    // 信标是 fire-and-forget 统计信号,畸形 body 按 0 处理,永不报错。
+    // C3: Clamp and accumulate focused ms from fire-and-forget beacon; malformed body defaults to 0.
     const body = await readJson<{ ms?: number }>(request).catch(() => ({}) as { ms?: number });
     markUiActivity(Number(body?.ms ?? 0));
     return json({ ok: true });
   }
-  // 单一应用事件通道(连接预算纪律,详见 api/sse.ts 顶部注释):设置/记忆/错误/列表失效
-  // 四域合一。连接即推各域完整快照——重连本身就是状态补偿,客户端无需另发 GET。
-  // settings 首帧与 broadcastSettings 增量同经 stripAuthSecrets:首帧裸发会把
-  // webPasswordHash / oauth.credential(refresh token)整份漏给浏览器,且首帧缺 oauthStatus
-  // 会让订阅卡片在刷新后先显示「未登录」,直到下一次设置变更才纠正。
+  // Unified app SSE channel (settings/memories/errors/invalidation). Sends full snapshots on connect
+  // with stripAuthSecrets applied to settings.
   if (path === "events") {
     return openSse(
       () => [
@@ -50,9 +45,7 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
         ["app_errors_snapshot", { type: "snapshot", errors: recentAppErrors() }],
         ["invalidate", { type: "invalidate", assistantId: state.settings.assistantId, timestamp: Date.now() }],
         mcpHealthSnapshotFrame(),
-        // 进行中的订阅登录:重连即重推最近一帧,挂载中的登录面板即刻重新对齐。
-        // provider_auth 是增量语义(不入前端 REPLAY_EVENTS 缓存)——这里读的是服务端
-        // attempts 表的实时帧,终态(success/error/cancelled)已随 attempt 清理,不会重推陈旧成功帧。
+        // Replay latest frame for any in-progress OAuth login attempts on reconnect.
         ...activeLoginEvents().map((event): [string, object] => ["provider_auth", event]),
       ],
       (controller) => {
@@ -61,8 +54,7 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
       },
     );
   }
-  // 全局工作区指引(pc-data/AGENTS.md,引擎中立):工作区会话的跨项目用户指令层,对所有
-  // 工作区生效。读写"实际加载的那个候选文件",无则模板引导创建。
+  // Global workspace instructions (pc-data/AGENTS.md, engine-neutral) applied across all workspaces.
   if (path === "global-agents" && request.method === "GET") {
     return json({ agentsFile: readGlobalAgentsFile() });
   }
@@ -71,12 +63,10 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
       const body = await readJson<{ content?: string }>(request);
       return json({ agentsFile: writeGlobalAgentsFile(String(body.content ?? "")) });
     } catch (err) {
-      return error(err instanceof Error ? err.message : "AGENTS.md 操作失败", 400);
+      return error(err instanceof Error ? err.message : "AGENTS.md operation failed", 400);
     }
   }
-  // 代码块"在浏览器中打开"(桌面壳专用):WebView2 吞掉 window.open(blob:),blob URL
-  // 也只在页面内有效。落盘为临时文件后交给系统默认程序(.html → 默认浏览器)。
-  // 文件放 dataDir/tmp 下,file:// 页面与应用源完全隔离,不触及应用的 localStorage。
+  // 'Open in browser' for code blocks (desktop shell): write temp file under dataDir/tmp and open via OS default app.
   if (path === "code-preview/open" && request.method === "POST") {
     const body = await readJson<{ content?: string; language?: string }>(request);
     const content = typeof body?.content === "string" ? body.content : "";
@@ -85,14 +75,14 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     const ext = normalized === "html" || normalized === "htm" ? "html" : normalized === "svg" ? "svg" : "txt";
     const previewDir = join(dataDir, "tmp", "code-preview");
     mkdirSync(previewDir, { recursive: true });
-    // 顺手清理 1 小时前的旧预览文件,目录不随使用无限膨胀。
+    // Clean up preview files older than 1 hour.
     const expireBefore = Date.now() - 60 * 60 * 1000;
     for (const name of readdirSync(previewDir)) {
       const stale = join(previewDir, name);
       try {
         if (statSync(stale).mtimeMs < expireBefore) rmSync(stale, { force: true });
       } catch {
-        // 竞态删除失败无关紧要,下次再清
+        // Ignore racy unlink failure
       }
     }
     const file = join(previewDir, `code-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.${ext}`);
@@ -106,16 +96,13 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     Bun.spawn(opener, { stdout: "ignore", stderr: "ignore" });
     return json({ ok: true });
   }
-  // 域10-1(交互审查 4A):分享导出落盘 + 在文件夹中定位。
-  // 桌面壳(与后端同机)把导出内容写进 dataDir/exports/,toast 携带"在文件夹中显示"按钮,
-  // 点按调 reveal 用系统文件管理器选中该文件。仅限本机直连(与 data/export/to-path 同一回环闸);
-  // 浏览器部署维持原下载通道,不走这里。
+  // Save share export to dataDir/exports/ and reveal in OS file manager (loopback desktop only).
   if (path === "exports/save" && request.method === "POST") {
     if (!isLoopbackRequest(request)) return error("Forbidden: this endpoint is loopback-only", 403);
     const body = await readJson<{ content?: string; filename?: string; encoding?: string }>(request);
     const content = typeof body?.content === "string" ? body.content : "";
     if (!content) return error("Missing content", 400);
-    // 文件名白名单化:剥离任何路径前缀,只留安全 basename,防 traversal。
+    // Sanitize filename to safe basename to prevent path traversal.
     const safeName = (typeof body?.filename === "string" ? body.filename : "")
       .replace(/[\u0000-\u001f<>:"/\\|?*]/g, " ")
       .replace(/\s+/g, " ")
@@ -125,7 +112,7 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     const isBase64 = body?.encoding === "base64";
     const exportsDir = join(dataDir, "exports");
     mkdirSync(exportsDir, { recursive: true });
-    // 同名冲突时追加序号,不覆盖旧导出。
+    // Append numeric suffix on name collision instead of overwriting.
     let file = join(exportsDir, safeName);
     const dot = safeName.lastIndexOf(".");
     const stem = dot > 0 ? safeName.slice(0, dot) : safeName;
@@ -138,7 +125,7 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     if (!isLoopbackRequest(request)) return error("Forbidden: this endpoint is loopback-only", 403);
     const body = await readJson<{ path?: unknown }>(request);
     const target = typeof body?.path === "string" ? body.path : "";
-    // 只允许定位 dataDir/exports/ 内的文件,不暴露任意路径给系统 shell。
+    // Restrict reveal to files inside dataDir/exports/.
     const exportsDir = join(dataDir, "exports");
     if (!target.startsWith(exportsDir) || !existsSync(target)) return error("Invalid path", 400);
     const opener =
@@ -155,8 +142,7 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     if (!name) return error("Missing name", 400);
     return serveAIIcon(name);
   }
-  // 字体目录:三层来源一起返回,前端拼下拉框 + 注入 @font-face。
-  // 系统/自定义字体去重:与 builtin 同名(cssName)的系统字体不返回,避免重复显示。
+  // Font catalog: return builtin, custom, and deduplicated system fonts.
   if (path === "fonts/list" && request.method === "GET") {
     const builtin = listBuiltinFonts();
     const custom = listCustomFonts();
@@ -187,7 +173,7 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     const ext = fontExtension(file.name);
     if (!FONT_EXTENSIONS_SET.has(ext)) return error("Unsupported font format (use ttf/otf/woff/woff2)", 400);
     if (file.size > MAX_FONT_BYTES) return error(`Font too large (max ${MAX_FONT_BYTES / 1024 / 1024}MB)`, 413);
-    // sanitize:只保留文件名部分,去掉任何路径前缀,防 traversal。
+    // Sanitize to basename only to prevent path traversal.
     const rawName = fontCssName(file.name) + ext;
     const safeName = rawName.replace(/[\\/\u0000]/g, "_");
     if (!isBareFileName(safeName) || safeName === "." || safeName === "..") return error("Invalid filename", 400);
@@ -210,39 +196,26 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     return json({ status: "deleted" });
   }
   if (path === "context-limit" && request.method === "GET") {
-    // 查询某模型的 context window 上限(来自 models.dev)。前端切换当前模型时调用,
-    // 让统计行分母跟随"当前选中模型"而非"生成时模型"。匹配不到返回 null。
-    // modelId 收我们的模型 id(UUID 优先,findModel 也接上游 modelId):目录查表按
-    // **端点身份**(baseUrl 主机)取值,provider 必须由 findModel 解析——它会展开
-    // providerOverwrite,故按模型覆写走别家网关的模型也能查对。
+    // Look up a model's context window limit from models.dev by endpoint identity.
     const mid = url.searchParams.get("modelId");
     if (!mid) return json({ contextLimit: null });
-    // 首次启动时前端可能赶在 models.dev 加载完之前发请求。await 一下:已加载则立即返回
-    // (常态),还在加载则等它完(loadModelsDev 内部有 10s fetch timeout 兜底)。这样 null 的
-    // 语义是确定的"models.dev 里查不到此模型",前端可以安全缓存,不会把启动期的临时空
-    // 缓存永久当真。loadModelsDev 对并发调用做了去重,多个请求共用同一个 in-flight promise。
+    // Await models.dev load (deduped in-flight) so null definitively means not found.
     await loadModelsDev();
     if (!modelsDevCache) return json({ contextLimit: null });
     const found = findModel(mid);
     return json({ contextLimit: contextWindowFor(modelsDevCache, found.provider, found.model.modelId) });
   }
   if (path === "prompt/optimize" && request.method === "POST") {
-    // 用户在对话输入框点"优化提示词":把原文(+可选的最近几轮对话上下文)+ meta-prompt
-    // 发给"提示词优化模型",返回优化后的文本由前端直接替换输入框内容。
-    // 上下文让优化模型能理解"那个""上次的"等指代——首条消息或无对话时省略。
-    // 未配置时回退当前会话的模型(与翻译/压缩同口径,用户拍板);仅在既没配又没有
-    // 会话上下文(新对话页,无会话可回退)时 400 引导去设置。
+    // Prompt optimization endpoint: sends original prompt (+ optional recent context) to the configured or fallback model.
     const body = await readJson<{ text: string; context?: string; conversationId?: string }>(request);
     const text = String(body.text ?? "").trim();
-    if (!text) return error("没有可优化的文本", 400);
+    if (!text) return error("No text to optimize", 400);
     const conversationId = String(body.conversationId ?? "").trim();
     const conversation = conversationId ? getConversation(conversationId) : undefined;
     if (!modelExists(state.settings.promptOptimizeModelId) && !conversation) {
-      return error("未配置提示词优化模型,请在「设置 → 模型 → 场景模型」中指定一个模型", 400);
+      return error("No prompt optimization model configured; please select one in Settings -> Models -> Scenario Models", 400);
     }
-    // 配置的模型存在用之;不存在回退会话模型;会话也拿不到(已被删/未传)时兜底全局
-    // chatModelId(conversationModelIdFor 对无助手覆盖的会话返回的就是它,最后一段只是
-    // 把"连会话都没有"的情况也归一到同一兜底,不再报错——新对话页也能用优化按钮)。
+    // Resolve configured model, falling back to conversation model or global chatModelId.
     const modelId = modelExists(state.settings.promptOptimizeModelId)
       ? state.settings.promptOptimizeModelId
       : conversation
@@ -251,21 +224,16 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     const context = String(body.context ?? "").trim();
     let prompt = String(state.settings.promptOptimizePrompt ?? "").trim() || DEFAULT_PROMPT_OPTIMIZE_PROMPT;
     if (context) {
-      // 条件式上下文:明确告诉模型"只在提示词承接对话时才用,否则忽略",防止无关背景
-      // 污染独立提示词。同时禁止把背景内容写进优化结果(防止泄漏/跑题)。
-      prompt += `\n\n## 对话背景(仅供理解,不要优化这部分,也不要把它的内容写进结果)\n\n下面是用户与 AI 之前的几轮对话。只有当待优化的提示词明显是在承接这段对话时(出现"那个""上面说的""再…一下"等指代),你才用它来理解用户指的是什么,从而让优化后的表达更明确。如果提示词本身独立、完整,或和这段对话无关,就忽略这段背景,把它当成全新请求来优化。\n\n<对话背景>\n${context}\n</对话背景>`;
+      // Conditional context: instruct model to use conversation context only when the prompt references it.
+      prompt += `\n\n## Conversation Context (for reference only; do not optimize or include this in the output)\n\nBelow are recent turns between the user and AI. Use this context only if the prompt clearly references it; otherwise ignore it and optimize the prompt as a standalone request.\n\n<conversation_context>\n${context}\n</conversation_context>`;
     }
-    prompt += `\n\n请优化以下提示词,直接输出优化后的版本:\n\n<original_prompt>\n${text}\n</original_prompt>`;
+    prompt += `\n\nPlease optimize the following prompt and output only the improved version:\n\n<original_prompt>\n${text}\n</original_prompt>`;
     try {
-      // temperature 0.5:既要能找到更好的措辞,又不能偏离原意乱发挥。
-      // 输出预算 PROMPT_OPTIMIZE_OUTPUT_TOKENS:优化结果可能比原文长(结构化展开),给足
-      // 余量避免截断;这是我们给任务定的数,fetchAuxiliaryText 会经 internalOutputCap
-      // 收进模型真实上限(见 model-limits 头注)。
-      // reasoningLevel 不设(用模型默认,跟上下文压缩一致)——提示词优化是重写润色,不是推理任务。
+      // temperature 0.5 balances clarity and fidelity; output tokens capped by internalOutputCap; default reasoning level.
       const optimized = await fetchAuxiliaryText(modelId, prompt, "prompt-optimize", {
         maxTokens: PROMPT_OPTIMIZE_OUTPUT_TOKENS,
         temperature: 0.5,
-        // 会话身份头(§7.4)只在真实会话上下文里注入;新对话页无会话,不发明 id。
+        // Only attach session identity header when a real conversationId exists.
         ...(conversation ? { conversationId } : {}),
       });
       return json({ text: optimized });
@@ -280,12 +248,7 @@ export async function handleSystemRoutes(request: Request, url: URL, path: strin
     return json({ ok: true });
   }
   if (path === "stats" && request.method === "GET") return json(await computeStats());
-  // ── 赞助者列表(预留接口,待接入数据源)──────────────────────────
-  // 前端 DonateSection 暂未展示该列表;数据源就绪后在此返回即自动渲染。
-  // 方案(零服务器):GitHub Actions 定时调爱发电 query-order API
-  // (user_id + token 的 md5 签名鉴权)分页拉订单 → 按赞助者聚合成下方结构 →
-  // 发布为公开静态 JSON(GitHub Pages / jsDelivr)→ 此处 fetch 并返回(建议加短时缓存)。
-  // token 必须保密(放 Actions Secret,切勿入库)。返回结构须与前端 Sponsor 类型一致:
+  // -- Sponsors list (reserved endpoint for future static JSON data source) --
   //   { userName: string, avatar: string, amount?: string }
   if (path === "sponsors" && request.method === "GET") return json([]);
   return null;

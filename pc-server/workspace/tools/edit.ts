@@ -1,8 +1,8 @@
 // Adapted from pi (https://github.com/badlogic/pi-mono), MIT © Mario Zechner
-// 来源:packages/coding-agent/src/core/tools/edit.ts(v0.83.0)。schema/description/execute
-// 逐字保留(edits[] 多处编辑、全部错误文案、legacy oldText/newText 参数修复、
-// edits 字符串容错解析、BOM/换行往返);TUI 渲染与 diff 预览弃用(PC 由 M2 渲染器
-// 从 details.diff 取)。schema 从 TypeBox 转写为等价 OpenAI JSON Schema(字段/描述原文)。
+// Source: packages/coding-agent/src/core/tools/edit.ts (v0.83.0). schema/description/execute
+// preserved verbatim (edits[] multi-edit, all error messages, legacy oldText/newText param fix,
+// tolerant JSON-string edits parsing, BOM/EOL round-trip); TUI rendering & diff preview dropped
+// (PC M2 renderer reads details.diff). Schema ported from TypeBox to equivalent OpenAI JSON Schema.
 
 import { constants } from "node:fs";
 import { access as fsAccess, readFile as fsReadFile, writeFile as fsWriteFile } from "node:fs/promises";
@@ -41,7 +41,7 @@ export interface EditToolDetails {
 
 /**
  * Pluggable operations for the edit tool.
- * PC:边界校验层(M1-3)从这里注入。
+ * PC: boundary validation layer (M1-3) is injected here.
  */
 export interface EditOperations {
   /** Read file contents as a Buffer */
@@ -88,8 +88,8 @@ const EDIT_SCHEMA = {
   required: ["path", "edits"],
 } as const;
 
-/** pi 原文:部分模型(Opus 4.6、GLM-5.1)把 edits 发成 JSON 字符串、或用 legacy
- *  顶层 oldText/newText——先修复参数形状再校验。 */
+/** Upstream pi note: some models (Opus 4.6, GLM-5.1) send edits as a JSON string or use legacy
+ *  top-level oldText/newText — normalize parameter shape before validation. */
 export function prepareEditArguments(input: unknown): EditToolInput {
   if (!input || typeof input !== "object") {
     return input as EditToolInput;

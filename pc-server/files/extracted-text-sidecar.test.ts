@@ -1,6 +1,4 @@
-// 1-7/3-4 回归:抽取全文旁车缓存(不再驻留 state.json)。
-// 注意:extractedTextPath 固定指向运行时 filesDir,单测直接用真实 filesDir 下的
-// 高位假 id,结束后清理——避免为可注入目录参数而复杂化生产签名。
+// 1-7/3-4 regression: extracted text sidecar cache (no longer stored inline in state.json).
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 
@@ -17,26 +15,26 @@ afterAll(() => {
   rmSync(extractedTextPath(TEST_ID), { force: true });
 });
 
-describe("抽取全文旁车缓存(1-7)", () => {
-  test("写入后可读回,文件落在 files/<id>.extracted.txt", () => {
-    writeExtractedTextSidecar(TEST_ID, "全文内容 ABC");
+describe("extracted text sidecar cache (1-7)", () => {
+  test("writes to files/<id>.extracted.txt and reads back", () => {
+    writeExtractedTextSidecar(TEST_ID, "Full text content ABC");
     const sidecar = extractedTextPath(TEST_ID);
     expect(existsSync(sidecar)).toBe(true);
-    expect(readFileSync(sidecar, "utf8")).toBe("全文内容 ABC");
-    expect(readExtractedTextSync(entry(TEST_ID))).toBe("全文内容 ABC");
+    expect(readFileSync(sidecar, "utf8")).toBe("Full text content ABC");
+    expect(readExtractedTextSync(entry(TEST_ID))).toBe("Full text content ABC");
   });
 
-  test("旁车优先于老内存字段;无旁车时兜底老字段(迁移窗口)", () => {
-    expect(readExtractedTextSync(entry(TEST_ID, "老字段"))).toBe("全文内容 ABC");
+  test("sidecar takes precedence over legacy inline field; falls back when absent", () => {
+    expect(readExtractedTextSync(entry(TEST_ID, "legacy field"))).toBe("Full text content ABC");
     rmSync(extractedTextPath(TEST_ID), { force: true });
-    expect(readExtractedTextSync(entry(TEST_ID, "老字段"))).toBe("老字段");
+    expect(readExtractedTextSync(entry(TEST_ID, "legacy field"))).toBe("legacy field");
   });
 
-  test("双无 → 空串(编码路径据此走 fallback+后台补抽)", () => {
+  test("returns empty string when both sidecar and legacy field are absent", () => {
     expect(readExtractedTextSync(entry(TEST_ID))).toBe("");
   });
 
-  test("空文本不产生旁车文件", () => {
+  test("empty text does not create a sidecar file", () => {
     writeExtractedTextSidecar(TEST_ID, "");
     expect(existsSync(extractedTextPath(TEST_ID))).toBe(false);
   });

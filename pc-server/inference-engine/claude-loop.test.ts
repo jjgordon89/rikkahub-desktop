@@ -1,9 +1,8 @@
-// Claude 流式工具循环端到端单测（P1-5 批B）：mock 全局 fetch 仿真 Anthropic SSE，
-// 验证 thinking signature 回放、tool_result 编码、工具分发、最终文本——这是 Claude
-// 路径唯一的回归网（request-chain smoke 只覆盖 OpenAI）。
+// Claude streaming tool-loop end-to-end unit tests: mocks global fetch for Anthropic SSE,
+// verifying thinking signature replay, tool_result encoding, tool dispatch, and final text.
 import { afterAll, describe, expect, mock, test } from "bun:test";
 
-// 展开真实模块只覆盖目标导出:bun 的 mock.module 跨测试文件不回收(见 tool-loop.test.ts)。
+// Spread real module and override only target exports (bun mock.module persists across files).
 import * as actualLogs from "../api/logs";
 import * as actualSse from "../api/sse";
 
@@ -22,7 +21,7 @@ function sse(events: Array<[string, unknown]>): string {
 const toolRoundStream = sse([
   ["message_start", { message: { usage: { input_tokens: 10 } } }],
   ["content_block_start", { index: 0, content_block: { type: "thinking", thinking: "" } }],
-  ["content_block_delta", { index: 0, delta: { type: "thinking_delta", thinking: "思考中" } }],
+  ["content_block_delta", { index: 0, delta: { type: "thinking_delta", thinking: "Thinking..." } }],
   ["content_block_delta", { index: 0, delta: { type: "signature_delta", signature: "sig123" } }],
   ["content_block_stop", { index: 0 }],
   ["content_block_start", { index: 1, content_block: { type: "tool_use", id: "toolu_1", name: "do_it" } }],
@@ -34,7 +33,7 @@ const toolRoundStream = sse([
 
 const finalRoundStream = sse([
   ["content_block_start", { index: 0, content_block: { type: "text", text: "" } }],
-  ["content_block_delta", { index: 0, delta: { type: "text_delta", text: "完成" } }],
+  ["content_block_delta", { index: 0, delta: { type: "text_delta", text: "Done" } }],
   ["content_block_stop", { index: 0 }],
   ["message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } }],
   ["message_stop", {}],
@@ -46,7 +45,7 @@ afterAll(() => {
 });
 
 describe("streamClaudeChatWithTools", () => {
-  test("工具轮→tool_result 回放(thinking signature 保留)→最终文本", async () => {
+  test("tool turn -> tool_result replay (preserves thinking signature) -> final text", async () => {
     const requestBodies: Array<Record<string, unknown>> = [];
     const streams = [toolRoundStream, finalRoundStream];
     globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
@@ -66,7 +65,7 @@ describe("streamClaudeChatWithTools", () => {
       sink: (event: Record<string, unknown>) => events.push(event),
       executeTool: async (call: { function: { name: string; arguments: string } }) => {
         executed.push({ name: call.function.name, args: call.function.arguments });
-        return { output: [{ type: "text", text: "工具输出" }] };
+        return { output: [{ type: "text", text: "Tool output" }] };
       },
     } as never;
 
@@ -80,18 +79,18 @@ describe("streamClaudeChatWithTools", () => {
       hooks,
     );
 
-    expect(out).toBe("完成");
+    expect(out).toBe("Done");
     expect(executed).toEqual([{ name: "do_it", args: '{"a":1}' }]);
 
-    // 第二轮请求体：assistant 回放轮(thinking+signature 与 tool_use)+ user tool_result 轮
+    // Turn 2 request body: assistant replay (thinking+signature & tool_use) + user tool_result
     expect(requestBodies).toHaveLength(2);
     const secondMessages = requestBodies[1]!.messages as Array<{ role: string; content: unknown }>;
     expect(secondMessages).toHaveLength(3);
     const assistantReplay = secondMessages[1]!;
     expect(assistantReplay.role).toBe("assistant");
     const replayBlocks = assistantReplay.content as Array<Record<string, unknown>>;
-    // 现状(切换前旧实现同):thinking_delta 只累积进 thinkingOut 不写回 block,回放的
-    // thinking 恒为 content_block_start 快照(通常空);signature 才是 Anthropic 的校验关键。
+    // Current behavior: thinking_delta accumulates into thinkingOut without mutating the block;
+    // replayed thinking is the content_block_start snapshot (usually empty); signature is what Anthropic validates.
     expect(replayBlocks.find((b) => b.type === "thinking")).toEqual({ type: "thinking", thinking: "", signature: "sig123" });
     const toolUseReplay = replayBlocks.find((b) => b.type === "tool_use")!;
     expect(toolUseReplay.id).toBe("toolu_1");
@@ -102,15 +101,15 @@ describe("streamClaudeChatWithTools", () => {
     expect(resultBlocks[0]!.type).toBe("tool_result");
     expect(resultBlocks[0]!.tool_use_id).toBe("toolu_1");
 
-    // sink 事件链：thinking 增量、工具卡创建、工具输入增量、工具结果、usage、最终文本
-    expect(events.some((e) => e.kind === "reasoning_delta" && e.text === "思考中")).toBe(true);
+    // sink event chain: thinking delta, tool card creation, input delta, tool result, usage, final text
+    expect(events.some((e) => e.kind === "reasoning_delta" && e.text === "Thinking...")).toBe(true);
     expect(events.some((e) => e.kind === "tool_call_created" && e.toolCallId === "toolu_1")).toBe(true);
     expect(events.some((e) => e.kind === "tool_result" && e.toolCallId === "toolu_1")).toBe(true);
     expect(events.some((e) => e.kind === "usage")).toBe(true);
-    expect(events.some((e) => e.kind === "text_delta" && e.text === "完成")).toBe(true);
+    expect(events.some((e) => e.kind === "text_delta" && e.text === "Done")).toBe(true);
   });
 
-  test("无工具单轮直接返回文本", async () => {
+  test("single turn without tools returns text directly", async () => {
     globalThis.fetch = (async () => new Response(finalRoundStream, {
       status: 200,
       headers: { "content-type": "text/event-stream" },
@@ -131,18 +130,16 @@ describe("streamClaudeChatWithTools", () => {
       undefined,
       hooks,
     );
-    expect(out).toBe("完成");
+    expect(out).toBe("Done");
   });
 
-  // 全面审查 3-1 回归:流内 error 事件(overloaded/rate_limit 等)必须穿透 SSE 容错
-  // catch 冒泡成拒绝。原缺陷:catch 用 message.startsWith("Claude stream error") 判别,
-  // 真实 API 错误文案(如 "Overloaded")不带该前缀 → 被当 malformed fragment 吞掉,
-  // 残缺回答被当正常完成落库。
-  test("流内 error 事件冒泡为拒绝,不被容错 catch 吞掉", async () => {
+  // Audit 3-1 regression: in-stream error events (overloaded/rate_limit) must reject instead of
+  // being swallowed as malformed SSE fragments.
+  test("in-stream error event rejects instead of being swallowed by catch", async () => {
     const errorStream = sse([
       ["message_start", { message: { usage: { input_tokens: 4 } } }],
       ["content_block_start", { index: 0, content_block: { type: "text", text: "" } }],
-      ["content_block_delta", { index: 0, delta: { type: "text_delta", text: "开头" } }],
+      ["content_block_delta", { index: 0, delta: { type: "text_delta", text: "Start" } }],
       ["error", { error: { type: "overloaded_error", message: "Overloaded" } }],
     ]);
     globalThis.fetch = (async () => new Response(errorStream, {
@@ -162,24 +159,24 @@ describe("streamClaudeChatWithTools", () => {
   });
 });
 
-// 专题9:助手关闭"流式输出"→ 全程非流式 JSON(对齐安卓 GenerationHandler stream=assistant.streamOutput)。
-describe("streamClaudeChatWithTools 非流式模式", () => {
+// Topic 9: streamOutput=false -> non-streaming JSON (matches Android GenerationHandler).
+describe("streamClaudeChatWithTools non-streaming mode", () => {
   const nsAssistant = { id: "a1", mcpServers: [], streamOutput: false } as never;
   const toolRoundJson = JSON.stringify({
     content: [
-      { type: "thinking", thinking: "思考中", signature: "sig123" },
+      { type: "thinking", thinking: "Thinking...", signature: "sig123" },
       { type: "tool_use", id: "toolu_1", name: "do_it", input: { a: 1 } },
     ],
     stop_reason: "tool_use",
     usage: { input_tokens: 10, output_tokens: 5 },
   });
   const finalRoundJson = JSON.stringify({
-    content: [{ type: "text", text: "完成" }],
+    content: [{ type: "text", text: "Done" }],
     stop_reason: "end_turn",
     usage: { input_tokens: 12, output_tokens: 3 },
   });
 
-  test("两轮均 stream:false;JSON 解析出思维链/工具/文本;原生 block 回放保留 signature", async () => {
+  test("both turns use stream:false; parses thinking/tool/text from JSON; preserves signature on replay", async () => {
     const requests: Array<{ body: Record<string, unknown>; accept: string | undefined }> = [];
     const payloads = [toolRoundJson, finalRoundJson];
     globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
@@ -197,7 +194,7 @@ describe("streamClaudeChatWithTools 非流式模式", () => {
       sink: (event: Record<string, unknown>) => events.push(event),
       executeTool: async (call: { function: { name: string; arguments: string } }) => {
         executed.push({ name: call.function.name, args: call.function.arguments });
-        return { output: [{ type: "text", text: "工具输出" }] };
+        return { output: [{ type: "text", text: "Tool output" }] };
       },
     } as never;
 
@@ -211,30 +208,29 @@ describe("streamClaudeChatWithTools 非流式模式", () => {
       hooks,
     );
 
-    expect(out).toBe("完成");
+    expect(out).toBe("Done");
     expect(executed).toEqual([{ name: "do_it", args: JSON.stringify({ a: 1 }) }]);
     expect(requests).toHaveLength(2);
     expect(requests.every((r) => r.body.stream === false)).toBe(true);
     expect(requests.every((r) => r.accept !== "text/event-stream")).toBe(true);
 
-    // 回放:非流式拿到的是原生 content blocks,thinking 全文与 signature 一并保留
+    // Replay: non-streaming returns raw content blocks, preserving full thinking text and signature
     const secondMessages = requests[1]!.body.messages as Array<{ role: string; content: unknown }>;
     const replayBlocks = secondMessages[1]!.content as Array<Record<string, unknown>>;
-    expect(replayBlocks.find((b) => b.type === "thinking")).toEqual({ type: "thinking", thinking: "思考中", signature: "sig123" });
+    expect(replayBlocks.find((b) => b.type === "thinking")).toEqual({ type: "thinking", thinking: "Thinking...", signature: "sig123" });
     expect(replayBlocks.find((b) => b.type === "tool_use")!.id).toBe("toolu_1");
 
-    expect(events.some((e) => e.kind === "reasoning_delta" && e.text === "思考中")).toBe(true);
+    expect(events.some((e) => e.kind === "reasoning_delta" && e.text === "Thinking...")).toBe(true);
     expect(events.some((e) => e.kind === "tool_call_created" && e.toolCallId === "toolu_1")).toBe(true);
     expect(events.some((e) => e.kind === "usage")).toBe(true);
-    expect(events.some((e) => e.kind === "text_delta" && e.text === "完成")).toBe(true);
+    expect(events.some((e) => e.kind === "text_delta" && e.text === "Done")).toBe(true);
   });
 });
 
-// 内测两连反馈(Kimi TPS≈0)的最终根因回归:anthropic 语义里 message_start.usage.
-// output_tokens 是起始计数(常为 1),最终值只来自 message_delta。Kimi coding 等兼容
-// 端点 message_delta 不带 usage——若把起始值当真,completionTokens 恒 1,ensureUsage
-// 字段级估算兜底被非零值挡住,TPS 显示≈0。
-describe("readClaudeStreamingRound:message_start 不吸收 output_tokens", () => {
+// Regression for Kimi TPS≈0: in Anthropic SSE, message_start.usage.output_tokens is an initial
+// placeholder (usually 1), while the final count comes from message_delta. Compatible endpoints that
+// omit usage in message_delta must leave completionTokens at 0 so ensureUsage can estimate it.
+describe("readClaudeStreamingRound: ignores output_tokens in message_start", () => {
   async function runRound(events: Array<[string, unknown]>) {
     const { readClaudeStreamingRound } = await import("./providers");
     const hooks = {
@@ -250,11 +246,11 @@ describe("readClaudeStreamingRound:message_start 不吸收 output_tokens", () =>
     return readClaudeStreamingRound(response, hooks, assistant);
   }
 
-  test("兼容端点(message_delta 无 usage):completion 保持 0,交给估算兜底;input 侧照常吸收", async () => {
+  test("compatible endpoint (no usage in message_delta): keeps completion at 0 for estimation; still records input", async () => {
     const round = await runRound([
       ["message_start", { message: { usage: { input_tokens: 100, cache_read_input_tokens: 20, output_tokens: 1 } } }],
       ["content_block_start", { index: 0, content_block: { type: "text", text: "" } }],
-      ["content_block_delta", { index: 0, delta: { type: "text_delta", text: "回答正文" } }],
+      ["content_block_delta", { index: 0, delta: { type: "text_delta", text: "Response body" } }],
       ["content_block_stop", { index: 0 }],
       ["message_delta", { delta: { stop_reason: "end_turn" } }],
       ["message_stop", {}],
@@ -265,7 +261,7 @@ describe("readClaudeStreamingRound:message_start 不吸收 output_tokens", () =>
     expect(usage.cachedTokens).toBe(20);
   });
 
-  test("官方端点回归:message_delta 的最终 output_tokens 正常覆盖", async () => {
+  test("official endpoint regression: message_delta final output_tokens applies normally", async () => {
     const round = await runRound([
       ["message_start", { message: { usage: { input_tokens: 10, output_tokens: 1 } } }],
       ["content_block_start", { index: 0, content_block: { type: "text", text: "" } }],

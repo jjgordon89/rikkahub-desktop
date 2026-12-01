@@ -1,14 +1,14 @@
 import { isToolAllowedInPlanMode } from "../agents/agent-mode";
-// workspace/runtime.ts — 工作区工具运行时(M1-4:挂载判定 + 执行分发)
-// 职责边界:本模块把"会话 → 工作区 → pi 工具实例"串成一条线——
-//   声明:openAiWorkspaceTools(conversation) 产出工具声明(P6 起唯一消费者是
-//     pi-engine/workspace-tools 的 customTools 装配;聊天引擎挂载点已退役);
-//   执行:executeWorkspaceToolCore(name, args, ctx) 是唯一的守卫+执行内核(pi 引擎
-//     customTools 拿 WorkspaceToolOutput 原始形状,见 pi-engine/workspace-tools.ts;
-//     runWorkspaceTool 的调度器 ToolResult 形状仅剩防御面:模型幻觉工具名经
-//     tools/execution 分发到此,安全壳报"工作区不可用")。
-// 审批矩阵在 tools/approval.ts(纯函数在 ./approval.ts);路径边界在 ./boundary.ts;
-// 工具内核是 ./tools/ 下的 pi 原样移植,本层不复制其任何逻辑。
+// workspace/runtime.ts — Workspace tool runtime (M1-4: mount check + execution dispatch)
+// Responsibility: connects conversation -> workspace -> pi tool instances:
+//   Declarations: openAiWorkspaceTools(conversation) emits tool declarations (since P6 only consumed by
+//     pi-engine/workspace-tools customTools assembly; chat engine mount point is retired);
+//   Execution: executeWorkspaceToolCore(name, args, ctx) is the single guard+execution core (pi engine
+//     customTools consumes raw WorkspaceToolOutput, see pi-engine/workspace-tools.ts;
+//     runWorkspaceTool's ToolResult adapter remains only as a defensive path if a hallucinated tool name
+//     is dispatched via tools/execution, returning "workspace unavailable").
+// Approval matrix lives in tools/approval.ts (pure functions in ./approval.ts); path boundary in ./boundary.ts;
+// Tool cores under ./tools/ are verbatim ports from pi; this layer duplicates none of their logic.
 
 import { existsSync, mkdirSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
@@ -41,15 +41,15 @@ import { createLsTool } from "./tools/ls";
 import { getShellConfig, resetShellConfigCache } from "./tools/shell";
 import type { WorkspaceToolDefinition, WorkspaceToolOutput } from "./tools/types";
 
-// ----- shell 可用性探针(进程级缓存;Windows 无 Git Bash → bash 工具不挂载,§5.1) -----
+// ----- Shell availability probe (process-level cache; Windows without Git Bash -> bash tool not mounted, §5.1) -----
 
 let shellProbe: { available: boolean; error?: string } | null = null;
 
 export function shellAvailability(): { available: boolean; error?: string } {
   if (!shellProbe) {
     try {
-      // 空串 → undefined 走自动探测;非空 = 用户显式指定的 bash 路径(最高优先级)。
-      // state?. 可选链对齐 workspace/index.ts 范式:测试/未初始化时 state 为空,取 undefined。
+      // Empty string -> undefined for auto-detect; non-empty = user-specified bash path (highest priority).
+      // Optional chaining matches workspace/index.ts: state may be uninitialized in tests -> undefined.
       getShellConfig(state?.settings?.shellPath || undefined);
       shellProbe = { available: true };
     } catch (err) {
@@ -59,23 +59,23 @@ export function shellAvailability(): { available: boolean; error?: string } {
   return shellProbe;
 }
 
-/** 用户装完 Git Bash 后从 UI 触发重探;单测亦用。shell.ts 的验证缓存一并清。 */
+/** Triggered from UI after installing Git Bash; also used in tests. Clears shell.ts validation cache too. */
 export function refreshShellAvailability(): void {
   shellProbe = null;
   resetShellConfigCache();
 }
 
-// ----- 会话 → 工作区运行时解析 -----
+// ----- Conversation -> workspace runtime resolution -----
 
 export interface WorkspaceRuntime {
   workspace: Workspace;
-  /** 边界根(绝对路径) */
+  /** Boundary root (absolute path) */
   root: string;
-  /** 会话工作目录(恒在 root 边界内;丢失时自愈回 root) */
+  /** Conversation cwd (always inside root; self-heals to root if deleted) */
   cwd: string;
 }
 
-/** 会话可用工作区的三道闸:存在、根目录健在、已过信任门。返回不可用原因(人话,进错误文案)。 */
+/** Three gates for an active workspace: exists, root dir intact, trust gate passed. Returns human-readable reason if unavailable. */
 function workspaceUnavailableReason(workspace: Workspace | null): string | null {
   if (!workspace) return "the workspace bound to this conversation no longer exists";
   if (workspaceStatus(workspace) === "missing") {
@@ -90,18 +90,18 @@ function workspaceUnavailableReason(workspace: Workspace | null): string | null 
 function resolveCwd(workspace: Workspace, workspaceCwd: string | null | undefined): string {
   const raw = String(workspaceCwd ?? "").trim();
   if (!raw) return workspace.root;
-  // 契约上 workspaceCwd 是边界内绝对路径;相对值按 root 解析(容错导入数据)。
+  // By contract workspaceCwd is an absolute path inside root; resolve relative values against root (tolerant of imported data).
   const absolute = isAbsolute(raw) ? raw : resolve(workspace.root, raw);
   try {
     const safe = assertInsideWorkspace(absolute, workspace.root);
-    // cwd 目录被(agent 自己)删掉后自愈回 root,而不是让后续所有工具报错。
+    // Self-heal cwd back to root if deleted (e.g. by the agent) instead of failing all subsequent tools.
     return existsSync(safe) ? safe : workspace.root;
   } catch {
     return workspace.root;
   }
 }
 
-/** 挂载判定(静默):不可用返回 null,不抛——tools 声明装配在每轮请求热路径上。 */
+/** Silent mount check: returns null if unavailable without throwing — tool declarations run on every request hot path. */
 export function workspaceRuntimeForConversation(
   conversation: Pick<Conversation, "workspaceId" | "workspaceCwd"> | null | undefined,
 ): WorkspaceRuntime | null {
@@ -112,25 +112,25 @@ export function workspaceRuntimeForConversation(
   return { workspace: workspace!, root: workspace!.root, cwd: resolveCwd(workspace!, conversation?.workspaceCwd) };
 }
 
-// ----- 工具实例构建(pi 内核 + 有界 Operations) -----
+// ----- Tool instance construction (pi core + bounded Operations) -----
 
-/** pi 默认工具顺序(system-prompt.ts:["read","bash","edit","write"]);声明与提示词共用。
- *  bash 不可用时挂纯 TS 的 grep/find/ls 兜底(2026-08-01 用户拍板:bash 正常时不挂,
- *  防止稀释工具面;pi 的 grep/find/ls 也非默认挂载,此处与 pi 精神一致)。 */
+/** Default pi tool order (system-prompt.ts: ["read","bash","edit","write"]); shared by declarations and prompt.
+ *  Mounts pure-TS grep/find/ls fallbacks when bash is unavailable (omitted when bash works
+ *  to avoid diluting the tool surface; matches pi's default tool set). */
 export function mountedWorkspaceToolNames(): WorkspaceToolName[] {
   return shellAvailability().available
     ? ["read", "bash", "edit", "write"]
     : ["read", "edit", "write", "grep", "find", "ls"];
 }
 
-/** 边界宽窄选择(权限档位改版,与 workspace/approval.ts 三档语义配套):
- *  - read 三档全宽(读不具破坏性,区外读免审,2026-08-01 拍板;skills/tmp 只读挂载
- *    随之天然可读,原多根机件已删);
- *  - write/edit 走宽界当且仅当"用户显式批准了这次调用"(区外写入的知情同意)或
- *    档位为 full_access(不受限制操作电脑文件);其余走严界(realpath 断言)——
- *    词法审批判定看漏的逃逸(软链指向区外)在严界被兜底拒绝;
- *  - 宽界区内直通;区外/系统目录/应用数据目录自 2026-08-23 起一律放行(boundary.ts,
- *    full_access 不设黑名单,"完全访问"写坏风险由用户在审批卡上自行权衡)。 */
+/** Boundary width selection (permission tier redesign, paired with workspace/approval.ts):
+ *  - read is wide across all tiers (non-destructive, out-of-workspace reads need no approval; skills/tmp
+ *    are naturally readable, removing the old multi-root mechanism);
+ *  - write/edit uses wide boundary iff user explicitly approved this call (informed consent for out-of-workspace write) or
+ *    tier is full_access (unrestricted filesystem access); otherwise strict boundary (realpath assertion) —
+ *    symlink escapes missed by lexical approval checks are caught and rejected by the strict boundary;
+ *  - wide boundary passes through inside and outside workspace (boundary.ts,
+ *    no denylist in full_access; users weigh write risks on the approval card). */
 function buildWorkspaceTool(
   name: WorkspaceToolName,
   runtime: WorkspaceRuntime,
@@ -150,17 +150,17 @@ function buildWorkspaceTool(
         operations: wideWrite ? createWideEditOperations(runtime.root) : createBoundedEditOperations(runtime.root),
       }) as WorkspaceToolDefinition<unknown, unknown>;
     case "bash": {
-      // tmp/ 放超长输出落盘;声明装配也走本函数(每轮热路径),existsSync 先挡一层
+      // tmp/ stores spilled oversized outputs; declaration assembly also calls this (hot path), so guard with existsSync
       const tmpDir = workspaceTmpDir(runtime.workspace.id);
       if (!existsSync(tmpDir)) mkdirSync(tmpDir, { recursive: true });
-      // 透传用户自定义 shellPath(空串→undefined=自动探测);与 shellAvailability 同源。
-      // state?. 可选链:测试/未初始化时取 undefined 走自动探测。
+      // Pass through custom shellPath (empty -> undefined = auto-detect); same source as shellAvailability.
+      // Optional chaining: defaults to undefined (auto-detect) in tests/uninitialized state.
       const shellPath = state?.settings?.shellPath || undefined;
       return createBashTool(runtime.cwd, {
         tempFileDir: tmpDir,
         shellPath,
-        // 问题4(2.0.0 内测):bash 命令或其派生原生进程(如 bun 的 node:fs 相对路径写)
-        // 可能在 cwd 落下 Windows 保留设备名残留文件,执行后清扫出生点。
+        // Issue #4 (2.0.0 beta): bash commands or spawned native processes (e.g. bun node:fs relative writes)
+        // may leave Windows reserved device-name files in cwd; sweep origin after execution.
         operations: withReservedNameSweep(
           createSandboxedBashOperations(runtime.workspace.sandboxBackend || "local", {
             shellPath,
@@ -179,8 +179,8 @@ function buildWorkspaceTool(
   }
 }
 
-/** 进模型的 tools 声明(OpenAI function 形状,与 tools/definitions.ts 生态一致)。
- *  条件挂载:非工作区会话/工作区不可用 → 空数组(同一会话内稳定,不破 tools 尾锚,§9.2)。 */
+/** Model-facing tool declarations (OpenAI function shape, matching tools/definitions.ts).
+ *  Conditional mount: non-workspace or unavailable -> empty array (stable within conversation, §9.2). */
 export function openAiWorkspaceTools(
   conversation: Pick<Conversation, "workspaceId" | "workspaceCwd"> | null | undefined,
 ): Array<Record<string, JsonValue>> {
@@ -199,10 +199,10 @@ export function openAiWorkspaceTools(
   });
 }
 
-// ----- 执行分发 -----
+// ----- Execution dispatch -----
 
-/** bash 超时硬上限(秒,§5.1):pi 原样无默认 timeout,PC 加 30min 保护罩——
- *  模型没传 → 取硬上限;传了 → 夹到硬上限以内(无效值透传给 pi 内核报错)。 */
+/** Hard bash timeout cap in seconds (§5.1): pi has no default timeout, so PC adds a 30min safety cap —
+ *  omitted -> cap; provided -> clamped to cap (invalid values pass through to pi core for error reporting). */
 export const BASH_HARD_TIMEOUT_SECONDS = 30 * 60;
 
 export function clampBashTimeoutSeconds(timeout: number | undefined): number {
@@ -210,9 +210,9 @@ export function clampBashTimeoutSeconds(timeout: number | undefined): number {
   return Math.min(timeout, BASH_HARD_TIMEOUT_SECONDS);
 }
 
-/** details 里可能带整文件 diff;落库/广播前截断,保护消息体与前端渲染(§4.5 有界渲染)。
- *  P3 起导出:pi 引擎 customTools 把 details 打包给事件桥还原成 part metadata,截断
- *  口径必须与聊天引擎同源。 */
+/** details may contain full-file diffs; truncate before persistence/broadcast to protect payloads and UI rendering (§4.5).
+ *  Exported since P3: pi engine customTools packs details for the event bridge to restore part metadata using
+ *  the same truncation rules as the chat engine. */
 const DETAILS_TEXT_CAP = 100_000;
 
 export function jsonSafeDetails(details: unknown): Record<string, JsonValue> | null {
@@ -227,15 +227,15 @@ export function jsonSafeDetails(details: unknown): Record<string, JsonValue> | n
     try {
       out[key] = JSON.parse(JSON.stringify(value)) as JsonValue;
     } catch {
-      // 不可序列化的字段直接丢弃(details 只服务渲染/导出,非正确性数据)
+      // Drop non-serializable fields (details only serve rendering/export, not correctness)
     }
   }
   return Object.keys(out).length ? out : null;
 }
 
-/** pi WorkspaceToolOutput → 调度器 ToolResult 形状(output 数组直通 toolResultToParts 首分支)。
- *  结构化 details 挂首个 text part 的 metadata.workspace(parts.ts 明示的扩展点),
- *  M2 渲染器与 M3 安卓导出适配层都吃这份数据。图片走 fileCreations 由协调器统一落盘。 */
+/** Convert pi WorkspaceToolOutput -> dispatcher ToolResult (output array goes straight to toolResultToParts first branch).
+ *  Structured details attach to first text part's metadata.workspace (extension point in parts.ts),
+ *  consumed by M2 renderer and M3 Android export adapter. Images go via fileCreations for unified persistence. */
 function toToolResult(
   name: WorkspaceToolName,
   result: WorkspaceToolOutput<unknown>,
@@ -284,7 +284,7 @@ function logWorkspaceToolCall(
   started: number,
   outcome: { ok: true; summary: string } | { ok: false; error: string },
 ): void {
-  // 日志是旁路观测,绝不允许它反过来弄挂工具执行(单测无全局 state 时亦然)。
+  // Logging is side-channel observability and must never crash tool execution (including in tests without global state).
   try {
     addLog({
       providerId: "workspace",
@@ -299,23 +299,23 @@ function logWorkspaceToolCall(
       ...(outcome.ok ? { responseBody: outcome.summary.slice(0, 4_000) } : { error: outcome.error.slice(0, 4_000) }),
     });
   } catch {
-    // 忽略:观测层失败不升级
+    // Ignore: observability failure does not escalate
   }
 }
 
 export interface WorkspaceToolCoreContext {
   conversationId?: string;
-  /** 用户对本次调用的显式批准(危险命令知情同意放行门 + write/edit 宽界选择)。 */
+  /** Explicit user approval for this call (dangerous command consent + wide boundary for write/edit). */
   userApproved?: boolean;
   signal?: AbortSignal;
-  /** 执行中部分输出(pi onUpdate 全量快照语义,bash 内核 100ms 自节流;其余工具忽略)。 */
+  /** Partial output during execution (pi onUpdate full-snapshot semantics, bash self-throttles at 100ms; ignored by others). */
   onUpdate?: (partial: WorkspaceToolOutput<unknown>) => void;
 }
 
-/** 工作区工具守卫+执行内核(唯一实现,聊天引擎与 pi 引擎共用)。
- *  守卫链:会话归属 → 工作区三道闸 → (bash)shell 可用 + 危险命令拦截 → pi 内核执行。
- *  历史残留调用(会话已解绑/工作区已删)会命中守卫抛错——错误文案回灌模型,
- *  与 search_web 关闭后的守卫语义一致(execution.ts:87)。 */
+/** Workspace tool guard + execution core (single implementation shared by chat engine and pi engine).
+ *  Guard chain: conversation ownership -> three workspace gates -> (bash) shell availability + dangerous command check -> pi core.
+ *  Stale historical calls (unbound conversation / deleted workspace) hit the guard and throw back to the model,
+ *  matching search_web's disabled guard semantics (execution.ts:87). */
 export async function executeWorkspaceToolCore(
   name: string,
   args: Record<string, JsonValue>,
@@ -344,10 +344,10 @@ export async function executeWorkspaceToolCore(
     const command = requireStringArg(args, "command", name);
     const dangerReason = findDangerousCommandReason(command);
     if (dangerReason && !context?.userApproved && runtime.workspace.permissionPreset !== "full_access") {
-      // 危险命令执行层兜底(权限档位改版):正常路径下 confirm_each/balanced 档的危险
-      // 命令在预扫描就挂了 pending 卡,用户批准 → userApproved → 知情同意放行;能走到
-      // 这里说明调用绕过了审批(历史残留恢复等),按档位语义拒绝。full_access 档
-      // "不受限制操作电脑文件",不拦(用户选择该档即知情)。
+      // Execution-layer dangerous command fallback: normally confirm_each/balanced dangerous
+      // commands pause on a pending card and pass with userApproved; reaching here means
+      // approval was bypassed (e.g. stale replay), so reject per tier. full_access
+      // allows unrestricted operations without blocking (user opted in).
       throw new Error(
         `Command blocked by safety policy: it matches a destructive pattern (${dangerReason}) and was NOT executed. ` +
           `Ask the user to approve it explicitly, or ask them to run it manually.`,
@@ -376,7 +376,7 @@ export async function executeWorkspaceToolCore(
         input = { path: requireStringArg(args, "path", name), content: String(args.content ?? "") };
         break;
       case "edit":
-        // prepareEditArguments 在工具内核里做形状修复(legacy 顶层 oldText/JSON 字符串 edits)
+        // prepareEditArguments repairs argument shapes inside tool core (legacy top-level oldText / JSON-stringified edits)
         input = args;
         break;
       case "bash":
@@ -398,9 +398,9 @@ export async function executeWorkspaceToolCore(
   }
 }
 
-/** 聊天引擎执行入口(executeToolCall 分发至此):内核产出映射为调度器 ToolResult 形状
- *  (details 挂首个 text part metadata、图片走 fileCreations)。pi 引擎不走本函数——
- *  它要内核原始形状(pi-engine/workspace-tools.ts)。 */
+/** Chat engine execution entry (dispatched from executeToolCall): maps core output to dispatcher ToolResult
+ *  (details on first text part metadata, images via fileCreations). pi engine does not use this —
+ *  it consumes the raw core shape (pi-engine/workspace-tools.ts). */
 export async function runWorkspaceTool(
   name: string,
   args: Record<string, JsonValue>,
@@ -416,13 +416,13 @@ export async function runWorkspaceTool(
     conversationId: context?.conversationId,
     userApproved: context?.userApproved,
     signal: context?.signal,
-    // bash 执行中部分输出回写(全量快照);其余工具的内核忽略 onUpdate
+    // Write back partial bash output (full snapshot); other tool cores ignore onUpdate
     onUpdate: onPartial ? (partial) => onPartial(toToolResult(name as WorkspaceToolName, partial).output) : undefined,
   });
   return toToolResult(name as WorkspaceToolName, result);
 }
-/** 问题4:bash Operations 包装——执行完成后清扫 cwd 顶层的 Windows 保留设备名残留
- *  (成功/失败/超时/中止一视同仁,残留可能诞生于任一路径)。 */
+/** Issue #4: bash Operations wrapper — sweeps top-level Windows reserved device-name leftovers in cwd after execution
+ *  (runs regardless of success/failure/timeout/abort, as leftovers can be created on any path). */
 function withReservedNameSweep(ops: BashOperations): BashOperations {
   return {
     exec: async (command, cwd, options) => {

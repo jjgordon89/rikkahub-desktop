@@ -1,5 +1,5 @@
-// R1 取证:boot-trace 启动/崩溃黑匣子(行业标准"残留即异常退出"状态机)。
-// 日志问题 2 扩展:pid 活性(多实例不互踩)+ 判读分级(abnormal 报警 / external 静默留档)。
+// R1 forensics: boot-trace startup/crash black box ("leftover = abnormal exit" state machine).
+// Log issue 2 extensions: pid liveness (multi-instance isolation) + verdict levels (abnormal alert / external silent archive).
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +23,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** 必死 pid:2^30 超出各平台实际 pid 范围,kill(pid,0) 稳定 ESRCH。 */
+/** Guaranteed dead pid: 2^30 exceeds real pid range on all platforms; kill(pid,0) reliably returns ESRCH. */
 const DEAD_PID = 1 << 30;
 const DEAD_PID_2 = (1 << 30) + 1;
 
@@ -31,53 +31,53 @@ const PENDING = (pid: number) => join(dir, `server.boot.pending.${pid}.log`);
 const LEGACY_PENDING = () => join(dir, "server.boot.pending.log");
 const LOG = () => join(dir, "server.log");
 
-/** 模拟一次(将亡的)完整会话:启动 → 打里程碑。返回后 pending 在场(会话进行中)。 */
+/** Simulate a session up to given milestones. Leaves pending file on disk (session in progress). */
 function startSession(milestones: string[], pid: number = DEAD_PID): void {
-  capturePreviousBootTraceIn(dir); // 启动最早期:转存上次残留(若有)
+  capturePreviousBootTraceIn(dir); // Earliest startup: archive previous leftover if any
   beginBootTraceIn(dir, pid);
   for (const m of milestones) appendBootTraceIn(dir, m, pid);
 }
 
-describe("boot-trace 取证黑匣子", () => {
-  test("正常路径:启动 → 干净退出 → 不留任何文件", () => {
-    startSession(["进程拉起", "已拿数据目录锁", "端口已绑定", "bootstrap 完成"], DEAD_PID);
-    expect(existsSync(PENDING(DEAD_PID))).toBe(true); // 会话进行中 pending 在场
+describe("boot-trace forensics black box", () => {
+  test("normal path: startup -> clean exit -> leaves no files", () => {
+    startSession(["process_started", "data_dir_lock_acquired", "port_bound", "bootstrap_complete"], DEAD_PID);
+    expect(existsSync(PENDING(DEAD_PID))).toBe(true); // pending exists while session is active
 
-    cleanExitIn(dir, DEAD_PID); // 干净退出
+    cleanExitIn(dir, DEAD_PID); // Clean exit
     expect(existsSync(PENDING(DEAD_PID))).toBe(false);
     expect(existsSync(LOG())).toBe(false);
 
-    // 下次启动:无残留,capture 不转存
+    // Next startup: no leftover, capture does not archive
     expect(capturePreviousBootTraceIn(dir)).toBe(false);
     expect(readPreviousCrashLogIn(dir)).toBeNull();
   });
 
-  test("启动期崩溃(issue1):pending 残留 → 转存判读区间,等级 abnormal(错误中心报警)", () => {
-    // 上一次:只走到"已拿数据目录锁",随后进程蒸发(没 cleanExitIn)
-    startSession(["进程拉起", "已拿数据目录锁"]);
+  test("startup crash (issue1): leftover pending -> archived with verdict window and level abnormal", () => {
+    // Previous run: only reached second milestone before process vanished (no cleanExitIn)
+    startSession(["process_started", "data_dir_lock_acquired"]);
 
     expect(capturePreviousBootTraceIn(dir)).toBe(true);
-    expect(existsSync(PENDING(DEAD_PID))).toBe(false); // 旧 pending 已转存清除
+    expect(existsSync(PENDING(DEAD_PID))).toBe(false); // Old pending archived and removed
     const log = readPreviousCrashLogIn(dir);
     expect(log).not.toBeNull();
-    expect(log!.content).toContain("已拿数据目录锁");
-    expect(log!.content).toContain("最后完成「已拿数据目录锁」");
+    expect(log!.content).toContain("data_dir_lock_acquired");
+    expect(log!.content).toContain('last completed "data_dir_lock_acquired"');
     expect(log!.level).toBe("abnormal");
   });
 
-  test("日志问题 2 核心:运行中被外力终止(关机/强退)→ 留档但等级 external(不再误报警)", () => {
-    // 上一次:里程碑全部完成、运行期无异常记录,随后关机硬杀
-    startSession(["进程拉起", "已拿数据目录锁", "端口已绑定", "bootstrap 完成"]);
+  test("log issue 2 core: external termination (shutdown/force-quit) -> archived with level external (no false alert)", () => {
+    // Previous run: all milestones completed, no runtime exceptions, then hard-killed on shutdown
+    startSession(["process_started", "data_dir_lock_acquired", "port_bound", "bootstrap_complete"]);
 
     expect(capturePreviousBootTraceIn(dir)).toBe(true);
     const log = readPreviousCrashLogIn(dir);
     expect(log).not.toBeNull();
-    expect(log!.content).toContain("外力终止");
-    expect(log!.level).toBe("external"); // server.ts 据此静默:托盘用户"点X→关机"不再被骚扰
+    expect(log!.content).toContain("terminated externally");
+    expect(log!.level).toBe("external"); // server.ts stays silent on external: tray users shutting down are not alerted
   });
 
-  test("运行期记录到异常(uncaughtException)→ 即使里程碑全完成也是 abnormal", () => {
-    startSession(["进程拉起", "已拿数据目录锁", "端口已绑定", "bootstrap 完成"]);
+  test("runtime exception recorded (uncaughtException) -> abnormal even when all milestones completed", () => {
+    startSession(["process_started", "data_dir_lock_acquired", "port_bound", "bootstrap_complete"]);
     appendBootTraceIn(dir, "uncaughtException: TypeError: x is not a function", DEAD_PID);
 
     expect(capturePreviousBootTraceIn(dir)).toBe(true);
@@ -86,92 +86,92 @@ describe("boot-trace 取证黑匣子", () => {
     expect(log!.content).toContain("uncaughtException");
   });
 
-  test("pid 活性(多实例):仍存活实例的 pending 绝不转存,只收尸体", () => {
-    // 邻居实例(本测试进程自己,必活)+ 一具真尸体
+  test("pid liveness (multi-instance): never archives live instance pending, only dead ones", () => {
+    // Neighbor instance (this test process, alive) + one dead process
     beginBootTraceIn(dir, process.pid);
-    appendBootTraceIn(dir, "进程拉起", process.pid);
+    appendBootTraceIn(dir, "process_started", process.pid);
     startSessionCorpse();
 
     expect(capturePreviousBootTraceIn(dir)).toBe(true);
-    expect(existsSync(PENDING(process.pid))).toBe(true); // 活实例的 pending 原封不动
-    expect(existsSync(PENDING(DEAD_PID))).toBe(false); // 尸体被转存
+    expect(existsSync(PENDING(process.pid))).toBe(true); // Live instance pending untouched
+    expect(existsSync(PENDING(DEAD_PID))).toBe(false); // Dead pending archived
     const log = readPreviousCrashLogIn(dir)!;
-    expect(log.content).toContain("端口已绑定");
+    expect(log.content).toContain("port_bound");
 
     function startSessionCorpse(): void {
       beginBootTraceIn(dir, DEAD_PID);
-      for (const m of ["进程拉起", "已拿数据目录锁", "端口已绑定"]) appendBootTraceIn(dir, m, DEAD_PID);
+      for (const m of ["process_started", "data_dir_lock_acquired", "port_bound"]) appendBootTraceIn(dir, m, DEAD_PID);
     }
   });
 
-  test("多尸体合并转存:等级取最重(任一 abnormal 即 abnormal)", () => {
-    // 尸体1:外力终止(external);尸体2:启动期夭折(abnormal)
+  test("merges multiple dead pending files: takes highest severity (any abnormal -> abnormal)", () => {
+    // Corpse 1: external termination; Corpse 2: startup crash (abnormal)
     beginBootTraceIn(dir, DEAD_PID);
-    for (const m of ["进程拉起", "已拿数据目录锁", "端口已绑定", "bootstrap 完成"]) appendBootTraceIn(dir, m, DEAD_PID);
+    for (const m of ["process_started", "data_dir_lock_acquired", "port_bound", "bootstrap_complete"]) appendBootTraceIn(dir, m, DEAD_PID);
     beginBootTraceIn(dir, DEAD_PID_2);
-    appendBootTraceIn(dir, "进程拉起", DEAD_PID_2);
-    // 保证 mtime 有序性可控(排序仅影响拼接顺序,不影响等级)
+    appendBootTraceIn(dir, "process_started", DEAD_PID_2);
+    // Ensure deterministic mtime order (only affects concatenation order, not level)
     utimesSync(PENDING(DEAD_PID), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
 
     expect(capturePreviousBootTraceIn(dir)).toBe(true);
     const log = readPreviousCrashLogIn(dir)!;
     expect(log.level).toBe("abnormal");
-    expect(log.content).toContain("---"); // 两段合并分隔
+    expect(log.content).toContain("---"); // Separator between merged entries
     expect(existsSync(PENDING(DEAD_PID))).toBe(false);
     expect(existsSync(PENDING(DEAD_PID_2))).toBe(false);
   });
 
-  test("升级兼容:旧版固定名 pending(无 pid)被当尸体收编转存", () => {
+  test("upgrade compat: legacy fixed-name pending (no pid) is collected as dead", () => {
     writeFileSync(
       LEGACY_PENDING(),
-      "# Rikkahub 运行取证\npid: 12345\n\n里程碑:\n  [2026-01-01T00:00:00.000Z] 进程拉起\n",
+      "# Rikkahub runtime trace\npid: 12345\n\nMilestones:\n  [2026-01-01T00:00:00.000Z] 进程拉起\n",
       "utf8",
     );
     expect(capturePreviousBootTraceIn(dir)).toBe(true);
     expect(existsSync(LEGACY_PENDING())).toBe(false);
-    expect(readPreviousCrashLogIn(dir)!.level).toBe("abnormal"); // 只走到"进程拉起"
+    expect(readPreviousCrashLogIn(dir)!.level).toBe("abnormal"); // Only reached first milestone
   });
 
-  test("关键 corner:直接关机 → server.log 短暂残留;下次正常启动+正常退出 → 日志归零", () => {
-    startSession(["进程拉起", "已拿数据目录锁", "端口已绑定", "bootstrap 完成"]);
-    // (关机 = 进程蒸发,没 cleanExitIn)
+  test("key corner: direct shutdown -> temporary server.log; next clean start+exit -> log cleared", () => {
+    startSession(["process_started", "data_dir_lock_acquired", "port_bound", "bootstrap_complete"]);
+    // (shutdown = process vanishes without cleanExitIn)
 
     expect(capturePreviousBootTraceIn(dir)).toBe(true);
     expect(readPreviousCrashLogIn(dir)).not.toBeNull();
 
-    // 本次正常跑、正常退出
+    // This run starts and exits cleanly
     beginBootTraceIn(dir, DEAD_PID_2);
-    appendBootTraceIn(dir, "进程拉起", DEAD_PID_2);
-    cleanExitIn(dir, DEAD_PID_2); // 干净退出连带清掉 server.log
+    appendBootTraceIn(dir, "process_started", DEAD_PID_2);
+    cleanExitIn(dir, DEAD_PID_2); // Clean exit also clears server.log
     expect(existsSync(PENDING(DEAD_PID_2))).toBe(false);
-    expect(existsSync(LOG())).toBe(false); // 档案归零
+    expect(existsSync(LOG())).toBe(false); // Archive cleared
 
     expect(capturePreviousBootTraceIn(dir)).toBe(false);
     expect(readPreviousCrashLogIn(dir)).toBeNull();
   });
 
-  test("旧版 server.log(无等级行)按 abnormal 保守处理", () => {
-    writeFileSync(LOG(), "老版本转存的遗言,没有等级标记\n", "utf8");
+  test("legacy server.log without level line defaults conservatively to abnormal", () => {
+    writeFileSync(LOG(), "Legacy archived crash log without level marker\n", "utf8");
     expect(readPreviousCrashLogIn(dir)!.level).toBe("abnormal");
   });
 
-  test("极早期崩溃:pending 无任何里程碑 → 判读为“进程拉起之前”,abnormal", () => {
-    beginBootTraceIn(dir, DEAD_PID); // 只写了头
+  test("very early crash: pending with no milestones -> classified as before first milestone, abnormal", () => {
+    beginBootTraceIn(dir, DEAD_PID); // Header only
     expect(capturePreviousBootTraceIn(dir)).toBe(true);
     const log = readPreviousCrashLogIn(dir)!;
-    expect(log.content).toContain("进程拉起”之前");
+    expect(log.content).toContain("before first milestone");
     expect(log.level).toBe("abnormal");
   });
 
-  test("幂等与边界:重复 cleanExit / 从未 begin 的 capture 都不报错", () => {
+  test("idempotency & edge cases: repeated cleanExit and capture without begin do not throw", () => {
     cleanExitIn(dir, DEAD_PID);
     cleanExitIn(dir, DEAD_PID);
     expect(capturePreviousBootTraceIn(dir)).toBe(false);
     expect(readPreviousCrashLogIn(dir)).toBeNull();
   });
 
-  test("隐私边界:日志只含里程碑/进程元信息,不含会话内容/密钥字段", () => {
-    startSession(["进程拉起", "端口已绑定"]);
+  test("privacy boundary: log only contains milestones/process metadata, no conversation content or secrets", () => {
+    startSession(["process_started", "port_bound"]);
     capturePreviousBootTraceIn(dir);
     const log = readPreviousCrashLogIn(dir)!;
     expect(log.content).not.toMatch(/apiKey|api_key|messages|conversation|prompt/i);

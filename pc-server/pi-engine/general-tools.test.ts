@@ -1,12 +1,12 @@
-// pi-engine/general-tools.test.ts — P4 通用工具/MCP 桥(方案 §3.2/§4.9)
+// pi-engine/general-tools.test.ts — P4 general tools / MCP bridge (§3.2/§4.9)
 //
-// 钉住三条语义:
-//   1) 工具面枚举与聊天引擎同源同开关:enableWebSearch 关 → search 对不声明;
-//      MCP 面跟随 assistant.mcpServers 选择 + 服务器/工具 enable;
-//   2) 审批语义与聊天引擎同口径:MCP 工具 needsApproval → pending 卡 → 拒绝回灌
-//      拒绝理由并抛错;auto 工具(save_memory)不产卡直通执行;
-//   3) 执行路由走 executeToolCall(真跑 save_memory:进待确认队列,单文本结果
-//      details 为空 → 事件桥按 content 文本渲染)。
+// Locks three invariants:
+//   1) Tool surface matches chat engine switches: enableWebSearch off -> search tools omitted;
+//      MCP follows assistant.mcpServers selection + server/tool enabled flags;
+//   2) Approval semantics match chat engine: needsApproval MCP tool -> pending card -> denial
+//      feeds reason back and throws; auto tools (save_memory) execute directly without a card;
+//   3) Execution routes through executeToolCall (save_memory queues pending, plain text result
+//      with empty details -> event bridge renders content text).
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +18,7 @@ const { createPiGeneralTools } = await import("./general-tools");
 const { resolveToolApproval } = await import("../inference-engine/approval-gate");
 const { defaultAssistant } = await import("../assistants");
 const { defaultState } = await import("../app-config/defaults");
-// 注意:store.state 是 live binding,解构成局部 const 会拿到 import 时的旧值(undefined)。
+// Note: store.state is a live binding; destructuring into a local const captures the stale import-time value (undefined).
 const store = await import("../persistence/json-store");
 
 import type { Assistant, Conversation, Model, State } from "../foundation/types";
@@ -63,7 +63,7 @@ function fixture(overrides: Partial<Assistant> = {}) {
   const conversation = {
     id: `gt-c-${seq}`,
     assistantId: assistant.id,
-    title: "通用工具测试",
+    title: "General tools test",
     messages: [],
   } as unknown as Conversation;
   const events: GenerationEvent[] = [];
@@ -75,7 +75,7 @@ function approvalEvents(events: GenerationEvent[]) {
   return events.filter((event) => event.kind === "tool_approval_updated");
 }
 
-// 与 workspace-tools.test 同款:我们的实现不使用第 5 参 ctx,测试按 4 参宽松签名调用。
+// Same as workspace-tools.test: our implementation ignores the 5th ctx arg, so tests call with 4 args.
 type ExecFn = (
   toolCallId: string,
   params: unknown,
@@ -87,8 +87,8 @@ function execOf(tool: { execute: unknown }): ExecFn {
   return tool.execute as ExecFn;
 }
 
-describe("工具面枚举", () => {
-  test("search/save_memory/MCP 全在列,开关同聊天引擎同源", () => {
+describe("tool surface enumeration", () => {
+  test("includes search/save_memory/MCP with switches matching chat engine", () => {
     const { ctx } = fixture();
     const names = createPiGeneralTools(ctx).map((tool) => tool.name);
     expect(names).toEqual(["search_web", "scrape_web", "save_memory", "mcp__alpha", "mcp__beta"]);
@@ -102,7 +102,7 @@ describe("工具面枚举", () => {
     }
   });
 
-  test("未选该 MCP 服务器的助手看不到其工具;声明面带 schema", () => {
+  test("assistant without MCP server selected does not see its tools; declarations include schema", () => {
     const { ctx } = fixture({ mcpServers: [] });
     const names = createPiGeneralTools(ctx).map((tool) => tool.name);
     expect(names.every((name) => !name.startsWith("mcp__"))).toBe(true);
@@ -113,23 +113,23 @@ describe("工具面枚举", () => {
     expect((alpha?.parameters as { properties?: Record<string, unknown> }).properties).toHaveProperty("q");
   });
 
-  // 防双搜(对齐安卓 shouldUseExternalWebSearch):pi 引擎经同一注入源 openAiSearchTools
-  // 消费同一谓词。模型声明内置 search 时外挂 search_web/scrape_web 让位,与聊天引擎同闸。
-  test("模型带内置 search → 外挂搜索让位(防双搜同闸)", () => {
+  // Prevent double search (aligned with Android shouldUseExternalWebSearch): pi engine shares
+  // openAiSearchTools; when model has built-in search, external search_web/scrape_web yield.
+  test("model with built-in search -> external search yields (no double search)", () => {
     const { ctx } = fixture({ mcpServers: [] });
     const builtIn = { ...ctx, model: { tools: ["search"] } as unknown as Model };
     const names = createPiGeneralTools(builtIn).map((tool) => tool.name);
     expect(names).not.toContain("search_web");
     expect(names).not.toContain("scrape_web");
 
-    // 无内置搜索的模型(常态)→ 外挂照常,证明让位是内置 search 触发而非误伤。
+    // Model without built-in search (normal case) -> external search kept, proving built-in search triggers yield.
     const plain = { ...ctx, model: { tools: [] } as unknown as Model };
     expect(createPiGeneralTools(plain).map((tool) => tool.name)).toContain("search_web");
   });
 });
 
-describe("审批语义(同聊天引擎口径)", () => {
-  test("needsApproval 的 MCP 工具:pending 卡 → 用户拒绝 → 拒绝理由回灌并抛错", async () => {
+describe("approval semantics (matching chat engine)", () => {
+  test("MCP tool with needsApproval: pending card -> user denies -> reason fed back and throws", async () => {
     const { ctx, conversation, events } = fixture();
     const alpha = createPiGeneralTools(ctx).find((tool) => tool.name === "mcp__alpha");
     if (!alpha) throw new Error("mcp__alpha missing");
@@ -138,32 +138,32 @@ describe("审批语义(同聊天引擎口径)", () => {
     await Bun.sleep(10);
     expect(approvalEvents(events).map((event) => event.approvalState.type)).toEqual(["pending"]);
 
-    expect(resolveToolApproval(conversation.id, "call-1", { approved: false, reason: "不允许" })).toBe(true);
-    await expect(running).rejects.toThrow("Tool execution denied by user. Reason: 不允许");
+    expect(resolveToolApproval(conversation.id, "call-1", { approved: false, reason: "Not allowed" })).toBe(true);
+    await expect(running).rejects.toThrow("Tool execution denied by user. Reason: Not allowed");
     const states = approvalEvents(events).map((event) => event.approvalState);
-    expect(states.at(-1)).toEqual({ type: "denied", reason: "不允许" });
+    expect(states.at(-1)).toEqual({ type: "denied", reason: "Not allowed" });
   });
 
-  test("needsApproval=false 的 MCP 工具与 save_memory 都是 auto:不产卡", async () => {
+  test("MCP tool with needsApproval=false and save_memory are auto: no card emitted", async () => {
     const { ctx, events } = fixture();
     const tools = createPiGeneralTools(ctx);
     const save = tools.find((tool) => tool.name === "save_memory");
     if (!save) throw new Error("save_memory missing");
 
-    const result = await execOf(save)("call-2", { content: "用户喜欢简洁回答" }, new AbortController().signal, () => {});
+    const result = await execOf(save)("call-2", { content: "User prefers concise answers" }, new AbortController().signal, () => {});
     expect(approvalEvents(events)).toEqual([]);
     const first = result.content[0];
     expect(first?.type).toBe("text");
     expect(String(first?.text ?? "").length).toBeGreaterThan(0);
-    // 单文本结果不带 app 结构化输出 → 事件桥按 content 渲染
+    // Plain text result without structured app output -> event bridge renders content
     expect(result.details ?? {}).toEqual({});
   });
 });
 
-describe("ask_user(run-and-suspend 提问)", () => {
+describe("ask_user (run-and-suspend prompt)", () => {
   const withAskUser = { localTools: [{ type: "ask_user" }] };
 
-  test("挂载随助手 localTools 开关;声明面含 selection_type 枚举", () => {
+  test("mounted per assistant localTools switch; declaration includes selection_type enum", () => {
     const off = createPiGeneralTools(fixture().ctx).map((tool) => tool.name);
     expect(off).not.toContain("ask_user");
 
@@ -175,37 +175,37 @@ describe("ask_user(run-and-suspend 提问)", () => {
     expect(items).toHaveProperty("selection_type");
   });
 
-  test("作答:execute 挂起 → resolve 携 answer → 回灌文本为扁平契约(与聊天引擎逐字一致)", async () => {
+  test("answer: execute suspends -> resolve carries answer -> fed-back text matches chat engine flat contract", async () => {
     const { ctx, conversation, events } = fixture(withAskUser);
     const ask = createPiGeneralTools(ctx).find((tool) => tool.name === "ask_user");
     if (!ask) throw new Error("ask_user missing");
 
-    const questions = [{ id: "q1", question: "选哪个?", selection_type: "multi", options: ["甲", "乙"] }];
+    const questions = [{ id: "q1", question: "Which one?", selection_type: "multi", options: ["A", "B"] }];
     const running = execOf(ask)("call-q1", { questions }, new AbortController().signal, () => {});
     await Bun.sleep(10);
     expect(approvalEvents(events).map((e) => e.approvalState.type)).toEqual(["pending"]);
 
-    const payload = JSON.stringify({ answers: { q1: "甲, 乙, 都要" } });
+    const payload = JSON.stringify({ answers: { q1: "A, B, both" } });
     expect(resolveToolApproval(conversation.id, "call-q1", { approved: true, answer: payload })).toBe(true);
 
     const result = await running;
     expect(result.content[0]?.text).toBe(payload);
-    // 单文本结果不带 details.app → 事件桥按 content 渲染(与聊天 answered 回放同字符串)。
+    // Plain text result without details.app -> event bridge renders content (matches chat answered replay).
     expect(result.details ?? {}).toEqual({});
     expect(approvalEvents(events).at(-1)?.approvalState).toEqual({ type: "answered", answer: payload });
   });
 
-  test("拒绝:抛历史契约文案(桥映射 {error})", async () => {
+  test("denial: throws legacy contract message (bridge maps to {error})", async () => {
     const { ctx, conversation } = fixture(withAskUser);
     const ask = createPiGeneralTools(ctx).find((tool) => tool.name === "ask_user");
     if (!ask) throw new Error("ask_user missing");
     const running = execOf(ask)("call-q2", { questions: [{ id: "q", question: "?" }] }, new AbortController().signal, () => {});
     await Bun.sleep(10);
-    expect(resolveToolApproval(conversation.id, "call-q2", { approved: false, reason: "跳过" })).toBe(true);
-    await expect(running).rejects.toThrow("Tool execution denied by user. Reason: 跳过");
+    expect(resolveToolApproval(conversation.id, "call-q2", { approved: false, reason: "Skip" })).toBe(true);
+    await expect(running).rejects.toThrow("Tool execution denied by user. Reason: Skip");
   });
 
-  test("非法入参(零题/超上限)→ 抛错回灌模型重试,不挂卡", async () => {
+  test("invalid args (zero / over limit) -> throws for model retry without emitting a card", async () => {
     const { ctx, events } = fixture(withAskUser);
     const ask = createPiGeneralTools(ctx).find((tool) => tool.name === "ask_user");
     if (!ask) throw new Error("ask_user missing");

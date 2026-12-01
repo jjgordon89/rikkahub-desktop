@@ -1,22 +1,22 @@
-// subprocess-engine/process-bridge.test.ts — 子进程生命周期与事件桥的端到端契约测试(T4)。
+// subprocess-engine/process-bridge.test.ts — End-to-end contract tests for subprocess lifecycle and event bridge (T4).
 //
-// 用真实子进程(bun -e 脚本)驱动骨架,锁方案 §六 T4 的核心验收:真实一个子进程
-// stdout 流,验证行流→JSON-RPC→GenerationEvent 全链产出正确。覆盖:协议帧映射、
-// 崩溃归因、取消杀树、终局收口(引擎未发 finished 时桥补 error/abort)。
+// Drives the skeleton with a real subprocess (bun -e script), locking core T4 acceptance:
+// real stdout stream -> line stream -> JSON-RPC -> GenerationEvent. Covers frame mapping,
+// crash attribution, cancel tree-kill, and terminal settlement (bridge emits error/abort if engine omits finished).
 //
-// 交互形态:start 拿到会话先写 stdin 驱动假引擎,再 await drain 收全程事件——这正是
-// adapter 接 dsh 时的真实驱动顺序(先握手/prompt,再收流)。
+// Interaction: start gets session, writes stdin to drive fake engine, then awaits drain for all events —
+// matching the real adapter flow (handshake/prompt first, then stream).
 
 import { describe, expect, test } from "bun:test";
 
 import type { GenerationEvent } from "../inference-engine/events";
 import { spawnSubprocess, startSubprocessBridge, type JsonRpcMessage } from "./index";
 
-/** bun 当前可执行(跨平台:process.execPath 已解析到 bun/bun.exe)。 */
+/** Current bun executable (cross-platform: process.execPath resolves to bun/bun.exe). */
 const BUN = process.execPath;
 
-/** 一个极简"假引擎":从 stdin 读一行 JSON 当 prompt,往 stdout 吐 NDJSON 协议帧。
- *  mode 控制行为:stream 正常流式 / no-terminal 不发 finished / crash 崩溃 / hang 挂起。 */
+/** Minimal "fake engine": reads one JSON line as prompt from stdin, emits NDJSON frames to stdout.
+ *  mode controls behavior: stream (normal) / no-terminal (omits finished) / crash / hang. */
 function fakeEngineScript(mode: string): string {
   const common = `
     const readline = require("node:readline");
@@ -27,31 +27,31 @@ function fakeEngineScript(mode: string): string {
     return `${common}
       rl.on("line", (line) => {
         const prompt = JSON.parse(line);
-        send({ method: "delta", params: { text: "部分:" + prompt.text } });
-        send({ method: "delta", params: { text: "|全文" } });
-        send({ method: "finished", params: { content: "部分:" + prompt.text + "|全文" } });
+        send({ method: "delta", params: { text: "part:" + prompt.text } });
+        send({ method: "delta", params: { text: "|full" } });
+        send({ method: "finished", params: { content: "part:" + prompt.text + "|full" } });
         process.exit(0);
       });
     `;
   }
   if (mode === "no-terminal") {
     return `${common}
-      rl.on("line", () => { send({ method: "delta", params: { text: "半截" } }); process.exit(0); });
+      rl.on("line", () => { send({ method: "delta", params: { text: "partial" } }); process.exit(0); });
     `;
   }
   if (mode === "crash") {
     return `${common}
-      rl.on("line", () => { console.error("引擎内部爆炸"); process.exit(3); });
+      rl.on("line", () => { console.error("engine internal crash"); process.exit(3); });
     `;
   }
-  // hang: 收 prompt 不回,挂起等被杀 → 测取消杀树。
+  // hang: receives prompt, stays silent until killed -> tests cancel tree-kill.
   return `${common}
-    rl.on("line", () => { /* 故意沉默,挂起 */ });
+    rl.on("line", () => { /* intentionally silent, hang */ });
     setInterval(() => {}, 1000);
   `;
 }
 
-/** 极简映射器:delta → text_delta,finished → finished。 */
+/** Minimal mapper: delta -> text_delta, finished -> finished. */
 function fakeMapper(message: JsonRpcMessage): GenerationEvent[] {
   if (message.kind !== "notification") return [];
   const params = (message.params ?? {}) as { text?: string; content?: string };
@@ -66,26 +66,26 @@ function texts(events: GenerationEvent[]): string {
     .join("");
 }
 
-describe("spawnSubprocess 生命周期", () => {
-  test("启动不存在的命令 → spawn_not_found 归因,不抛", async () => {
+describe("spawnSubprocess lifecycle", () => {
+  test("nonexistent command -> spawn_not_found without throwing", async () => {
     const handle = spawnSubprocess({ cmd: "definitely-not-a-real-binary-xyz-123" });
     const info = await handle.exited;
     expect(info.kind).toBe("spawn_not_found");
   });
 
-  test("崩溃退出 → crashed + 退出码 + stderr 尾部摘录", async () => {
+  test("crash exit -> crashed + exit code + stderr tail", async () => {
     const handle = spawnSubprocess({ cmd: BUN, args: ["-e", fakeEngineScript("crash")] });
-    handle.writeLine(JSON.stringify({ text: "触发" }));
+    handle.writeLine(JSON.stringify({ text: "trigger" }));
     const info = await handle.exited;
     expect(info.kind).toBe("crashed");
     expect(info.exitCode).toBe(3);
-    expect(info.stderrTail).toContain("引擎内部爆炸");
+    expect(info.stderrTail).toContain("engine internal crash");
   }, 20_000);
 
-  test("取消(杀进程树)→ cancelled,不算崩溃", async () => {
+  test("cancel (kill process tree) -> cancelled, not crashed", async () => {
     const controller = new AbortController();
     const handle = spawnSubprocess({ cmd: BUN, args: ["-e", fakeEngineScript("hang")], signal: controller.signal });
-    handle.writeLine(JSON.stringify({ text: "挂起我" }));
+    handle.writeLine(JSON.stringify({ text: "hang me" }));
     await new Promise((resolve) => setTimeout(resolve, 300));
     controller.abort();
     const info = await handle.exited;
@@ -94,37 +94,37 @@ describe("spawnSubprocess 生命周期", () => {
   }, 20_000);
 });
 
-describe("startSubprocessBridge 事件桥", () => {
-  test("协议帧→GenerationEvent:delta 顺次映射 + finished 收口,干净退出", async () => {
+describe("startSubprocessBridge event bridge", () => {
+  test("protocol frames -> GenerationEvent: ordered deltas + finished, clean exit", async () => {
     const session = startSubprocessBridge({ cmd: BUN, args: ["-e", fakeEngineScript("stream")], map: fakeMapper });
-    session.handle.writeLine(JSON.stringify({ text: "你好" }));
+    session.handle.writeLine(JSON.stringify({ text: "hello" }));
     const { events, exit } = await session.drain();
     expect(exit.kind).toBe("clean_exit");
-    expect(texts(events)).toBe("部分:你好|全文");
+    expect(texts(events)).toBe("part:hello|full");
     expect(events.some((e) => e.kind === "finished")).toBe(true);
-    // 干净退出且已有 finished → 桥不再补 error/abort。
+    // Clean exit with finished already emitted -> bridge does not append error/abort.
     expect(events.some((e) => e.kind === "error" || e.kind === "abort")).toBe(false);
   }, 20_000);
 
-  test("引擎未发 finished 即干净退出 → 桥补 error 收束(下游永不挂半开流)", async () => {
+  test("clean exit without finished -> bridge emits error to close stream", async () => {
     const session = startSubprocessBridge({ cmd: BUN, args: ["-e", fakeEngineScript("no-terminal")], map: fakeMapper });
-    session.handle.writeLine(JSON.stringify({ text: "半截话" }));
+    session.handle.writeLine(JSON.stringify({ text: "halfway" }));
     const { events, exit } = await session.drain();
     expect(exit.kind).toBe("clean_exit");
-    expect(texts(events)).toBe("半截");
+    expect(texts(events)).toBe("partial");
     expect(events.some((e) => e.kind === "error")).toBe(true);
   }, 20_000);
 
-  test("崩溃退出且未发终局 → 桥补 error;取消 → 桥补 abort", async () => {
+  test("crash without terminal -> bridge emits error; cancel -> bridge emits abort", async () => {
     const crash = startSubprocessBridge({ cmd: BUN, args: ["-e", fakeEngineScript("crash")], map: fakeMapper });
-    crash.handle.writeLine(JSON.stringify({ text: "炸" }));
+    crash.handle.writeLine(JSON.stringify({ text: "boom" }));
     const crashResult = await crash.drain();
     expect(crashResult.exit.kind).toBe("crashed");
     expect(crashResult.events.some((e) => e.kind === "error")).toBe(true);
 
     const controller = new AbortController();
     const hung = startSubprocessBridge({ cmd: BUN, args: ["-e", fakeEngineScript("hang")], map: fakeMapper, signal: controller.signal });
-    hung.handle.writeLine(JSON.stringify({ text: "挂起" }));
+    hung.handle.writeLine(JSON.stringify({ text: "hang" }));
     await new Promise((resolve) => setTimeout(resolve, 300));
     controller.abort();
     const hungResult = await hung.drain();
@@ -132,7 +132,7 @@ describe("startSubprocessBridge 事件桥", () => {
     expect(hungResult.events.some((e) => e.kind === "abort")).toBe(true);
   }, 20_000);
 
-  test("onEvent 实时下发与 drain 累积是同一份序列", async () => {
+  test("onEvent live delivery matches drain accumulated sequence", async () => {
     const live: GenerationEvent[] = [];
     const session = startSubprocessBridge({
       cmd: BUN,
@@ -140,17 +140,17 @@ describe("startSubprocessBridge 事件桥", () => {
       map: fakeMapper,
       onEvent: (e) => live.push(e),
     });
-    session.handle.writeLine(JSON.stringify({ text: "实时" }));
+    session.handle.writeLine(JSON.stringify({ text: "live" }));
     const { events } = await session.drain();
     expect(live).toEqual(events);
-    expect(texts(live)).toBe("部分:实时|全文");
+    expect(texts(live)).toBe("part:live|full");
   }, 20_000);
 
-  test("非协议行(子进程日志)被诊断吞掉,不污染事件流", async () => {
+  test("non-protocol lines (subprocess logs) go to diagnostics without polluting event stream", async () => {
     const diagnostics: string[] = [];
     const script = `
-      process.stdout.write("[info] 引擎启动日志\\n");
-      process.stdout.write(JSON.stringify({ method: "finished", params: { content: "完" } }) + "\\n");
+      process.stdout.write("[info] engine startup log\\n");
+      process.stdout.write(JSON.stringify({ method: "finished", params: { content: "done" } }) + "\\n");
       process.exit(0);
     `;
     const session = startSubprocessBridge({
@@ -160,7 +160,7 @@ describe("startSubprocessBridge 事件桥", () => {
       onDiagnostic: (note) => diagnostics.push(note),
     });
     const { events } = await session.drain();
-    expect(diagnostics.some((d) => d.includes("非协议行") || d.includes("非 JSON"))).toBe(true);
+    expect(diagnostics.some((d) => d.includes("non-protocol") || d.includes("Non-JSON"))).toBe(true);
     expect(events.some((e) => e.kind === "finished")).toBe(true);
   }, 20_000);
 });

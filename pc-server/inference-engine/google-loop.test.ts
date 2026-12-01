@@ -1,9 +1,7 @@
-// Google 流式工具循环端到端单测（P1-5 批C）：mock 全局 fetch 仿真 Gemini SSE，
-// 验证 functionCall 归一、modelParts 回放（含 thoughtSignature）、functionResponse
-// 编码、最终文本——Google 路径首个回归网。
+// End-to-end unit tests for Google streaming tool loop (mocking fetch with Gemini SSE).
 import { afterAll, describe, expect, mock, test } from "bun:test";
 
-// 展开真实模块只覆盖目标导出:bun 的 mock.module 跨测试文件不回收(见 tool-loop.test.ts)。
+// Spread real module to override only target exports.
 import * as actualLogs from "../api/logs";
 import * as actualSse from "../api/sse";
 
@@ -22,7 +20,7 @@ function sse(chunks: unknown[]): string {
 const toolRoundStream = sse([
   {
     candidates: [{ content: { parts: [
-      { text: "先说一句" },
+      { text: "First line" },
       { functionCall: { name: "do_it", args: { a: 1 } }, thoughtSignature: "tsig" },
     ] } }],
     usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
@@ -30,7 +28,7 @@ const toolRoundStream = sse([
 ]);
 
 const finalRoundStream = sse([
-  { candidates: [{ content: { parts: [{ text: "完成" }] } }], usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 3 } },
+  { candidates: [{ content: { parts: [{ text: "Done" }] } }], usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 3 } },
 ]);
 
 const realFetch = globalThis.fetch;
@@ -39,7 +37,7 @@ afterAll(() => {
 });
 
 describe("streamGoogleChatWithTools", () => {
-  test("functionCall 轮→modelParts 回放(thoughtSignature 保留)+functionResponse→最终文本", async () => {
+  test("functionCall round -> modelParts replay (with thoughtSignature) + functionResponse -> final text", async () => {
     const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
     const streams = [toolRoundStream, finalRoundStream];
     globalThis.fetch = (async (url: unknown, init: RequestInit) => {
@@ -55,7 +53,7 @@ describe("streamGoogleChatWithTools", () => {
       sink: () => {},
       executeTool: async (call: { function: { name: string; arguments: string } }) => {
         executed.push({ name: call.function.name, args: call.function.arguments });
-        return { output: [{ type: "text", text: "工具输出" }] };
+        return { output: [{ type: "text", text: "tool output" }] };
       },
     } as never;
 
@@ -70,10 +68,10 @@ describe("streamGoogleChatWithTools", () => {
       hooks,
     );
 
-    // joinTextWithNewline: 第一轮"先说一句" + \n + "完成"
-    expect(out).toBe("先说一句\n完成");
+    // joinTextWithNewline: round 1 "First line" + \n + "Done"
+    expect(out).toBe("First line\nDone");
     expect(executed).toEqual([{ name: "do_it", args: '{"a":1}' }]);
-    // issue10:鉴权走 x-goog-api-key 头,URL 不再带 ?key=
+    // Auth uses x-goog-api-key header instead of ?key= query param
     expect(requests[0]!.url).toContain(":streamGenerateContent?alt=sse");
     expect(requests[0]!.url).not.toContain("key=api-key");
 
@@ -82,17 +80,17 @@ describe("streamGoogleChatWithTools", () => {
     const modelReplay = secondContents[1]!;
     expect(modelReplay.role).toBe("model");
     expect(modelReplay.parts).toEqual([
-      { text: "先说一句" },
+      { text: "First line" },
       { functionCall: { name: "do_it", args: { a: 1 } }, thoughtSignature: "tsig" },
     ]);
     const responseTurn = secondContents[2]!;
     expect(responseTurn.role).toBe("user");
     const fr = responseTurn.parts[0]!.functionResponse as { name: string; response: { result: unknown } };
     expect(fr.name).toBe("do_it");
-    expect(String(fr.response.result)).toContain("工具输出");
+    expect(String(fr.response.result)).toContain("tool output");
   });
 
-  test("无工具单轮直接返回文本", async () => {
+  test("single round without tools returns text directly", async () => {
     globalThis.fetch = (async () => new Response(finalRoundStream, { status: 200, headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
     const hooks = {
       conversation: { id: "c1", title: "t" },
@@ -102,12 +100,11 @@ describe("streamGoogleChatWithTools", () => {
       executeTool: async () => ({ output: [] }),
     } as never;
     const out = await streamGoogleChatWithTools("https://gen.test/v1beta/", {}, "m", { contents: [] }, providerItem, assistant, undefined, hooks);
-    expect(out).toBe("完成");
+    expect(out).toBe("Done");
   });
 
-  // 全面审查 3-1 回归:promptFeedback.blockReason 必须穿透 SSE 容错 catch 冒泡为拒绝
-  // (与 Claude 侧统一改用 UpstreamStreamError 类型判别,不再做字符串前缀匹配)。
-  test("promptFeedback.blockReason 冒泡为拒绝,不被容错 catch 吞掉", async () => {
+  // promptFeedback.blockReason must surface as UpstreamStreamError rather than being swallowed.
+  test("promptFeedback.blockReason surfaces as rejection", async () => {
     const blockedStream = sse([{ promptFeedback: { blockReason: "SAFETY" } }]);
     globalThis.fetch = (async () => new Response(blockedStream, { status: 200, headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
     const hooks = {
@@ -123,22 +120,22 @@ describe("streamGoogleChatWithTools", () => {
   });
 });
 
-// 专题9:助手关闭"流式输出"→ 改走 generateContent 非流式端点,响应为单个完整 JSON。
-describe("streamGoogleChatWithTools 非流式模式", () => {
+// Non-streaming mode uses generateContent endpoint returning a single JSON response.
+describe("streamGoogleChatWithTools non-streaming mode", () => {
   const nsAssistant = { id: "a1", mcpServers: [], streamOutput: false } as never;
   const toolRoundJson = JSON.stringify({
     candidates: [{ content: { parts: [
-      { text: "先说一句" },
+      { text: "First line" },
       { functionCall: { name: "do_it", args: { a: 1 } }, thoughtSignature: "tsig" },
     ] } }],
     usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
   });
   const finalRoundJson = JSON.stringify({
-    candidates: [{ content: { parts: [{ text: "完成" }] } }],
+    candidates: [{ content: { parts: [{ text: "Done" }] } }],
     usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 3 },
   });
 
-  test("两轮均请求 generateContent;functionCall 归一与回放同流式", async () => {
+  test("both rounds call generateContent with same functionCall replay", async () => {
     const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
     const payloads = [toolRoundJson, finalRoundJson];
     globalThis.fetch = (async (url: unknown, init: RequestInit) => {
@@ -154,7 +151,7 @@ describe("streamGoogleChatWithTools 非流式模式", () => {
       sink: () => {},
       executeTool: async (call: { function: { name: string; arguments: string } }) => {
         executed.push({ name: call.function.name, args: call.function.arguments });
-        return { output: [{ type: "text", text: "工具输出" }] };
+        return { output: [{ type: "text", text: "tool output" }] };
       },
     } as never;
 
@@ -169,7 +166,7 @@ describe("streamGoogleChatWithTools 非流式模式", () => {
       hooks,
     );
 
-    expect(out).toBe("先说一句\n完成");
+    expect(out).toBe("First line\nDone");
     expect(executed).toEqual([{ name: "do_it", args: JSON.stringify({ a: 1 }) }]);
     expect(requests).toHaveLength(2);
     for (const request of requests) {
@@ -179,7 +176,7 @@ describe("streamGoogleChatWithTools 非流式模式", () => {
     }
     const secondContents = requests[1]!.body.contents as Array<{ role: string; parts: Array<Record<string, unknown>> }>;
     expect(secondContents[1]!.parts).toEqual([
-      { text: "先说一句" },
+      { text: "First line" },
       { functionCall: { name: "do_it", args: { a: 1 } }, thoughtSignature: "tsig" },
     ]);
   });

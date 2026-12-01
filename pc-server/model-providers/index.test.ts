@@ -1,4 +1,4 @@
-// model-providers/index 纯函数单测:能力推断(Kimi 代际经方言谓词——回归锁)。
+// model-providers/index pure unit tests: capability inference (Kimi generation dialect predicate regression lock).
 import { describe, expect, it } from "bun:test";
 
 import {
@@ -12,7 +12,7 @@ import {
 } from "./index";
 
 describe("inferModelAbilities", () => {
-  it("Kimi K2.5+ 全系推理(方言谓词;曾因正则无 kimi 模式致能力位缺失:UI 无推理选项、两引擎思考链路未激活)", () => {
+  it("Kimi K2.5+ family supports reasoning (dialect predicate; previously missing kimi regex broke UI & both engines)", () => {
     for (const id of [
       "kimi-k3",
       "kimi-k3.5",
@@ -21,17 +21,17 @@ describe("inferModelAbilities", () => {
       "kimi-k2.6",
       "kimi-k2.7-code",
       "Pro/moonshotai/Kimi-K2.5",
-      "kimi-thinking-preview", // 关键词 thinking 兜住(既有行为)
+      "kimi-thinking-preview", // caught by thinking keyword (existing behavior)
     ]) {
       expect(inferModelAbilities(id)).toContain("REASONING");
     }
-    // 旧代不误伤:legacy 模型非推理。
+    // Do not misclassify legacy models as reasoning.
     for (const id of ["kimi-latest", "moonshot-v1-8k", "kimi-k2"]) {
       expect(inferModelAbilities(id)).not.toContain("REASONING");
     }
   });
 
-  it("既有模式回归锁:主流推理模型仍识别,常规模型不误伤", () => {
+  it("existing pattern regression: mainstream reasoning models recognized, regular models untouched", () => {
     for (const id of ["gpt-5", "o3-mini", "deepseek-reasoner", "qwen3-max", "glm-5", "claude-opus-4-6", "gemini-2.5-pro", "grok-4"]) {
       expect(inferModelAbilities(id)).toContain("REASONING");
     }
@@ -40,50 +40,50 @@ describe("inferModelAbilities", () => {
     }
   });
 
-  it("2026-09 新注册模型能力:腾讯 hy3/hy4 等新命中 TOOL+REASONING;裸名/常规模型不误伤", () => {
-    // 对齐 APP ModelRegistry:hy3/hy4、mimo-v3、minimax-m3、longcat、step-3.7、muse、裸 k3 均 toolReasoningAbility()。
+  it("2026-09 newly registered models: Tencent hy3/hy4 etc. get TOOL+REASONING; bare/regular models untouched", () => {
+    // Matches APP ModelRegistry: hy3/hy4, mimo-v3, minimax-m3, longcat, step-3.7, muse, bare k3 get toolReasoningAbility().
     for (const id of ["hy3", "hy4-preview", "mimo-v3", "minimax-m3", "longcat-2.0", "step-3.7-flash", "qwen3.8-max", "gpt-5.6", "gpt-6-astra", "muse-spark", "muse-glimmer", "k3", "deepseek-flash"]) {
       const abilities = inferModelAbilities(id);
       expect(abilities).toContain("TOOL");
       expect(abilities).toContain("REASONING");
     }
-    // 误伤面:别的词含 hy/mimo 子串不该升级(词边界/锚点守卫);gpt-4o 本就有 TOOL(既有行为),
-    // 但它不该被新规则误升 REASONING。
+    // Guard against false positives: words containing hy/mimo should not upgrade; gpt-4o already has TOOL
+    // but must not be promoted to REASONING.
     for (const id of ["mystic-hy", "shyte"]) {
       expect(inferModelAbilities(id)).not.toContain("TOOL");
     }
     expect(inferModelAbilities("gpt-4o")).not.toContain("REASONING");
   });
 
-  it("2026-10 模型注册更新:Claude 5.5 视觉补位 + Gemini 4 抢先登记;近邻不误伤", () => {
-    // Claude 5.x 系全部 visionInput(官方 overview「All current Claude models support
-    // text and image input … and vision」2026-10-04)——claude-3/claude-4 字面量接不住
-    // claude-opus-5 这类夹名变体,补现代变体位(存量 claude-5/sonnet-5 一并自愈)。
+  it("2026-10 model registry update: Claude 5.5 vision + Gemini 4; neighbors untouched", () => {
+    // All Claude 5.x models have visionInput (official overview: All current Claude models support
+    // text and image input ... and vision, 2026-10-04) — claude-3/claude-4 literals missed
+    // variants like claude-opus-5.
     for (const id of ["claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-sonnet-5"]) {
       expect(inferInputModalities(id)).toContain("IMAGE");
     }
-    // Gemini 4 对齐 APP GEMINI_4 抢先登记:TOOL(既有 gemini 前缀)+ REASONING(新增代际位)。
+    // Gemini 4 matches APP GEMINI_4: TOOL (existing gemini prefix) + REASONING.
     expect(inferModelAbilities("gemini-4-pro")).toContain("REASONING");
     expect(inferModelAbilities("gemini-4-flash")).toContain("REASONING");
     expect(inferModelAbilities("gemini-4-pro")).toContain("TOOL");
-    // 误伤面:gemma-4 不升 REASONING(非 gemini-N 主系;vision 由既有 gemini 子串兜底是既有行为)。
+    // Guard: gemma-4 does not get REASONING.
     expect(inferModelAbilities("gemma-4-31b-it")).not.toContain("REASONING");
   });
 
-  it("2026-09 新模型视觉:对齐 APP visionInput() 登记;纯文本型号不收", () => {
-    // 有 visionInput() 的(APP 行号见 index.ts 注释):含裸 k3(KIMI_K3_ALIAS)与 muse 系。
+  it("2026-09 new model vision: matches APP visionInput(); text-only models excluded", () => {
+    // Models with visionInput(): includes bare k3 (KIMI_K3_ALIAS) and muse family.
     for (const id of ["deepseek-flash", "deepseek-v4.1-flash", "step-3.7-flash", "minimax-m3", "mimo-v3", "mimo-v2.5", "longcat-2.0", "qwen3.8", "glm-5.3-flash", "gpt-5.6", "gpt-6-astra", "k3", "muse-spark"]) {
       expect(inferInputModalities(id)).toContain("IMAGE");
     }
-    // 无 visionInput() 的纯文本(APP 同样不收):hy3/hy4、qwen3.7/3.8-max、glm-5.2/5.3 普通版。
+    // Text-only models without visionInput(): hy3/hy4, qwen3.7/3.8-max, glm-5.2/5.3 base.
     for (const id of ["hy3", "hy4", "qwen3.8-max", "qwen3.7-max", "glm-5.2", "glm-5.3"]) {
       expect(inferInputModalities(id)).not.toContain("IMAGE");
     }
   });
 });
 
-describe("预置供应商(对齐 APP)", () => {
-  it("MiniMax(Claude 形)/ MIMO(OpenAI 形)在册,base 与 APP 一致;MaruCode 赞助商不移植", () => {
+describe("preset providers (matching APP)", () => {
+  it("MiniMax (Claude) / MIMO (OpenAI) registered with APP baseUrls; MaruCode sponsor excluded", () => {
     const byId = new Map(defaultProviders().map((p) => [p.id, p]));
     const minimax = byId.get("b4deabea-20fb-4101-a74c-65679c7e4754");
     expect(minimax?.name).toBe("MiniMax");
@@ -93,27 +93,27 @@ describe("预置供应商(对齐 APP)", () => {
     expect(mimo?.name).toBe("MIMO");
     expect(mimo?.type).toBe("openai");
     expect(mimo?.baseUrl).toBe("https://api.xiaomimimo.com/v1");
-    // MaruCode(afbc54ad-…)是 APP 赞助商位,明确不引进。
+    // MaruCode (afbc54ad-...) is an APP sponsor entry, intentionally excluded.
     expect(byId.has("afbc54ad-807e-4455-9594-7d7a546356ad")).toBe(true);
-    // 两家都按预置顺序参与排序(rank 有限值)。
+    // Both participate in preset ordering (finite rank).
     expect(builtinProviderRank(minimax!)).toBeLessThan(Number.MAX_SAFE_INTEGER);
     expect(builtinProviderRank(mimo!)).toBeLessThan(Number.MAX_SAFE_INTEGER);
   });
 
-  it("腾讯混元出厂 baseUrl 已迁 TokenHub(APP 2.5.5 对齐;Anthropic 兼容口=同 base /v1/messages)", () => {
+  it("Tencent Hunyuan default baseUrl migrated to TokenHub (APP 2.5.5 parity)", () => {
     const hunyuan = defaultProviders().find((p) => p.id === "ef5d149b-8e34-404b-818c-6ec242e5c3c5");
     expect(hunyuan?.baseUrl).toBe("https://tokenhub.tencentmaas.com/v1");
   });
 
-  it("RikkaHub 在默认集(对齐 APP 完整列表)", () => {
+  it("RikkaHub is in default set (matching APP full list)", () => {
     const RID = "a8d2d463-e8c0-41f2-b89e-f5eb8e716cce";
     expect(defaultProviders().some((p) => p.id === RID)).toBe(true);
     expect(SUNSET_PROVIDER_IDS.has(RID)).toBe(false);
-    // 仍参与内置排序(小于 MAX_SAFE_INTEGER)。
+    // Still participates in builtin ordering (< MAX_SAFE_INTEGER).
     expect(builtinProviderRank({ id: RID } as any)).toBeLessThan(Number.MAX_SAFE_INTEGER);
   });
 
-  it("SUNSET 集合不残留在默认供应商里", () => {
+  it("SUNSET providers do not remain in default providers", () => {
     const ids = new Set(defaultProviders().map((p) => p.id));
     for (const sunsetId of SUNSET_PROVIDER_IDS) {
       expect(ids.has(sunsetId)).toBe(false);
@@ -121,16 +121,16 @@ describe("预置供应商(对齐 APP)", () => {
   });
 });
 
-// 台账 §7.4 会话身份头(对齐安卓 configureSessionHeaders)。行为锁:注入是可选的、按 host
-// 加特例、不覆盖用户显式头;两汇聚函数(会话流 applyRequestHeaders / pi 引擎+辅助
-// applyModelRequestHeaders)同一注入点,新引擎复用即继承。applySessionHeaders 对 Provider
-// 只读 baseUrl,测试用最小对象即可。
-describe("会话身份头(§7.4)", () => {
+// Ledger §7.4 session identity headers (matching Android configureSessionHeaders). Behavior lock:
+// optional per-host injection without overriding explicit user headers; shared by both
+// applyRequestHeaders and applyModelRequestHeaders.
+// applySessionHeaders only reads baseUrl.
+describe("session identity headers (§7.4)", () => {
   const assistant = {} as any;
   const model = {} as any;
   const at = (baseUrl: string) => ({ baseUrl }) as any;
 
-  it("有会话 ID 注入原值;缺省/空串兜底随机 UUID(#1902:OpenCode 拒收无会话头请求)", () => {
+  it("injects conversationId when present; falls back to random UUID when missing/empty (#1902)", () => {
     const withId = applyRequestHeaders({}, assistant, at("https://api.openai.com/v1"), model, "conv-123");
     expect(withId["X-Session-ID"]).toBe("conv-123");
 
@@ -138,19 +138,19 @@ describe("会话身份头(§7.4)", () => {
     expect(noArg["X-Session-ID"]).toMatch(/^[0-9a-f-]{36}$/);
     const empty = applyRequestHeaders({}, assistant, at("https://api.openai.com/v1"), model, "");
     expect(empty["X-Session-ID"]).toMatch(/^[0-9a-f-]{36}$/);
-    // 兜底 ID 每次调用独立(不共享缓存),且不等于任何显式传入值。
+    // Fallback ID is unique per call (not cached) and distinct from explicit values.
     expect(noArg["X-Session-ID"]).not.toBe(empty["X-Session-ID"]);
   });
 
-  it("缺省时 opencode.ai 的 x-opencode-session 也吃随机兜底(连通性测试/OCR 场景)", () => {
-    // OpenCode Zen 对这个头硬校验(#1902);辅助调用不传 conversationId 也必须发出去。
+  it("opencode.ai x-opencode-session also uses random fallback when omitted (connectivity/OCR)", () => {
+    // OpenCode Zen requires this header (#1902) even for auxiliary calls without conversationId.
     const oc = applyModelRequestHeaders({}, at("https://opencode.ai/zen/v1"), model);
     expect(oc["x-opencode-session"]).toMatch(/^[0-9a-f-]{36}$/);
-    // 两个头同值(Android 同语义:opencode 只验非空,内容随意)。
+    // Both headers share the same value (matching Android).
     expect(oc["x-opencode-session"]).toBe(oc["X-Session-ID"]);
   });
 
-  it("opencode.ai 追加 x-opencode-session;其它 host 不追加", () => {
+  it("adds x-opencode-session for opencode.ai only", () => {
     const oc = applyModelRequestHeaders({}, at("https://opencode.ai/zen/v1"), model, "conv-9");
     expect(oc["X-Session-ID"]).toBe("conv-9");
     expect(oc["x-opencode-session"]).toBe("conv-9");
@@ -160,7 +160,7 @@ describe("会话身份头(§7.4)", () => {
     expect("x-opencode-session" in plain).toBe(false);
   });
 
-  it("用户显式自定义头优先(??=):不被会话头覆盖", () => {
+  it("explicit user custom headers win (??=) over session headers", () => {
     const withCustom = applyRequestHeaders(
       { "X-Session-ID": "user-set" },
       assistant,
@@ -171,14 +171,14 @@ describe("会话身份头(§7.4)", () => {
     expect(withCustom["X-Session-ID"]).toBe("user-set");
   });
 
-  it("两汇聚函数同注入点:pi 引擎注册头与会话流一致", () => {
+  it("both aggregation functions share injection point: pi engine matches chat stream", () => {
     const viaModel = applyModelRequestHeaders({}, at("https://api.deepseek.com/v1"), model, "conv-x");
     const viaRequest = applyRequestHeaders({}, assistant, at("https://api.deepseek.com/v1"), model, "conv-x");
     expect(viaModel["X-Session-ID"]).toBe("conv-x");
     expect(viaRequest["X-Session-ID"]).toBe("conv-x");
   });
 
-  it("主机特例不回归:openrouter 仍打 X-Title/HTTP-Referer,aihubmix 仍打 APP-Code", () => {
+  it("host-specific headers do not regress: openrouter X-Title/HTTP-Referer, aihubmix APP-Code", () => {
     const or = applyRequestHeaders({}, assistant, at("https://openrouter.ai/api/v1"), model, "c1");
     expect(or["X-Title"]).toBe("RikkaHub");
     expect(or["HTTP-Referer"]).toBe("https://rikka-ai.com");
@@ -189,18 +189,18 @@ describe("会话身份头(§7.4)", () => {
   });
 });
 
-// 供应商级自定义请求头(对齐 APP #1952/mergeCustomHeaders):三层链 provider < assistant
-// < model,同名被上层覆盖;空名条目静默丢弃(安卓 toHeaders 同款过滤)。
-describe("供应商级自定义请求头(三层链)", () => {
+// Provider-level custom headers (APP #1952 / mergeCustomHeaders): 3-tier chain provider < assistant
+// < model; higher tier wins; blank names silently dropped.
+describe("provider-level custom headers (3-tier chain)", () => {
   const at = (baseUrl: string, customHeaders?: unknown) => ({ baseUrl, customHeaders }) as any;
   const headers = (list: Array<[string, string]>) => list.map(([name, value]) => ({ name, value }));
 
-  it("供应商头单独存在即发出(无助手/模型头时不丢)", () => {
+  it("provider headers alone are sent when assistant/model headers are absent", () => {
     const out = applyRequestHeaders({}, {} as any, at("https://api.openai.com/v1", headers([["X-Trace", "t1"]])), {} as any);
     expect(out["X-Trace"]).toBe("t1");
   });
 
-  it("三层链优先级:供应商头被助手头覆盖,助手头被模型头覆盖", () => {
+  it("3-tier precedence: model overrides assistant overrides provider", () => {
     const out = applyRequestHeaders(
       {},
       { customHeaders: headers([["X-Lane", "assistant"], ["X-Only-Assistant", "a"]]) } as any,
@@ -211,7 +211,7 @@ describe("供应商级自定义请求头(三层链)", () => {
     expect(out["X-Only-Assistant"]).toBe("a");
   });
 
-  it("applyModelRequestHeaders(pi/图像/辅助路径)同样供应商头 < 模型头", () => {
+  it("applyModelRequestHeaders (pi/image/auxiliary) also applies provider < model", () => {
     const out = applyModelRequestHeaders(
       {},
       at("https://api.deepseek.com/v1", headers([["X-Deep", "provider"], ["X-Shared", "provider"]])),
@@ -221,7 +221,7 @@ describe("供应商级自定义请求头(三层链)", () => {
     expect(out["X-Shared"]).toBe("model");
   });
 
-  it("空名条目丢弃;缺省字段(undefined)不炸", () => {
+  it("drops blank header names and handles undefined fields safely", () => {
     const out = applyRequestHeaders(
       {},
       {} as any,
@@ -233,15 +233,15 @@ describe("供应商级自定义请求头(三层链)", () => {
   });
 });
 
-describe("订阅预置行(§6.1 贴同家 API)+ flow 元数据", () => {
-  it("Claude 订阅紧跟 Anthropic 预置,且 anthropic flow chatCapable:false(仅工作区,§6 决策②)", () => {
+describe("subscription preset rows (§6.1) + flow metadata", () => {
+  it("Claude subscription follows Anthropic preset with chatCapable:false (workspace only, §6 decision 2)", () => {
     const providers = defaultProviders();
     const anchor = providers.findIndex((p) => p.id === "b2c7e1a4-9f3d-4a6e-8c1b-5d7f9e2a3b14");
     const claudeSub = providers[anchor + 1];
     expect(claudeSub?.id).toBe("d4f86913-80d5-45e4-84ea-3e652ac63cda");
     expect(claudeSub?.authMode).toBe("oauth");
     expect(claudeSub?.type).toBe("claude");
-    // flow 元数据是前端过滤与闸门的单源:anthropic 关对话,其余订阅均可对话。
+    // flow metadata is the single source for frontend filtering and gating: anthropic is workspace-only.
     const { OAUTH_FLOWS } = require("./auth/flows");
     expect(OAUTH_FLOWS.anthropic.chatCapable).toBe(false);
     for (const flowId of ["openai-codex", "kimi-coding", "github-copilot", "xai"]) {

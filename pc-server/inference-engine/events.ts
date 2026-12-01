@@ -1,19 +1,19 @@
-// inference-engine/events.ts — 生成事件流与工具执行接口
-// 纪律：本文件只定义类型与回调契约，不写具体实现，避免被 server.ts 的细节污染。
+// inference-engine/events.ts — Generation event stream and tool execution interfaces
+// Rule: defines only types and callback contracts, no implementation details from server.ts.
 
 import type { JsonValue, Message, MessageNode, StreamHooks, ToolApprovalState, ToolOutputEntry } from "../foundation/types";
 
-/** 本次生成的流式落点(活视图)。steer 边界分裂会把落点换到新开的 continuation 节点,
- *  因此所有消费方(事件应用器 / 工具循环的 hooks / 引擎桥)必须在每次使用时现读
- *  node/message,绝不能在闭包创建时解构缓存——缓存一次就等于永远写旧节点。
- *  协调器持有可换绑的实现(GenerationSession),引擎只见这个只读面。 */
+/** Live target for the current generation stream. Steer boundary splits retarget to a new
+ *  continuation node, so all consumers (event applier / tool loop hooks / engine bridge) must
+ *  read node/message freshly on each use and never cache them in closures.
+ *  The orchestrator owns the retargetable GenerationSession; engines only see this read-only view. */
 export interface GenerationTarget {
   readonly node: MessageNode;
   readonly message: Message;
 }
 
-/** 生成过程中产生的单个事件。协调器（generateAnswer）根据这些事件更新消息、
- *  持久化状态和广播 SSE；推理引擎本身不直接执行副作用。 */
+/** Single event emitted during generation. The orchestrator (generateAnswer) applies these to
+ *  messages, persistence, and SSE broadcasts; inference engines do not perform side effects directly. */
 export type GenerationEvent =
   | { kind: "text_delta"; text: string }
   | { kind: "reasoning_delta"; text: string; metadata?: Record<string, JsonValue> }
@@ -24,37 +24,33 @@ export type GenerationEvent =
       toolName: string;
       input: string;
       approvalState: ToolApprovalState;
-      /** 供应商签名类载荷(Google Interactions 的 function_call step 签名)。落工具卡
-       *  metadata,跨对话轮历史回放时原样回传;幂等重建时合并(只增不删)。 */
+      /** Provider signature payload (e.g. Google Interactions function_call step signature). Stored in
+       *  tool card metadata, replayed verbatim across turns, and merged additively on rebuild. */
       metadata?: Record<string, JsonValue>;
     }
   | { kind: "tool_input_delta"; toolCallId: string; input: string }
-  // 审批态上调同步:流内建卡(参数未到)给的是无参数下界,批内预扫描参数齐备后
-  // 若终局为 pending,循环层发此事件把卡从 auto 上调(带缘由)。只升不降。
+  // Approval escalation sync: cards created mid-stream before args arrive start at auto;
+  // once args are complete, if pre-scan resolves pending, the loop emits this to escalate (monotonic).
   | { kind: "tool_approval_updated"; toolCallId: string; approvalState: ToolApprovalState }
-  // final 区分终局与 partial:partial(bash 流式中间帧/tool_execution_update 快照)只
-  // 刷新 output;终局(缺省视为终局,兼容旧发射点)才落 metadata.toolFinishedAt——
-  // issue #59 的每工具计时终点。pending 哨兵(ask_user 暂停)不是终局,标记 partial。
+  // final distinguishes terminal vs partial updates: partial (bash streaming frames / tool_execution_update)
+  // only refreshes output; terminal (default when omitted) records metadata.toolFinishedAt (#59).
+  // Pending sentinels (ask_user pause) are non-terminal and marked partial.
   | { kind: "tool_result"; toolCallId: string; output: ToolOutputEntry[]; final?: boolean }
   | { kind: "usage"; usage: Message["usage"] }
-  // 引擎会话状态(P5):压缩中/自动重试中等瞬态提示。不落库不产 part,
-  // 协调器直通 SSE 给前端状态条;busy=false 即清除。detail 是给状态条的展示参数。
-  // 引擎中性契约——任何引擎(pi/未来子进程引擎)有瞬态状态都可发,不归属单一引擎。
+  // Engine session status (P5): transient indicators (compacting/retrying). Not persisted, no parts;
+  // forwarded via SSE to the UI status bar and cleared when busy=false. Engine-agnostic contract.
   | { kind: "engine_status"; status: EngineStatus }
-  // 引擎消息保真(P7):一条 assistant 引擎消息的块结构。应用器落到
-  // 消息 annotations(type:"pi-fidelity",按 msg 序号幂等覆盖),供 DB→引擎上下文
-  // 重建逐字节复现;不产 part,不进安卓导出(export.ts PC_ONLY_ANNOTATION_TYPES)。
-  // 引擎中性契约——pi 目前是唯一消费方,但结构对任何需逐字节复现引擎消息块的引擎通用。
+  // Engine message fidelity (P7): block structure of an assistant engine message. Stored in
+  // message annotations (type: "pi-fidelity", idempotently keyed by msg index) for byte-exact
+  // DB -> engine context rebuild; produces no parts and is excluded from Android export.
   | { kind: "engine_fidelity"; message: EngineMessageFidelity }
   | { kind: "finished"; content: string; stopReason: string | null }
   | { kind: "error"; error: string }
   | { kind: "abort" };
 
-/** 引擎 assistant 消息的保真块(P7 会话数据统一)。parts 是合并视图(连续同类增量
- *  并入同一 part),blocks 记录引擎侧真实块边界:len 把合并后的 part 文本切回原块,
- *  sig/redacted 是思维链跨轮重放的签名载荷(Anthropic 签名/OpenAI reasoning id/
- *  redacted 加密载荷),toolCallId 对齐工具卡。conditional spread 保证无 undefined
- *  键,整体 JsonValue 可序列化。引擎中性——任何需逐字节复现引擎消息块的引擎通用。 */
+/** Fidelity block for an engine assistant message (P7). parts merges adjacent deltas, while
+ *  blocks preserves exact engine block boundaries (len slices merged text back, sig/redacted
+ *  hold thinking replay signatures, toolCallId aligns tool cards). Fully JsonValue-serializable. */
 export interface EngineFidelityBlock {
   type: "thinking" | "text" | "toolCall";
   len?: number;
@@ -64,10 +60,9 @@ export interface EngineFidelityBlock {
   [key: string]: JsonValue | undefined;
 }
 
-/** 一条 assistant 引擎消息的保真结构。msg 为本轮生成内的引擎消息序号(0 起;
- *  一轮代理循环可产多条 assistant 消息,序号即 DB→引擎重建时的分组依据)。
- *  api/provider/model:引擎 AssistantMessage 的必填元数据(不上线,但重建时用捕获值
- *  比占位符干净,且引擎会话上下文的 model 派生读它)。 */
+/** Fidelity record for one assistant engine message. msg is the 0-based message index within
+ *  the turn (grouping key for DB -> engine rebuild). api/provider/model are required metadata
+ *  for engine AssistantMessage reconstruction. */
 export interface EngineMessageFidelity {
   msg: number;
   api: string;
@@ -76,36 +71,36 @@ export interface EngineMessageFidelity {
   blocks: EngineFidelityBlock[];
 }
 
-/** 引擎瞬态状态(会话级,SSE engine-status 事件载荷)。引擎中性——pi 目前消费
- *  compacting/retrying 两相,未来引擎可按需扩展 phase 枚举。 */
+/** Transient engine status (conversation-level SSE engine-status payload). Engine-agnostic;
+ *  pi currently uses compacting/retrying and future engines may extend the phase enum. */
 export type EngineStatus =
   | { busy: false }
   | {
       busy: true;
-      /** awaiting_approval(域4-1):审批挂起期间持续——用户离开页面/失焦时靠它外显
-       *  等待,与 compacting/retrying 同一瞬态通道(不落库、SSE 重连即快照恢复)。 */
+      /** awaiting_approval (Domain 4-1): active while approval is pending so background/unfocused
+       *  tabs can surface the wait via the same transient SSE channel (not persisted). */
       phase: "compacting" | "retrying" | "awaiting_approval";
-      /** compacting:manual/threshold/overflow;retrying 无。 */
+      /** compacting: manual/threshold/overflow; unused for retrying. */
       reason?: string;
-      /** retrying:第几次/共几次。 */
+      /** retrying: current attempt / max attempts. */
       attempt?: number;
       maxAttempts?: number;
-      /** compacting(UI 历史压缩):分块进度。状态条渲染"(current/total)"。 */
+      /** compacting (UI history compaction): chunk progress rendered as "(current/total)". */
       progress?: { current: number; total: number };
-      /** 压缩/审批开始时刻(epoch ms,服务端权威),状态条"已处理/已等待 xx秒"计时起点。 */
+      /** Compaction/approval start timestamp (server epoch ms) for elapsed-time display. */
       startedAt?: number;
-      /** awaiting_approval:挂起等待的工具调用 id(前端定位审批卡/通知摘要)。 */
+      /** awaiting_approval: pending tool call ID (for locating approval card / notification). */
       toolCallId?: string;
-      /** awaiting_approval:工具名(通知摘要用,如 bash/edit)。 */
+      /** awaiting_approval: tool name for notification summary (e.g. bash/edit). */
       toolName?: string;
-      /** awaiting_approval:审批对象一句话摘要(截断后的命令/路径)。 */
+      /** awaiting_approval: one-line summary of the approval target (truncated command/path). */
       summary?: string;
     };
 
-/** 事件接收器。Provider 流式函数在解析到增量时调用它。 */
+/** Event sink invoked by provider streaming functions as deltas arrive. */
 export type GenerationEventSink = (event: GenerationEvent) => void;
 
-/** 与 Provider API 对齐的工具调用描述。 */
+/** Tool call descriptor aligned with provider APIs. */
 export interface ToolCall {
   id: string;
   type: "function";
@@ -115,46 +110,44 @@ export interface ToolCall {
   };
 }
 
-/** 传给工具执行的上下文信息。tracing / 记忆来源之外，M1-4 起承载工作区执行语境：
- *  signal 由协调器注入（bash 取消杀进程树的前提）；userApproved 仅在审批恢复路径
- *  为 true（危险命令拦截的知情同意放行门，workspace/runtime.ts）。 */
+/** Context passed to tool execution. Carries tracing/memory origin plus workspace execution
+ *  context (M1-4): signal from orchestrator (for cancelling bash process trees) and userApproved
+ *  (true only on approval-resume path for dangerous command consent, workspace/runtime.ts). */
 export interface ToolContext {
   conversationId?: string;
   conversationTitle?: string;
   messageNodeId?: string;
   signal?: AbortSignal;
   userApproved?: boolean;
-  /** 执行中部分输出回写（bash 流式输出，M1-5）：写回当前 tool part 的 output，
-   *  走现有 node_update 关键帧管线（pi 内核 100ms 节流 + touchStream 33ms 合帧）。 */
+  /** Partial output callback during execution (bash streaming, M1-5): updates current tool part
+   *  output via the node_update keyframe pipeline (100ms pi throttle + 33ms touchStream batching). */
   onToolPartialOutput?: (output: ToolOutputEntry[]) => void;
 }
 
-/** 工具执行的标准化返回值。
- *  - output: 要显示在对话里的 UI parts。
- *  - fileCreation: 工具想创建文件（如 MCP 图片）时返回的描述符，
- *    由协调器统一落盘，避免工具直接修改 global state.files。 */
+/** Normalized return value of tool execution.
+ *  - output: UI parts to display in the conversation.
+ *  - fileCreation: descriptors for files to create (e.g. MCP images), persisted by the
+ *    orchestrator so tools do not mutate global state.files directly. */
 export interface ToolResult {
   output: ToolOutputEntry[];
-  /** 工具想创建的文件描述符列表（如 MCP 图片）。由协调器统一落盘，避免工具直接修改 global state.files。 */
+  /** List of file descriptors to create (e.g. MCP images), persisted by the orchestrator. */
   fileCreations?: Array<{ data: string; mime: string; prefix: string }>;
 }
 
-/** 推理引擎对工具执行层的抽象。实现可以暂时仍是 server.ts 里的 executeToolCall，
- *  但接口保证二者不形成循环 import。 */
+/** Abstraction of the tool execution layer for inference engines to avoid circular imports with server.ts. */
 export type ToolExecutor = (toolCall: ToolCall, context?: ToolContext) => Promise<ToolResult>;
 
-/** 流式钩子的事件下沉扩展。推理引擎通过 sink 发出事件，由协调器（generateAnswer）
- *  应用到 message 并触发持久化/SSE；executeTool 是注入的工具执行回调。 */
+/** Event-sink extension for streaming hooks. Engines emit events via sink; the orchestrator
+ *  applies them to messages and triggers persistence/SSE; executeTool is injected. */
 export type StreamHooksWithSink = StreamHooks & {
   sink?: GenerationEventSink;
   executeTool?: ToolExecutor;
-  /** steering 轮边界(用户问题②,对齐 Codex pending_input):工具批执行完、下一轮模型
-   *  请求构建前由循环骨架调用。协调器实现 = 从 steering 通道排水仍有效的排队消息,
-   *  落库 user 节点 + 通知 FIFO 队列移除,返回各消息的文本数组(空数组 = 无注入)。
-   *  引擎只拿文本编码进请求体,落库/队列/广播全在协调器——副作用不进引擎层。 */
+  /** Steering turn boundary (aligned with Codex pending_input): called after a tool batch finishes
+   *  and before building the next model request. Orchestrator drains queued steering messages,
+   *  persists user nodes, updates the FIFO queue, and returns their texts (empty = no injection).
+   *  All side effects stay in the orchestrator. */
   onSteerBoundary?: () => string[];
 };
 
-/** 工具调度上下文：在工具执行回调外再包一层 executeTool 引用，
- *  让 Provider 函数无需直接 import server.ts 的 executeToolCall。 */
+/** Tool dispatch context wrapping executeTool so provider functions need not import executeToolCall. */
 export type ToolDispatchContext = ToolContext & { executeTool?: ToolExecutor };

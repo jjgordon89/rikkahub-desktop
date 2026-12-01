@@ -1,6 +1,6 @@
-// api/sse.ts — SSE 基础设施（客户端集合、事件帧、33ms 合并节流广播）
-// 纪律：只负责 SSE 推送；不做持久化、不改会话数据。
-// generating Map 从 conversations/generation-state 导入(生成控制已收敛到会话域)。
+// api/sse.ts — SSE infrastructure (client sets, event frames, 33ms coalesced broadcasts)
+// Rule: SSE push only; no persistence or conversation mutations.
+// generating Map is imported from conversations/generation-state.
 
 import type { EngineStatus, StreamHooksWithSink } from "../inference-engine/events";
 import { initWorkingSetSseGuard, markConversationRowDirty, markMessageNodeDirty, scheduleThrottledConvFlush } from "../conversations";
@@ -62,18 +62,15 @@ function clearNodeBroadcast(conversation: Conversation, node: MessageNode) {
   pendingBroadcasts.delete(key);
 }
 
-/** R2-4+R2-6:删除会话时的 SSE 侧收尾。
- *  ① 逐 controller close 已打开的详情流——此前只摘集合,连接悬挂只收心跳直到客户端自行
- *  切走(close 后连接内建心跳在下一跳 enqueue 抛错自清,无定时器泄漏)。
- *  ② 按 `convId::` 前缀清待发节点广播——流式中删会话时 orchestrator finally 见会话已删
- *  提前 return,跳过唯一的 clearNodeBroadcast 终态点,条目连同整棵已删会话树永久驻留;
- *  挂着的 33ms 定时器若稍后触发,还会把已删会话的陈旧帧广播出去。 */
+/** R2-4+R2-6: SSE cleanup on conversation deletion.
+ *  1. Close open detail streams (heartbeat self-cleans on next enqueue).
+ *  2. Clear pending node broadcasts prefixed with `convId::` so stale frames aren't emitted. */
 export function dropConversationSse(conversationId: string): void {
   const clients = conversationClients.get(conversationId);
   if (clients) {
     conversationClients.delete(conversationId);
     for (const client of clients) {
-      try { client.close(); } catch { /* 已死连接 */ }
+      try { client.close(); } catch { /* dead connection */ }
     }
   }
   const prefix = `${conversationId}::`;
@@ -85,8 +82,7 @@ export function dropConversationSse(conversationId: string): void {
   }
 }
 
-/** R2-4:导入清库(clearWorkingSet)配对调用——全部旧实例作废,待发广播里挂着旧会话
- *  引用,定时器触发会把陈旧帧广播出去,必须整表清空。 */
+/** R2-4: paired with clearWorkingSet on import — clear all pending broadcasts referencing old instances. */
 export function clearAllPendingBroadcasts(): void {
   for (const entry of pendingBroadcasts.values()) {
     if (entry.timer) clearTimeout(entry.timer);
@@ -94,27 +90,24 @@ export function clearAllPendingBroadcasts(): void {
   pendingBroadcasts.clear();
 }
 
-// ===== 连接预算纪律(1.5.0) =====
-// WebView2 对同源 HTTP/1.1 仅 6 并发连接,常驻长连接每多一条,图片/上传/API 的可用
-// 名额就少一个。1.0.4 前的"连接池饥饿"(多图会话/多路流式轻易打满)在重构新增
-// 错误/记忆/设置三条流后复活(5 常驻 + 1 请求 = 顶满)。因此设置/记忆/错误/列表失效
-// 四个应用级域合并为单一 /api/events 通道(事件名命名空间化:settings/memory/
-// app_error/invalidate),全应用常驻连接固定为 2:events + 当前会话流。
-// 【纪律】新增服务端推送一律并入本通道,禁止再开新的常驻 SSE 端点。
+// ===== Connection budget rule (1.5.0) =====
+// WebView2 allows only 6 concurrent HTTP/1.1 connections per origin. App-level domains
+// (settings/memory/app_error/invalidate) are multiplexed onto a single /api/events stream,
+// keeping persistent connections fixed at 2 (events + active conversation stream).
+// Rule: all new server pushes must use /api/events; do not add new persistent SSE endpoints.
 export const appClients = new Set<ReadableStreamDefaultController<Uint8Array>>();
 export const conversationClients = new Map<string, Set<ReadableStreamDefaultController<Uint8Array>>>();
 
-// 0-3:两处回调注入由 bootstrap() 显式接线,不再是 import 副作用。
-// - working set 驻留判据:某会话有打开的 SSE 流(界面正开着)时不清扫。在此注入而非
-//   conversations/index 直接 import sse,避免 index→sse→index 循环导入。
-// - 错误中心广播:通道模块(observability)不依赖 api 层,由这里把 SSE 出口喂给它。
+// 0-3: callbacks wired explicitly by bootstrap() to avoid circular imports:
+// - working set retention predicate (keep conversations with open SSE streams)
+// - error center broadcast sink
 export function initSseWiring(): void {
   initWorkingSetSseGuard((convId) => (conversationClients.get(convId)?.size ?? 0) > 0);
   initAppErrorBroadcast((entry) => {
     broadcastTo(appClients, sseFrame("app_error", { type: "app_error", error: entry }));
   });
-  // 订阅供应商登录进度(方案 §4.3 三态卡片):select_method/waiting_browser/
-  // waiting_device_code/exchanging/success/error/cancelled 全经此通道推给前端。
+  // Subscription provider auth progress (§4.3): select_method/waiting_browser/
+  // waiting_device_code/exchanging/success/error/cancelled.
   initProviderAuthBroadcast((event) => {
     broadcastTo(appClients, sseFrame("provider_auth", event));
   });
@@ -125,15 +118,9 @@ export function sseFrame(event: string, data: JsonValue | object) {
   return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-/** 全面审查 4-1(P1):对集合内每个客户端安全 enqueue。死 controller(客户端已断开、
- *  cancel 回调尚未摘除的窗口内)上 enqueue 会抛 "Controller is already closed"——若发生在
- *  setTimeout 回调(33ms 节点广播)里,未捕获异常直接杀死整个 Bun 进程;发生在同步广播里
- *  则中断遍历,后续存活客户端静默丢事件。这里统一 try/catch 并把死 controller 从集合
- *  摘除(只吞不摘会让它永久驻留反复抛),对齐 heartbeat 既有的"抛错即清理"模式。 */
-/** 4-6:慢客户端背压上限。enqueue 不阻塞,卡顿客户端在长流式期间会把节点帧无限堆进
- *  内存(33ms 合并只限速率不限积压)。desiredSize 每积压一帧减 1,低于 -256(约 25MB 级
- *  未消费节点帧)判定为死连接,主动 close 断开——所有 SSE 通道连接即推快照/invalidate,
- *  客户端重连后自愈,不丢终态。 */
+/** Audit 4-1 (P1): safely enqueue to each client, catching closed controllers and removing them.
+ *  4-6: slow-client backpressure cap — close connections whose desiredSize drops below -256;
+ *  clients self-heal on reconnect via snapshot/invalidate. */
 const MAX_SSE_BACKLOG_FRAMES = 256;
 
 function broadcastTo(
@@ -144,8 +131,8 @@ function broadcastTo(
   for (const client of clients) {
     try {
       if ((client.desiredSize ?? 0) <= -MAX_SSE_BACKLOG_FRAMES) {
-        clients.delete(client); // Set 迭代中 delete 是安全的
-        try { client.close(); } catch { /* 已死 */ }
+        clients.delete(client); // Safe to delete during Set iteration
+        try { client.close(); } catch { /* already closed */ }
         continue;
       }
       client.enqueue(frame);
@@ -186,21 +173,16 @@ export function openSse(
 }
 
 export function broadcastSettings() {
-  // 剥认证敏感字段(webPasswordHash):SSE 是下发前端的暴露面,与 settings GET 同一净化纪律。
+  // Strip sensitive auth fields (webPasswordHash); same sanitization as settings GET.
   broadcastTo(appClients, sseFrame("settings", stripAuthSecrets(state.settings)));
 }
 
-// memory 事件(1.3.2):推送 MemorySnapshot 给前端记忆管理 UI + 待确认徽章。与 settings
-// 事件分开(记忆运行时数据不属于配置,混在一起会让每次记忆变化触发全量 settings 重渲染,
-// §10.3)。触发时机:任何记忆增删改 / pending 入队/解决。
+// memory event (1.3.2): pushes MemorySnapshot separately from settings (§10.3).
 export function broadcastMemoryUpdate() {
   broadcastTo(appClients, sseFrame("memory", memoryStore.getSnapshot()));
 }
 
-// mcp_health 事件(7.2):推送 MCP 连接健康快照(McpHealthSnapshot)给前端设置页状态灯。
-// 与 settings 分开——健康是内存态运行时数据,不属于配置(混入会让每次探活触发全量
-// settings 重渲染 + saveState 全量落盘)。快照由 mcp-health Supervisor 注入(见 initSseWiring
-// 同款注入模式),避免 sse → tools/mcp-health 的反向依赖。
+// mcp_health event (7.2): pushes McpHealthSnapshot separately from settings (injected via initSseWiring).
 let mcpHealthSnapshotProvider: () => JsonValue = () => ({});
 export function initMcpHealthBroadcast(provider: () => JsonValue): void {
   mcpHealthSnapshotProvider = provider;
@@ -221,7 +203,7 @@ export function broadcastConversation(conversation: Conversation, event = "snaps
   const payload: ConversationSnapshotEventDto = {
     type: "snapshot",
     seq: Date.now(),
-    // I-2(专题2):广播快照窗口化——大会话每轮生成结束不再整体重播,见 snapshot-window.ts
+    // I-2 (Topic 2): windowed snapshot broadcast for large conversations; see snapshot-window.ts
     conversation: toSnapshotConversationDto(conversation, generating.has(conversation.id)),
     serverTime: Date.now(),
     negotiationToken: conversationNegotiationToken(conversation),
@@ -230,18 +212,16 @@ export function broadcastConversation(conversation: Conversation, event = "snaps
   broadcastList();
 }
 
-// P5(pi 引擎):会话级瞬态引擎状态(压缩中/自动重试中)直通会话 SSE 状态条。
-// 不落库、不产 part、不触碰会话列表——只在订阅该会话的前端内存里短暂存在;
-// SSE 重连即重置(瞬态语义,崩溃残帧不会挂死)。低频事件,无需合帧。
+// P5 (pi engine): transient per-conversation engine status (compacting/retrying) pushed to SSE.
+// Not persisted; resets on SSE reconnect.
 export function broadcastEngineStatus(conversationId: string, status: EngineStatus) {
-  const payload: EngineStatusEventDto = status; // 编译期契约:EngineStatus ≡ 线上 DTO
+  const payload: EngineStatusEventDto = status; // Compile-time contract: EngineStatus == wire DTO
   broadcastTo(conversationClients.get(conversationId), sseFrame("engine-status", payload));
 }
 
-// ===== H-b(专题2):流式增量帧 =====
-// "上次已广播状态"的指纹(conv::node → 指纹)。流式 flush 据此判定发 text_delta 还是
-// node_update 关键帧;每个关键帧(含生成开场帧)都刷新指纹。指纹持有 O(文本) 字符串
-// 引用,设上限防泄漏(超出淘汰最旧;淘汰的代价只是下一帧退化为一次关键帧)。
+// ===== H-b (Topic 2): streaming delta frames =====
+// Last-broadcast fingerprint (conv::node -> fingerprint) to decide text_delta vs node_update keyframe.
+// Bounded map evicts oldest entries (falling back to a keyframe on eviction).
 const MAX_NODE_FINGERPRINTS = 64;
 const lastBroadcastFingerprints = new Map<string, NodeBroadcastFingerprint>();
 
@@ -255,8 +235,7 @@ function rememberFingerprint(key: string, fp: NodeBroadcastFingerprint | null) {
   lastBroadcastFingerprints.set(key, fp);
 }
 
-/** 流式热路径(33ms flush)专用:能增量就发 text_delta,否则退回全量关键帧。
- *  非流式调用点一律直接走 broadcastNodeUpdate(关键帧),不经过这里。 */
+/** Streaming hot path (33ms flush): emit text_delta when possible, else full keyframe. */
 function broadcastNodeStreamFrame(conversation: Conversation, node: MessageNode) {
   const key = conversation.id + "::" + node.id;
   const prev = lastBroadcastFingerprints.get(key);
@@ -265,7 +244,7 @@ function broadcastNodeStreamFrame(conversation: Conversation, node: MessageNode)
     const deltas = diffFingerprints(prev, cur);
     if (deltas) {
       rememberFingerprint(key, cur);
-      if (deltas.length === 0) return; // 与上次广播完全一致:不发空帧
+      if (deltas.length === 0) return; // Identical to last broadcast: skip empty frame
       const payload: ConversationTextDeltaEventDto = {
         type: "text_delta",
         seq: Date.now(),
@@ -285,7 +264,7 @@ function broadcastNodeStreamFrame(conversation: Conversation, node: MessageNode)
 }
 
 function broadcastNodeUpdateNow(conversation: Conversation, node: MessageNode) {
-  // 关键帧即新基线:之后的 flush 相对它算增量。
+  // Keyframe sets the new baseline for subsequent deltas.
   rememberFingerprint(conversation.id + "::" + node.id, fingerprintNode(node));
   const payload: ConversationNodeUpdateEventDto = {
     type: "node_update",
@@ -326,20 +305,16 @@ export function broadcastNodeUpdate(conversation: Conversation, node: MessageNod
 
 export function touchStream(hooks?: StreamHooksWithSink) {
   if (!hooks?.conversation || !hooks.node) return;
-  // 事件流模式下，副作用（updateAt、标脏、SSE、持久化）由协调器统一处理，
-  // 这里直接返回，避免推理引擎直接触发广播/SQLite 写入。
+  // In event-stream mode, the orchestrator handles side effects (updateAt, dirty flags, SSE, persistence).
   if (hooks.sink) return;
   hooks.conversation.updateAt = Date.now();
-  // 1.2.6:流式增量写活库——只标脏当前在长的会话行(updateAt)+ 节点,200ms 合并 upsert
-  // 进 SQLite。不再全量重写 state.json(会话已迁出 state.json)。N 路流式并发时各自标脏,
-  // flush 时逐行 upsert,SQLite WAL 串行化。流式结束(complete/abort)再全量 reconcile。
+  // 1.2.6: incremental live DB write — mark conversation row + node dirty for 200ms coalesced upsert;
+  // full reconcile runs on stream complete/abort.
   markConversationRowDirty(hooks.conversation.id);
   markMessageNodeDirty(hooks.conversation.id, hooks.node.id);
   scheduleThrottledConvFlush();
   scheduleNodeBroadcast(hooks.conversation, hooks.node);
 }
 
-/** 从 StreamHooks 抽取 save_memory 等工具需要的会话上下文(透传给 pending 队列做来源追溯)。
- *  hooks 在非流式路径(如 executeApprovedToolPart)可能缺失 → 返回 undefined,runSaveMemoryTool
- *  入队时降级为空 conversationId(仅丧失来源追溯,不影响核心流程)。
- *  conversationTitle 取入队时快照(与会话后续改名/删除解耦),空标题不传。 */
+/** Extract conversation context from StreamHooks for save_memory pending provenance.
+ *  Returns undefined when hooks are absent; snapshots title at enqueue time. */

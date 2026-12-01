@@ -1,8 +1,8 @@
-// tools/mcp-oauth.ts — MCP OAuth 2.1 授权客户端与协调器(专题9,对齐安卓 McpOAuthClient/McpOAuthCoordinator)
-// 实现 MCP 授权规范所需环节:RFC 9728 受保护资源元数据发现、RFC 8414/OIDC 授权服务器元数据发现、
-// RFC 7591 动态客户端注册(DCR)、带 PKCE(S256) 的授权码流程、RFC 8707 Resource Indicators、令牌刷新。
-// 令牌持久化在 server.commonOptions.oauth,字段名与安卓 McpOAuthState 一致(备份互通零转换)。
-// PC 与安卓的差异:回调走本机 HTTP 回环地址(RFC 8252),而非安卓的自定义 scheme。
+// tools/mcp-oauth.ts — MCP OAuth 2.1 client & coordinator (aligned with Android McpOAuthClient/McpOAuthCoordinator)
+// Implements MCP auth spec: RFC 9728 protected resource metadata, RFC 8414/OIDC auth server metadata,
+// RFC 7591 dynamic client registration (DCR), PKCE (S256) auth code flow, RFC 8707 Resource Indicators, token refresh.
+// Tokens persist in server.commonOptions.oauth with fields matching Android McpOAuthState.
+// Difference from Android: callback uses localhost HTTP loopback (RFC 8252) instead of custom scheme.
 
 import { createHash, randomBytes } from "node:crypto";
 
@@ -16,15 +16,15 @@ const TOKEN_TIMEOUT_MS = 30_000;
 const TOKEN_REFRESH_LEEWAY_MS = 60_000;
 const PENDING_AUTH_TTL_MS = 5 * 60_000;
 
-/** 与安卓 McpOAuthState 同构的持久化形状(全部可选,缺省即未授权)。 */
+/** Persisted shape matching Android McpOAuthState (all optional; absent = unauthorized). */
 export interface McpOAuthStateRecord {
   enabled?: boolean;
   clientId?: string | null;
   clientSecret?: string | null;
-  /** A4(专题9复查):DCR 注册时固化的回调地址。仅在我们自己动态注册/授权成功时写入;
-   *  端口顺延/手改后与当前地址不一致时用于触发自动重注册(见 startMcpOAuth)。
-   *  预配置 clientId 的服务器不写此字段(不能擅自换身份)。安卓侧无此字段,
-   *  其 Json 配置 ignoreUnknownKeys,跨端备份透传无害。 */
+  /** A4: redirect URI recorded at DCR time (only written on our own DCR / successful auth).
+   *  Triggers automatic re-registration if port changes (see startMcpOAuth).
+   *  Not written for pre-configured clientIds. Ignored by Android (ignoreUnknownKeys). */
+  
   redirectUri?: string | null;
   authorizationEndpoint?: string | null;
   tokenEndpoint?: string | null;
@@ -71,13 +71,13 @@ interface PendingAuthorization {
   createdAt: number;
 }
 
-/** 以 state 参数为键的待完成授权;回调命中后即删除(state 一次性)。 */
+/** Pending authorizations keyed by state; deleted on callback (single-use state). */
 const pendingAuthorizations = new Map<string, PendingAuthorization>();
-/** 按 serverId 串行化令牌刷新,避免并发工具调用重复消费同一个 refresh token。 */
+/** Serialize token refreshes per serverId to avoid concurrent refresh token consumption. */
 const refreshChains = new Map<string, Promise<void>>();
 
 // ---------------------------------------------------------------------------
-// 基础工具
+// Helpers
 // ---------------------------------------------------------------------------
 
 function base64Url(bytes: Buffer): string {
@@ -90,9 +90,9 @@ export function generatePkce(): { verifier: string; challenge: string } {
   return { verifier, challenge };
 }
 
-/** 规范化 canonical resource URI(RFC 8707 + MCP 规范):小写 scheme/host、去掉 fragment。
- *  根路径不带尾部斜杠(APP b8e0fec4):URL 构造器会把 https://mcp.mongodb.com 规范化成
- *  带斜杠形态,而资源服务器声明的 resource 恒为无斜杠——不剥会被判 resource 不匹配。 */
+/** Normalize canonical resource URI (RFC 8707 + MCP spec): lowercase scheme/host, strip fragment,
+ *  strip trailing slash on root path (URL constructor adds one, but resource servers omit it). */
+
 export function canonicalResource(serverUrl: string): string {
   try {
     const url = new URL(serverUrl);
@@ -104,7 +104,7 @@ export function canonicalResource(serverUrl: string): string {
   }
 }
 
-/** 服务器 origin(scheme://host[:port]),PRM 缺失时作为授权服务器 issuer 的回退值。 */
+/** Server origin (scheme://host[:port]), used as fallback issuer when PRM is absent. */
 export function serverOriginOf(serverUrl: string): string | null {
   try {
     const url = new URL(serverUrl);
@@ -136,10 +136,10 @@ async function getJson<T>(url: string): Promise<T> {
 }
 
 // ---------------------------------------------------------------------------
-// 元数据发现(与安卓 McpOAuthClient 同序:401 探测 → well-known 组合)
+// Metadata discovery (same order as Android McpOAuthClient: 401 probe -> well-known)
 // ---------------------------------------------------------------------------
 
-/** 向 MCP Server 发一次探测请求,从 401 的 WWW-Authenticate 提取 resource_metadata。 */
+/** Probe MCP server and extract resource_metadata from 401 WWW-Authenticate header. */
 async function probeResourceMetadataUrl(serverUrl: string): Promise<string | null> {
   try {
     const response = await fetchWithTimeout(
@@ -147,8 +147,8 @@ async function probeResourceMetadataUrl(serverUrl: string): Promise<string | nul
       { headers: { Accept: "application/json, text/event-stream" } },
       DISCOVERY_TIMEOUT_MS,
     );
-    // 探测只看头,响应体(可能是长 SSE)立刻丢弃。
-    try { await response.body?.cancel(); } catch { /* 无所谓 */ }
+    // Only inspect headers; cancel body immediately (may be a long SSE stream).
+    try { await response.body?.cancel(); } catch { /* ignore */ }
     if (response.status !== 401) return null;
     const header = response.headers.get("WWW-Authenticate") ?? "";
     return /resource_metadata="([^"]+)"/.exec(header)?.[1] ?? null;
@@ -202,10 +202,10 @@ async function discoverProtectedResource(serverUrl: string): Promise<ProtectedRe
       const meta = await getJson<ProtectedResourceMetadata>(url);
       if (Array.isArray(meta.authorization_servers) && meta.authorization_servers.length > 0) return meta;
     } catch {
-      // 尝试下一个候选。
+      // Try next candidate.
     }
   }
-  throw new Error("无法发现受保护资源元数据(protected resource metadata)——该 MCP 服务器可能不支持 OAuth");
+  throw new Error("Could not discover protected resource metadata — this MCP server may not support OAuth");
 }
 
 async function discoverAuthorizationServer(issuer: string): Promise<AuthorizationServerMetadata> {
@@ -214,13 +214,13 @@ async function discoverAuthorizationServer(issuer: string): Promise<Authorizatio
       const meta = await getJson<AuthorizationServerMetadata>(url);
       if (meta.authorization_endpoint && meta.token_endpoint) return meta;
     } catch {
-      // 尝试下一个候选。
+      // Try next candidate.
     }
   }
-  throw new Error(`无法发现授权服务器元数据(authorization server metadata): ${issuer}`);
+  throw new Error(`Could not discover authorization server metadata: ${issuer}`);
 }
 
-/** 动态客户端注册(RFC 7591),公共客户端通常无 secret。 */
+/** Dynamic client registration (RFC 7591); public clients typically have no secret. */
 async function registerClient(
   registrationEndpoint: string,
   clientName: string,
@@ -240,9 +240,9 @@ async function registerClient(
     }),
   }, TOKEN_TIMEOUT_MS);
   const text = await response.text();
-  if (!response.ok) throw new Error(`动态客户端注册失败 HTTP ${response.status}: ${text.slice(0, 300)}`);
+  if (!response.ok) throw new Error(`Dynamic client registration failed HTTP ${response.status}: ${text.slice(0, 300)}`);
   const raw = JSON.parse(text) as { client_id?: string; client_secret?: string };
-  if (!raw.client_id) throw new Error("动态客户端注册响应缺少 client_id");
+  if (!raw.client_id) throw new Error("Dynamic client registration response missing client_id");
   return { clientId: raw.client_id, clientSecret: raw.client_secret ?? null };
 }
 
@@ -253,9 +253,9 @@ async function postToken(tokenEndpoint: string, form: Record<string, string>): P
     body: new URLSearchParams(form).toString(),
   }, TOKEN_TIMEOUT_MS);
   const text = await response.text();
-  if (!response.ok) throw new Error(`令牌请求失败 HTTP ${response.status}: ${text.slice(0, 300)}`);
+  if (!response.ok) throw new Error(`Token request failed HTTP ${response.status}: ${text.slice(0, 300)}`);
   const raw = JSON.parse(text) as TokenResponse;
-  if (!raw.access_token) throw new Error("令牌响应缺少 access_token");
+  if (!raw.access_token) throw new Error("Token response missing access_token");
   return raw;
 }
 
@@ -264,7 +264,7 @@ function computeExpiry(expiresIn: number | undefined): number {
 }
 
 // ---------------------------------------------------------------------------
-// settings 读写(oauth 状态挂在 server.commonOptions.oauth)
+// settings read/write (oauth state stored at server.commonOptions.oauth)
 // ---------------------------------------------------------------------------
 
 function findServer(serverId: string): Record<string, JsonValue> | null {
@@ -277,11 +277,11 @@ export function oauthStateOf(server: Record<string, JsonValue>): McpOAuthStateRe
   return isRecord(common.oauth) ? (common.oauth as McpOAuthStateRecord) : null;
 }
 
-/** 持久化某服务器的 oauth 状态。故意原地替换 commonOptions 而保留 server 对象引用——
- *  settings 路由的防陈旧写回守卫用引用相等判定(includes(server)),换对象会让并发中的
- *  保存/同步被误判为"已被替换"而 409。 */
+/** Persist oauth state for a server. Mutates commonOptions in place to preserve server object
+ *  reference (settings stale-write guard checks reference equality via includes(server)). */
+
 function persistOauth(serverId: string, oauth: McpOAuthStateRecord | null): void {
-  refreshFailureAt.delete(serverId); // 重新授权/清除授权都让冷却失效,立刻允许下一次刷新
+  refreshFailureAt.delete(serverId); // re-auth or clear resets cooldown immediately
   const server = findServer(serverId);
   if (!server) return;
   const common = isRecord(server.commonOptions) ? server.commonOptions : {};
@@ -290,7 +290,7 @@ function persistOauth(serverId: string, oauth: McpOAuthStateRecord | null): void
 }
 
 // ---------------------------------------------------------------------------
-// 授权流程
+// Authorization flow
 // ---------------------------------------------------------------------------
 
 function sweepExpiredPending(): void {
@@ -300,15 +300,15 @@ function sweepExpiredPending(): void {
   }
 }
 
-/** 发起授权:发现元数据 → (必要时)动态注册 → 生成 PKCE/state → 返回浏览器授权 URL。
- *  中间产物(端点/clientId)先落盘,令牌在回调完成后落盘。 */
-/** A4(专题9复查):端口漂移防护决策。DCR 把 redirect_uris 固化成注册时的
- *  localhost:<端口>,而本项目端口会被占用顺延/可手改——旧 clientId 带旧回调地址,
- *  授权服务器会以 invalid redirect_uri 拒绝,且报错发生在浏览器侧、应用内无提示。
- *  回调地址已变时:支持动态注册就换新身份重注册(旧授权作废属预期);不支持则
- *  应用内明确报错。existing.redirectUri 缺失 = 预配置 clientId 或本字段引入前的
- *  旧授权状态 → 不动(不能擅自换预配置身份;旧状态在下次授权成功时自愈,见回调)。
- *  只换了回环写法(见 isSameLoopbackCallback)不算漂移:keep 并沿用已注册的那个。 */
+/** Start OAuth: discover metadata -> DCR (if needed) -> generate PKCE/state -> return browser auth URL.
+ *  Intermediate state (endpoints/clientId) is persisted first; tokens are persisted on callback. */
+/** A4: port-drift guard. DCR pins redirect_uris to localhost:<port>; if port changed,
+ *  re-register when DCR is supported, or error if not. Missing existing.redirectUri
+ *  (pre-configured clientId or legacy state) keeps existing config.
+ *  Equivalent loopback spellings (localhost vs 127.0.0.1) do not count as drift. */
+
+
+
 export function redirectUriDriftAction(
   existing: McpOAuthStateRecord | null,
   currentRedirectUri: string,
@@ -320,10 +320,10 @@ export function redirectUriDriftAction(
   return hasRegistrationEndpoint ? "reregister" : "fail";
 }
 
-/** 两个回调地址是否送达同一处:逐字相同,或仅主机在 localhost / 127.0.0.1 之间互换(scheme、端口、
- *  路径、查询都一致)。服务端在回环意图下同时占住 127.0.0.1 与 ::1(issue #62,foundation/port-binding),
- *  这两种写法的回调都只会落到本进程——页面换了写法(浏览器手敲 127.0.0.1,或界面改拨字面 IP)就不该
- *  让动态注册换身份、让不支持动态注册的服务报错。[::1] 不在此列:本机无 IPv6 回环、仅 IPv4 监听时它不可达。 */
+/** Whether two callback URLs reach the same endpoint: identical, or differing only in
+ *  localhost vs 127.0.0.1 (same scheme, port, path, query). Excludes [::1] since IPv6
+ *  loopback may be unavailable on IPv4-only hosts. */
+
 export function isSameLoopbackCallback(a: string, b: string): boolean {
   if (a === b) return true;
   let left: URL;
@@ -332,7 +332,7 @@ export function isSameLoopbackCallback(a: string, b: string): boolean {
     left = new URL(a);
     right = new URL(b);
   } catch {
-    return false; // 非法地址不做等价推断,按漂移处理
+    return false; // treat invalid URLs as drifted
   }
   const interchangeable = (host: string) => host === "localhost" || host === "127.0.0.1";
   return interchangeable(left.hostname) && interchangeable(right.hostname)
@@ -345,19 +345,19 @@ export async function startMcpOAuth(serverId: string, redirectUri: string): Prom
   const server = findServer(serverId);
   if (!server) throw new Error("MCP server not found");
   const serverUrl = String(server.url ?? "").trim();
-  if (!/^https?:\/\//i.test(serverUrl)) throw new Error("MCP server URL 为空或非法,无法授权");
+  if (!/^https?:\/\//i.test(serverUrl)) throw new Error("MCP server URL is empty or invalid; cannot authorize");
   const common = isRecord(server.commonOptions) ? server.commonOptions : {};
   const serverName = String(common.name ?? "MCP Server");
   const existing = oauthStateOf(server);
 
-  // PRM 缺失回退(APP 4ba5d79f):部分服务器(如 Zomato)不提供 RFC 9728 元数据,按旧版
-  // 规范退回服务器 origin 作为授权服务器 issuer。元数据拿到了但没声明授权服务器,同样回退。
+  // PRM fallback (APP 4ba5d79f): some servers (e.g. Zomato) omit RFC 9728 metadata;
+  // fall back to server origin as issuer.
   const protectedResource = await discoverProtectedResource(serverUrl).catch((err: unknown) => {
-    console.info("[mcp-oauth] 受保护资源元数据发现失败,回退服务器 origin:", err instanceof Error ? err.message : err);
+    console.info("[mcp-oauth] PRM discovery failed, falling back to server origin:", err instanceof Error ? err.message : err);
     return null;
   });
   const issuer = protectedResource?.authorization_servers?.[0] ?? serverOriginOf(serverUrl);
-  if (!issuer) throw new Error("无法确定授权服务器");
+  if (!issuer) throw new Error("Could not determine authorization server");
   const metadata = await discoverAuthorizationServer(issuer);
   const authorizationEndpoint = metadata.authorization_endpoint!;
   const tokenEndpoint = metadata.token_endpoint!;
@@ -372,20 +372,20 @@ export async function startMcpOAuth(serverId: string, redirectUri: string): Prom
   const drift = redirectUriDriftAction(existing, redirectUri, Boolean(metadata.registration_endpoint));
   if (drift === "fail") {
     throw new Error(
-      `应用回调地址已变化(注册时 ${registeredRedirectUri},当前 ${redirectUri}),`
-        + "且授权服务器不支持动态注册。请清除授权后重试,或将应用端口改回原值",
+      `Callback URL changed (registered: ${registeredRedirectUri}, current: ${redirectUri}), `
+        + "and the authorization server does not support dynamic registration. Clear authorization and retry, or restore the original port.",
     );
   }
   if (drift === "reregister") {
     clientId = null;
     clientSecret = null;
   }
-  // 沿用旧 clientId 且有注册记录时,授权与换码逐字使用注册时的回调——它可能是与当前等价的另一种
-  // 回环写法,授权服务器只认注册过的那个字符串。
+  // Reuse the exact registered redirectUri when keeping an existing clientId
+  // (auth server requires exact string match).
   const callbackUri = clientId && registeredRedirectUri ? registeredRedirectUri : redirectUri;
   let registeredNow = false;
   if (!clientId) {
-    if (!metadata.registration_endpoint) throw new Error("授权服务器不支持动态注册,且未预配置 client_id");
+    if (!metadata.registration_endpoint) throw new Error("Authorization server does not support dynamic registration and no client_id is configured");
     const registration = await registerClient(metadata.registration_endpoint, serverName, redirectUri, scope);
     clientId = registration.clientId;
     clientSecret = registration.clientSecret;
@@ -400,7 +400,7 @@ export async function startMcpOAuth(serverId: string, redirectUri: string): Prom
     enabled: true,
     clientId,
     clientSecret,
-    // 本次新注册才可断言注册地址;沿用旧 clientId 时保留旧记录(缺失即保持缺失)。
+    // Only assert redirectUri on fresh registration; preserve existing record otherwise.
     redirectUri: registeredNow ? redirectUri : registeredRedirectUri,
     authorizationEndpoint,
     tokenEndpoint,
@@ -433,7 +433,7 @@ export async function startMcpOAuth(serverId: string, redirectUri: string): Prom
   return { authorizationUrl: authUrl.toString() };
 }
 
-/** 浏览器回调:校验 state → 授权码换令牌 → 落盘。返回给回调页展示的结果。 */
+/** Browser callback: validate state -> exchange code for token -> persist. Returns result for callback page. */
 export async function completeMcpOAuth(params: {
   code?: string | null;
   state?: string | null;
@@ -443,15 +443,15 @@ export async function completeMcpOAuth(params: {
   sweepExpiredPending();
   const stateParam = params.state ?? "";
   const pending = stateParam ? pendingAuthorizations.get(stateParam) : undefined;
-  if (!pending) return { ok: false, message: "授权会话不存在或已过期,请回到应用重新发起授权" };
+  if (!pending) return { ok: false, message: "Authorization session not found or expired. Please restart authorization from the app." };
   pendingAuthorizations.delete(stateParam);
   const server = findServer(pending.serverId);
   const serverName = server && isRecord(server.commonOptions) ? String(server.commonOptions.name ?? "MCP Server") : "MCP Server";
   if (params.error) {
-    return { ok: false, message: `授权失败: ${params.error}${params.errorDescription ? ` (${params.errorDescription})` : ""}`, serverName };
+    return { ok: false, message: `Authorization failed: ${params.error}${params.errorDescription ? ` (${params.errorDescription})` : ""}`, serverName };
   }
-  if (!params.code) return { ok: false, message: "授权失败: 未返回授权码", serverName };
-  if (!server) return { ok: false, message: "MCP 服务器已被删除,授权结果无处可存", serverName };
+  if (!params.code) return { ok: false, message: "Authorization failed: no authorization code returned", serverName };
+  if (!server) return { ok: false, message: "MCP server was deleted; cannot save authorization result", serverName };
 
   const token = await postToken(pending.tokenEndpoint, {
     grant_type: "authorization_code",
@@ -466,8 +466,8 @@ export async function completeMcpOAuth(params: {
     enabled: true,
     clientId: pending.clientId,
     clientSecret: pending.clientSecret,
-    // A4:授权走通即实证该回调地址与此 clientId 匹配——落盘供漂移检测,
-    // 顺带把本字段引入前的旧授权状态自愈成可检测形态。
+    // A4: successful auth proves this redirectUri matches clientId — persist for drift detection.
+    //
     redirectUri: pending.redirectUri,
     authorizationEndpoint: pending.authorizationEndpoint,
     tokenEndpoint: pending.tokenEndpoint,
@@ -477,10 +477,10 @@ export async function completeMcpOAuth(params: {
     refreshToken: token.refresh_token ?? null,
     expiresAt: computeExpiry(token.expires_in),
   });
-  return { ok: true, message: "授权成功,令牌已保存", serverName };
+  return { ok: true, message: "Authorization succeeded; token saved.", serverName };
 }
 
-/** 清除授权(对齐安卓 clearAuthorization):oauth 整体置 null。 */
+/** Clear authorization (matching Android clearAuthorization): set oauth to null. */
 export function clearMcpOAuth(serverId: string): void {
   const server = findServer(serverId);
   if (!server) throw new Error("MCP server not found");
@@ -488,7 +488,7 @@ export function clearMcpOAuth(serverId: string): void {
 }
 
 // ---------------------------------------------------------------------------
-// 令牌刷新(对齐安卓 ensureFreshToken:按 serverId 串行,拿锁后重读配置)
+// Token refresh (matching Android ensureFreshToken: serialized per serverId, re-reads config after lock)
 // ---------------------------------------------------------------------------
 
 function tokenNeedsRefresh(oauth: McpOAuthStateRecord): boolean {
@@ -498,13 +498,13 @@ function tokenNeedsRefresh(oauth: McpOAuthStateRecord): boolean {
   return !oauth.accessToken || expired;
 }
 
-// D13(复查):刷新失败冷却。坏令牌端点(离线/服务下线)会让之后每次工具调用都白等一次
-// 网络超时;失败后冷却期内跳过重试,成功刷新或用户重新授权(persistOauth)即清除。
+// D13: refresh failure cooldown avoids blocking every tool call on dead token endpoints;
+// cleared on successful refresh or re-authorization (persistOauth).
 const REFRESH_FAILURE_COOLDOWN_MS = 60_000;
 const refreshFailureAt = new Map<string, number>();
 
 async function refreshServerToken(serverId: string): Promise<void> {
-  // 拿到"锁"后重读最新配置:排队期间可能已被并发刷新过。
+  // Re-read latest config after acquiring lock (may have been refreshed while queued).
   const server = findServer(serverId);
   if (!server) return;
   const oauth = oauthStateOf(server);
@@ -529,12 +529,12 @@ async function refreshServerToken(serverId: string): Promise<void> {
     refreshFailureAt.delete(serverId);
   } catch (err) {
     refreshFailureAt.set(serverId, Date.now());
-    // 刷新失败不致命:保留旧令牌尝试请求,401 由上层错误面呈现,用户可重新授权。
-    console.warn(`[mcp-oauth] 令牌刷新失败(server ${serverId}):`, err instanceof Error ? err.message : err);
+    // Refresh failure is non-fatal: keep old token and let 401 surface to the user.
+    console.warn(`[mcp-oauth] Token refresh failed (server ${serverId}):`, err instanceof Error ? err.message : err);
   }
 }
 
-/** 若该服务器启用了 OAuth 且令牌临期/缺失,则刷新并持久化。按 serverId 串行。 */
+/** Refresh and persist token if OAuth is enabled and token is expiring/missing. Serialized per serverId. */
 export async function ensureFreshMcpToken(server: Record<string, JsonValue>): Promise<Record<string, JsonValue>> {
   const serverId = String(server.id ?? "");
   const oauth = oauthStateOf(server);
@@ -543,7 +543,7 @@ export async function ensureFreshMcpToken(server: Record<string, JsonValue>): Pr
   if (failedAt !== undefined && Date.now() - failedAt < REFRESH_FAILURE_COOLDOWN_MS) return server;
   const prev = refreshChains.get(serverId) ?? Promise.resolve();
   const run = prev.then(() => refreshServerToken(serverId));
-  refreshChains.set(serverId, run.catch(() => { /* 已在 refreshServerToken 内兜底 */ }));
+  refreshChains.set(serverId, run.catch(() => { /* handled inside refreshServerToken */ }));
   await run;
   return findServer(serverId) ?? server;
 }

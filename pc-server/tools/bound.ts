@@ -1,5 +1,5 @@
-// tools/bound.ts — 绑定当前全局 state 的工具聚合器（把 definitions 的纯函数与运行时设置绑定）
-// 纪律：纯搬迁自 server.ts（阶段 5.3d），行为不变。不进 tools/index.ts barrel（与 core 同名）。
+// tools/bound.ts — Tool aggregator bound to current global state (binds pure functions in definitions to runtime settings)
+// Rule: pure move from server.ts (phase 5.3d), behavior unchanged. Excluded from tools/index.ts barrel (name collides with core).
 
 import type { Assistant, Model } from "../foundation/types";
 import { shouldUseExternalWebSearch } from "../inference-engine/message-builder";
@@ -18,10 +18,10 @@ import { openAiSshTools } from "./ssh-tools";
 import { openAiTelegramTools } from "./telegram-tools";
 import { SubAgentToolPolicies } from "../subagents/policy";
 
-/** 外挂 search_web 的唯一注入源。带防双搜门控:模型已声明内置 search 时(自带
- *  googleSearch/web_search 服务端搜索),外挂让位不注入——判定走单源谓词
- *  shouldUseExternalWebSearch(对齐安卓),聊天/pi/未来引擎同口消费,无需各自复刻。
- *  model 缺省视为无内置搜索(pi 引擎不接内置搜索,可不传),维持"只看全局开关"旧行为。 */
+/** Sole injection source for external search_web. Includes double-search guard: when the model
+ *  declares built-in search (server-side googleSearch/web_search), external search yields — decided
+ *  by single-source predicate shouldUseExternalWebSearch (matching Android), shared by chat/pi/future engines.
+ *  Omitting model assumes no built-in search (pi engine does not use built-in search), keeping global-toggle-only behavior. */
 export function openAiSearchTools(model?: Model | null) {
   return openAiSearchToolsCore(shouldUseExternalWebSearch(state.settings.enableWebSearch, model));
 }
@@ -38,13 +38,13 @@ export function openAiMcpTools(assistant: Assistant) {
   return openAiMcpToolsCore(assistant, state.settings.mcpServers);
 }
 
-/** 会话级函数工具全集（M1-4）：四家装配点（orchestrator ×4 + conversation-encoding）
- *  的唯一聚合入口，消灭复读展开式。
- *  P6 退役:工作区工具条件挂载已移除——生成路由与旧挂载判定同用
- *  workspaceRuntimeForConversation,工作区可用必走 pi 会话(工具由
- *  pi-engine/workspace-tools 承载),不可用时旧挂载本就返回空,两头皆死代码。
- *  model 用于防双搜门控(见 openAiSearchTools):调用方在聊天引擎各装配点都能拿到
- *  picked.model/modelItem,务必传入以启用外挂让位;缺省则退化为只看全局开关。 */
+/** Complete conversation-level function tools (M1-4): sole aggregation entry point for all four
+ *  assembly sites (orchestrator x4 + conversation-encoding), eliminating repeated spreads.
+ *  P6 retired: conditional workspace tool mounting removed — generation routing and the old mount
+ *  check both used workspaceRuntimeForConversation; when workspace is available, pi session owns
+ *  the tools (pi-engine/workspace-tools), and when unavailable the old mount returned empty.
+ *  model is used for the double-search guard (see openAiSearchTools): callers at chat engine assembly
+ *  sites have picked.model/modelItem and should pass it; omitting falls back to global-toggle-only. */
 export function openAiSubAgents() {
   return openAiSubAgentTools();
 }

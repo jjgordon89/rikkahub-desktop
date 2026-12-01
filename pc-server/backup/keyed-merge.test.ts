@@ -1,16 +1,13 @@
-// Linux 用户实测回归网:build-from-source 全新安装导入安卓备份,"设置覆盖不完全"。
-// 根因:PC 默认供应商与安卓共享同一批固定 UUID,层3 裸 mergeById(PC, APP) 同 id 无条件
-// 保 PC——全新安装的无 key 出厂默认条目把手机上配好的 key/模型列表/启用状态整条挡在门外。
-// 修复:mergeKeyedCollectionById,与 mergeSearchByType 同规则(APP 有 key、PC 没有 → 用 APP)。
-// e2e 路径(applyAndroidZipBackupFromPath)涉全局 state 与真实落盘,项目惯例锁纯函数层。
+// Regression tests for mergeKeyedCollectionById: when PC has a default keyless provider sharing
+// an Android fixed UUID and APP has a configured apiKey, adopt the APP entry.
 import { describe, expect, test } from "bun:test";
 
 import { mergeKeyedCollectionById } from "./import";
 
-const OPENAI_ID = "1eeea727-9ee5-4cae-93e6-6fb01a4d051e"; // 两端共享的默认供应商固定 UUID
+const OPENAI_ID = "1eeea727-9ee5-4cae-93e6-6fb01a4d051e"; // Shared default provider UUID
 
-describe("mergeKeyedCollectionById(七层合并·层3)", () => {
-  test("全新安装场景:PC 出厂默认无 key,APP 同 id 配了 key → 整条采用 APP(key/模型/启用状态进来)", () => {
+describe("mergeKeyedCollectionById (layer 3 merge)", () => {
+  test("fresh install: adopts APP entry when PC default has no key and APP has key", () => {
     const pc = [{ id: OPENAI_ID, name: "OpenAI", apiKey: "", enabled: false, models: [] as string[] }];
     const app = [{ id: OPENAI_ID, name: "OpenAI", apiKey: "sk-real", enabled: true, models: ["gpt-4o"] }];
     const merged = mergeKeyedCollectionById(pc, app);
@@ -20,7 +17,7 @@ describe("mergeKeyedCollectionById(七层合并·层3)", () => {
     expect(merged[0].models).toEqual(["gpt-4o"]);
   });
 
-  test("PC 已配 key → 保 PC(层3原意:保护 PC 端已验证的 key 与定义)", () => {
+  test("keeps PC entry when PC already has a key", () => {
     const pc = [{ id: OPENAI_ID, apiKey: "sk-pc", baseUrl: "https://pc-proxy.example/v1" }];
     const app = [{ id: OPENAI_ID, apiKey: "sk-app", baseUrl: "https://api.openai.com/v1" }];
     const merged = mergeKeyedCollectionById(pc, app);
@@ -29,14 +26,14 @@ describe("mergeKeyedCollectionById(七层合并·层3)", () => {
     expect(merged[0].baseUrl).toBe("https://pc-proxy.example/v1");
   });
 
-  test("两端都无 key(系统 TTS 类)→ 保 PC,安卓端本机化配置不串台", () => {
+  test("keeps PC entry when neither side has a key", () => {
     const pc = [{ id: "sys-tts", apiKey: "", voice: "pc-voice" }];
     const app = [{ id: "sys-tts", apiKey: "", voice: "android-voice" }];
     const merged = mergeKeyedCollectionById(pc, app);
     expect(merged[0].voice).toBe("pc-voice");
   });
 
-  test("APP 独有条目追加;PC 段顺序保持在前(searchServiceSelected 下标语义依赖)", () => {
+  test("appends APP-only entries while preserving PC order", () => {
     const pc = [
       { id: "a", apiKey: "ka" },
       { id: "b", apiKey: "" },
@@ -47,16 +44,16 @@ describe("mergeKeyedCollectionById(七层合并·层3)", () => {
     ];
     const merged = mergeKeyedCollectionById(pc, app);
     expect(merged.map((p) => p.id)).toEqual(["a", "b", "c"]);
-    expect(merged[1].apiKey).toBe("kb"); // b:PC 无 key、APP 有 → 采用 APP
+    expect(merged[1].apiKey).toBe("kb"); // b: PC keyless, APP has key -> adopt APP
   });
 
-  test("空白 key(空格)视同未配置", () => {
+  test("treats whitespace-only key as unconfigured", () => {
     const pc = [{ id: "x", apiKey: "   " }];
     const app = [{ id: "x", apiKey: "sk" }];
     expect(mergeKeyedCollectionById(pc, app)[0].apiKey).toBe("sk");
   });
 
-  test("APP 条目缺 apiKey 字段不炸,保 PC", () => {
+  test("handles APP entry missing apiKey field safely and keeps PC", () => {
     const pc = [{ id: "x", apiKey: "sk-pc" }];
     const app = [{ id: "x" } as { id: string; apiKey?: string }];
     expect(mergeKeyedCollectionById(pc, app)[0].apiKey).toBe("sk-pc");

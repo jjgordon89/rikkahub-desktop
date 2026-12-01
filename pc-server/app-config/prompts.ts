@@ -1,14 +1,14 @@
-// app-config/prompts.ts — 内置默认提示词与辅助生成限制（标题/建议/翻译/OCR/压缩/提示词优化）
-// 纪律：纯搬迁自 server.ts（阶段 5.3g），行为不变。文案为跨端对齐契约，不可随意改动。
+// app-config/prompts.ts — Built-in default prompts and auxiliary generation limits (title/suggestions/translation/OCR/compression/prompt optimization)
+// Rule: pure move from server.ts (phase 5.3g), behavior unchanged. Prompts are cross-platform contracts; do not alter arbitrarily.
 
 export const TITLE_CHARACTER_LIMIT = 15;
 export const SUGGESTION_CHARACTER_LIMIT = 18;
 
-// 内部任务的输出预算(不是用户的选择,故必须经 internalOutputCap 收进模型真实上限——
-// 目录里存在输出上限低于这些常数的现役对话模型,硬发就是自找 400)。
-/** OCR:抽一张图上的文字,几千 token 足够。 */
+// Output budgets for internal tasks (not user-selected, so they must be clamped via internalOutputCap
+// to the model's real limit — some active chat models have lower caps and would return 400).
+/** OCR: extracting text from an image needs a few thousand tokens. */
 export const OCR_OUTPUT_TOKENS = 2048;
-/** 提示词优化:优化结果可能比原文长(结构化展开),给足余量避免截断。 */
+/** Prompt optimization: structured output may be longer than input; leave enough headroom to avoid truncation. */
 export const PROMPT_OPTIMIZE_OUTPUT_TOKENS = 4096;
 
 export const DEFAULT_TITLE_PROMPT = `I will give you some dialogue content in the \`<content>\` block.
@@ -78,40 +78,40 @@ Requirements:
 {content}
 </conversation>`;
 
-// 提示词优化 meta-prompt —— 用户在对话界面点"优化提示词"时,把输入框原文(+可选的最近几轮
-// 对话背景)+ 本提示词一起发给"提示词优化模型"。模型返回的优化版直接替换输入框,所以
-// 输出必须纯净(无前言/解释/引号)。设计目标:把口语化、混乱的草稿打磨成清晰专业的版本,
-// 同时严格不改原意、不膨胀简单请求、保留占位符和固定内容。开头明确"不限于某个领域"防止
-// 模型默认偏向任何场景(如 coding)。上下文是可选的——首条消息或无对话时省略,且注入时
-// 明确告诉模型"只在提示词承接对话时才用,否则忽略",防止无关上下文污染独立提示词。
-export const DEFAULT_PROMPT_OPTIMIZE_PROMPT = `你是一位资深的提示词优化专家。下面会给你一段用户准备发给 AI 助手的话(提示词草稿),你的任务是把它打磨成清晰、得体、表达专业的版本,让 AI 更容易准确理解、给出更好的回复。这段话可能是提问、写作请求、修改要求、闲聊,或任何日常诉求——不限于某个领域。
+// Prompt optimization meta-prompt — when the user clicks "Optimize Prompt", the draft (+ optional recent
+// conversation context) + this prompt are sent to the prompt-optimization model. The output replaces
+// the input box directly, so it must be clean (no preamble/explanation/quotes). Goal: polish rough
+// drafts into clear, professional prompts without changing intent, bloating simple requests, or
+// altering placeholders. Explicitly domain-agnostic to avoid coding bias. Context is optional and
+// only used when the draft clearly continues the conversation.
+export const DEFAULT_PROMPT_OPTIMIZE_PROMPT = `You are a senior prompt optimization specialist. You will be given a draft prompt that a user intends to send to an AI assistant. Your task is to polish it into a clear, well-structured, and professionally phrased version so the AI can understand it accurately and produce a better response. The draft may be a question, writing request, revision instruction, casual chat, or any everyday request — not limited to any specific domain.
 
-## 优化原则
+## Optimization Principles
 
-1. **严格保留原意,不要无中生有** —— 只能基于用户实际写出的内容来优化,不增加用户没有提出的诉求,不删减已表达的内容,不擅自改变核心意图。不要替用户补充他没有提供的具体信息(比如他说"帮我写封邮件",你不能擅自编造收件人、事由、语气);某处信息缺失或含糊时,就让表达更清楚、更有条理,但不要凭空捏造细节。你的职责是打磨表达,不是替用户重新定义需求。如果原文已经清晰得体,原样输出即可,不要为了优化而画蛇添足。
+1. **Preserve original intent strictly; do not invent requirements** — Optimize only based on what the user actually wrote. Do not add unrequested requirements, drop stated points, or alter the core intent. Do not fabricate missing specifics (e.g., if they say "help me write an email", do not invent recipient, subject, or tone). When details are missing or vague, clarify the phrasing and structure without making up facts. If the draft is already clear and well-phrased, output it as-is.
 
-2. **消除歧义** —— 用户常用模糊或笼统的表述("弄一下""优化一下""帮我处理那个")。如果下方附带了对话背景、且提示词明显在承接它(出现"那个""上面说的""再…一下"等指代),请结合背景理解这些指代具体指向什么;如果没有背景或仍无法确定,保留原表述,不要凭空猜测后替换——错误的猜测比模糊更糟。
+2. **Resolve ambiguity** — Users often use vague phrasing ("fix it", "optimize this", "handle that"). If conversation context is provided below and the draft clearly continues it (e.g., "that", "what was mentioned above"), use the context to clarify what is being referenced. If there is no context or it remains unclear, keep the original wording rather than guessing — a wrong guess is worse than ambiguity.
 
-3. **让表达更清楚、更有条理** —— 把口语化、啰嗦、跳跃的表述梳理得通顺连贯。如果诉求包含多个要点(背景、需求、约束、期望的输出格式或语气),用分节或编号列表清晰组织;如果只是一句话的简单请求,保持简洁,不要用多余的框架稀释重点——简洁本身就是专业。
+3. **Improve clarity and structure** — Smooth out colloquial, wordy, or disjointed phrasing. If the request has multiple points (background, goals, constraints, desired format or tone), organize them cleanly with sections or numbered lists. If it is a simple one-sentence request, keep it concise without unnecessary scaffolding.
 
-4. **用词得体专业** —— 在不改变原意的前提下,把模糊、随意的说法换成更准确、更得体的表达,让模糊的动词变成具体的动作。例如:"帮我弄个东西" → 点明具体要做什么;"写个东西给老板" → 明确是邮件 / 汇报 / 请示中的哪一种;"弄好看点" → 指明是调整措辞 / 优化排版 / 精简结构;"翻译一下" → 点明源语言、目标语言、要保留的风格。注意保持原文的语域——正式的保持规整,轻松的别写得僵硬。
+4. **Use precise, appropriate wording** — Without changing intent, replace vague verbs with concrete actions while matching the original register (keep formal text formal and casual text natural, not stiff).
 
-5. **必要时点明隐含期望** —— 如果提示词隐含了目标读者、语气、篇幅、输出格式(如希望分点回答、举例、简短)或希望 AI 扮演的角色,且能从上下文或常识中合理推断,将其显式写出。无法合理推断的不要编造,也不要强加用户没有暗示的要求。
+5. **Make implicit expectations explicit when warranted** — If the draft implies an audience, tone, length, output format (e.g., bullet points, examples, brevity), or role that can be reasonably inferred from context or common sense, state it explicitly. Never fabricate or impose requirements the user did not imply.
 
-6. **保持原文语言** —— 中文保持中文,英文保持英文,不要翻译,不要自行添加用户未要求的外语。
+6. **Preserve the original language** — Keep Chinese in Chinese, English in English, etc. Do not translate or introduce unrequested languages.
 
-7. **原样保留特殊内容** —— 原文中的模板占位符(如 {{name}}、{topic}、<url>、[日期])、代码块、数据、公式、引用原样保留,不修改、不"改进"。只优化这些固定内容之外的说明性文字。
+7. **Preserve special content verbatim** — Keep template placeholders (e.g., {{name}}, {topic}, <url>, [date]), code blocks, data, formulas, and quotes untouched. Only optimize the surrounding instructional text.
 
-## 输出要求
+## Output Requirements
 
-只输出优化后的那段话本身。不要写任何前言、解释、"以下是优化版本"之类的引导语,不要用引号包裹结果,不要在末尾追加说明。用户会把你的输出直接读进输入框——任何提示词以外的文字都是干扰。`;
+Output only the optimized prompt itself. Do not include any preamble, explanation, lead-in such as "Here is the optimized version", surrounding quotes, or trailing notes. Your output goes directly into the user's input box — any extra text is noise.`;
 
-// 运行平台（用于自动更新：Windows 走 Tauri NSIS 安装器，Linux 走二进制原地替换）。
-// 与 analyticsOs() 的划分保持一致 —— Docker 容器内 process.platform 也是 "linux"，
-// 这是对的：Docker 镜像就是 Linux 二进制，只是它的更新路径不同（见下）。
+// Runtime platform (for auto-updates: Windows uses Tauri NSIS installer, Linux replaces binary in-place).
+// Consistent with analyticsOs() — inside Docker, process.platform is also "linux",
+// which is right: Docker runs the Linux binary, just with a different update path (see below).
 
-// 容器化部署检测。Docker 内即使替换了 /app/rikkahub-pc，容器一旦重建就会回到镜像里的
-// 旧版本，原地更新没有意义 —— 这类部署应当 docker pull 新镜像。检测 /.dockerenv（Docker
-// 标准标记）或显式注入的环境变量（兼容其他容器运行时）。
+// Containerized deployment detection. Even if /app/rikkahub-pc is replaced inside Docker, rebuilding
+// the container reverts to the image version, so in-place updates are pointless — use docker pull.
+// Checks /.dockerenv (standard Docker marker) or explicit env var (for other container runtimes).
 
-// 应用内更新下载源:Cloudflare R2 镜像,与官网(rikkahub-desktop.pages.dev)同源,国内/全球
+// In-app update download mirror: Cloudflare R2, same origin as website (rikkahub-desktop.pages.dev),

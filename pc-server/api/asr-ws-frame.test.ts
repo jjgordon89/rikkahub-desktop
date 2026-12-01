@@ -1,6 +1,6 @@
-// 批次二 R5-6 回归:ASR WebSocket 收到非 JSON 文本帧必须静默丢弃——旧实现裸
-// JSON.parse,恶意/损坏帧直接抛进 uncaughtException 安全网(每帧一条错误中心记录)。
-// 断言:发垃圾帧后连接不断、服务进程照常响应 API。
+// Batch 2 R5-6 regression: ASR WebSocket must silently drop non-JSON text frames — previously bare
+// JSON.parse let malformed frames throw into the uncaughtException safety net (one error-center entry per frame).
+// Assertion: after garbage frames, connection stays open and server still responds to API calls.
 import { waitForServerReady } from "../test-utils/e2e-server";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
@@ -9,8 +9,8 @@ import { join } from "node:path";
 
 const serverEntry = join(import.meta.dir, "..", "server.ts");
 
-describe("ASR WebSocket 恶意帧防护", () => {
-  test("非 JSON 文本帧被静默丢弃,连接与服务均存活", async () => {
+describe("ASR WebSocket malformed frame protection", () => {
+  test("silently drops non-JSON text frames while keeping connection and server alive", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "rkh-ws-frame-"));
     const proc = Bun.spawn(["bun", serverEntry, "--port", "18260", "--no-open"], {
       env: { ...process.env, RIKKAHUB_PC_DATA_DIR: dataDir },
@@ -22,7 +22,7 @@ describe("ASR WebSocket 恶意帧防护", () => {
       const ws = new WebSocket(`ws://127.0.0.1:${port}/api/asr/realtime`);
       await new Promise<void>((resolvePromise, reject) => {
         ws.onopen = () => resolvePromise();
-        ws.onerror = () => reject(new Error("WebSocket 连接失败"));
+        ws.onerror = () => reject(new Error("WebSocket connection failed"));
       });
 
       let closed = false;

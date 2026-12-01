@@ -1,6 +1,5 @@
-// api/router.ts — API 路由调度表（原 server.ts routeApi()，106 个分支已按领域拆至 handlers/）
-// 纪律：调度顺序与拆分前 routeApi 的分支求值顺序一致；跨领域匹配器不相交（exact 路径互斥、
-// regex 带 method 门控），领域内严格保序 → 行为不变。
+// api/router.ts — API route dispatch table (domain handlers split under handlers/).
+// Rule: preserve evaluation order; cross-domain matchers are disjoint.
 
 import { JsonBodyError, error } from "./request";
 import { handleCommandRoutes } from "./handlers/commands";

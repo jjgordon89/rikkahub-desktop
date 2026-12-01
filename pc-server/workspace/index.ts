@@ -1,7 +1,7 @@
-// workspace/index.ts — 工作区实体管理(agent 模式地基)
-// 纪律:本模块只负责工作区的 CRUD、目录生命周期与边界根解析;
-// 工具执行/路径校验/审批在 tools 侧(M1-3/M1-4),不在这里。
-// 存储与会话同库(rikka_hub.db,§5.2),表为 PC 自有,跨端导出永不包含(枚举纪律,§9.1)。
+// workspace/index.ts — Workspace entity management (foundation for agent mode)
+// Rule: handles only workspace CRUD, directory lifecycle, and boundary root resolution;
+// tool execution, path checks, and approvals live in tools (M1-3/M1-4).
+// Stored in rikka_hub.db (§5.2) in PC-only tables, never included in cross-platform export (§9.1).
 
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
@@ -16,11 +16,10 @@ import { reportError } from "../observability/app-errors";
 
 const WORKSPACE_NAME_MAX = 80;
 
-// ----- 表结构(幂等,懒建) -----
+// ----- Schema (idempotent, lazy init) -----
 //
-// 不在 conversations/index.ts 里建表:保持模块单向依赖(workspace→conversations),
-// 会话库不感知工作区。懒建对活库损坏重建路径同样免疫——重建后的新 Database 实例
-// 不在 WeakSet 里,首次访问自动补建。
+// Created here instead of conversations/index.ts to keep one-way dependency (workspace -> conversations).
+// Lazy init also survives live DB rebuilds (new Database instance is absent from the WeakSet).
 
 function ensureWorkspaceSandboxColumns(handle: Database): void {
   try {
@@ -62,11 +61,11 @@ function db(): Database {
   return handle;
 }
 
-// ----- 目录布局 -----
+// ----- Directory layout -----
 //
-// 每个工作区(不分类型)在 workspacesDir/<id>/ 下有宿主目录:tmp/ 放超长 shell 输出
-// 落盘等 PC 侧杂物(folder 型也在这里,不污染用户目录)。managed 型额外有 files/
-// 作为模型可见的边界根。
+// Every workspace has a host dir at workspacesDir/<id>/: tmp/ stores spilled shell output
+// and PC-side scratch (even for folder workspaces, keeping user dirs clean). Managed workspaces
+// also have files/ as the model-visible boundary root.
 
 function hostDir(workspaceId: string): string {
   return join(workspacesDir, workspaceId);
@@ -80,10 +79,10 @@ function managedRoot(workspaceId: string): string {
   return join(hostDir(workspaceId), "files");
 }
 
-// ----- 行映射 -----
+// ----- Row mapping -----
 //
-// managed 型 root 落库为空串、载入时由当前 dataDir 计算——数据目录整体搬迁
-// (RIKKAHUB_PC_DATA_DIR / 便携安装挪盘)后边界根自愈,不留死绝对路径。
+// Managed workspaces store empty root in DB and compute it from current dataDir on load,
+// so relocating dataDir (RIKKAHUB_PC_DATA_DIR / portable install) self-heals without stale paths.
 
 function normalizeType(raw: string): WorkspaceType {
   return raw === "folder" ? "folder" : "managed";
@@ -111,7 +110,7 @@ function rowToWorkspace(row: PcWorkspaceRow): Workspace {
   };
 }
 
-/** 运行时健康状态(计算,不落库):根目录丢失 = missing(对齐安卓 BROKEN,不静默删记录)。 */
+/** Runtime health (computed, not persisted): missing root = missing (aligned with Android BROKEN). */
 export function workspaceStatus(workspace: Workspace): WorkspaceStatus {
   try {
     return statSync(workspace.root).isDirectory() ? "ready" : "missing";
@@ -139,18 +138,15 @@ function sanitizeName(raw: unknown, fallback: string): string {
   return name || fallback;
 }
 
-/** 路径身份比较键:Windows 文件系统大小写不敏感,统一小写参与比较;resolve() 已归一
- *  分隔符与尾部斜杠。不追 symlink/junction 别名——目录别名的越权问题归边界层
- *  (boundary.ts)管,这里只负责"同一路径写法"的身份判定,过度解析反而引入网络盘/
- *  subst 的兼容坑。 */
+/** Path identity key: lowercased on case-insensitive Windows; resolve() normalizes separators
+ *  and trailing slashes. Does not chase symlinks/junctions (boundary.ts handles escape checks). */
 function comparablePath(path: string): string {
   return process.platform === "win32" ? path.toLowerCase() : path;
 }
 
-/** 工作区 ↔ 文件夹 1:1 不变式的查询半边:该目录当前绑定的 folder 型工作区(无则 null)。
- *  会话/信任/权限/宿主目录全挂在工作区实体上,允许同目录重复绑定会造成"平行工作区、
- *  历史互不可见"的割裂(2.0.0 内测反馈)。managed 型 root 由 id 派生且必在 dataDir 内、
- *  与 folder 型准入互斥(validateFolderRoot 拒绝 dataDir 重叠),天然不参与查重。 */
+/** Query half of the 1:1 workspace <-> folder invariant: returns the folder workspace bound to
+ *  this directory (or null). Prevents duplicate parallel workspaces for the same folder.
+ *  Managed roots live inside dataDir and are mutually exclusive with folder roots. */
 export function findWorkspaceByRoot(root: string): Workspace | null {
   const target = comparablePath(root);
   for (const workspace of listWorkspaces()) {
@@ -159,46 +155,44 @@ export function findWorkspaceByRoot(root: string): Workspace | null {
   return null;
 }
 
-/** folder 型根目录准入校验。返回规范化绝对路径,不合法抛错(错误文案直达 UI)。 */
+/** Validate a folder workspace root. Returns normalized absolute path or throws a UI-facing error. */
 export function validateFolderRoot(rawRoot: unknown): string {
   const raw = String(rawRoot ?? "").trim();
-  if (!raw || !isAbsolute(raw)) throw new Error("必须提供绝对路径");
+  if (!raw || !isAbsolute(raw)) throw new Error("Must provide an absolute path");
   const root = resolve(raw);
   let stat;
   try {
     stat = statSync(root);
   } catch {
-    throw new Error("目录不存在或不可访问");
+    throw new Error("Directory does not exist or is not accessible");
   }
-  if (!stat.isDirectory()) throw new Error("路径不是目录");
-  // 文件系统根(C:\ / /)作为边界等于没有边界
-  if (root === resolve(root, "..")) throw new Error("不能以磁盘根目录作为工作区");
-  // 与应用数据目录互斥:工作区含 dataDir 或位于 dataDir 内,模型可改写应用自身状态
+  if (!stat.isDirectory()) throw new Error("Path is not a directory");
+  // Filesystem root (C:\ or /) as boundary is equivalent to no boundary
+  if (root === resolve(root, "..")) throw new Error("Cannot use filesystem root as a workspace");
+  // Mutually exclusive with app dataDir so the model cannot modify app state
   const rootPrefixed = root + sep;
   const dataPrefixed = resolve(dataDir) + sep;
   if (rootPrefixed.startsWith(dataPrefixed) || dataPrefixed.startsWith(rootPrefixed)) {
-    throw new Error("工作区不能与应用数据目录重叠");
+    throw new Error("Workspace cannot overlap with the application data directory");
   }
-  // 操作系统系统目录拒绝(M1 冒烟发现的缺口):这类目录做工作区无正当场景,
-  // 写坏即系统级灾难。只拦"等于或位于系统目录内",不拦包含关系(C:\ 已被盘根规则拦)。
-  // Windows 路径大小写不敏感,比较前统一小写。
+  // Reject OS system directories (equal to or inside a system dir; C:\ is already blocked above).
+  // Lowercased before comparison on case-insensitive Windows.
   for (const sysDir of systemDenyDirs()) {
     if (comparablePath(root) === comparablePath(sysDir) || comparablePath(rootPrefixed).startsWith(comparablePath(sysDir + sep))) {
-      throw new Error("不能以操作系统目录作为工作区");
+      throw new Error("Cannot use an OS system directory as a workspace");
     }
   }
   return root;
 }
 
-/** 新建 managed 工作区的默认名:首个用"默认工作区",此后取最小空号"工作区 N"——
-    避免多个互不相同的工作区顶着同一个名字让人误以为是同一个(G6)。 */
+/** Default name for a new managed workspace: "Default Workspace" first, then lowest unused "Workspace N" (G6). */
 function nextManagedWorkspaceName(): string {
   const names = new Set(
     (db().prepare("SELECT name FROM pc_workspace").all() as { name: string }[]).map((row) => row.name),
   );
-  if (!names.has("默认工作区")) return "默认工作区";
+  if (!names.has("Default Workspace")) return "Default Workspace";
   for (let n = 2; ; n += 1) {
-    const candidate = `工作区 ${n}`;
+    const candidate = `Workspace ${n}`;
     if (!names.has(candidate)) return candidate;
   }
 }
@@ -207,24 +201,22 @@ export function createWorkspace(input: { type: WorkspaceType; name?: unknown; ro
   const now = Date.now();
   const workspaceId = newId();
   let root = "";
-  let trustedAt: number | null = now; // managed 型创建即信任(§3.3)
+  let trustedAt: number | null = now; // managed workspaces are trusted on creation (§3.3)
   if (input.type === "folder") {
     root = validateFolderRoot(input.root);
-    // 工作区 ↔ 文件夹 1:1 不变式(2.0.0 内测反馈):同一目录重复"创建"= 打开既有
-    // 工作区(open-or-create),不再造平行工作区把历史会话藏起来。folder 型创建
-    // 对话框本就不收名字,无"改名"歧义;返回形状与新建一致,前端 onCreated 自然选中。
+    // 1:1 workspace <-> folder invariant: creating on an already-bound directory opens the
+    // existing workspace (open-or-create) instead of creating a parallel one.
     const bound = findWorkspaceByRoot(root);
     if (bound) {
       touchWorkspaceAccess(bound.id);
       return getWorkspace(bound.id) ?? bound;
     }
-    trustedAt = null; // folder 型必须显式过信任门
+    trustedAt = null; // folder workspaces require explicit trust confirmation
   }
-  // 默认档位(权限档位改版):一律"默认权限"(balanced);但记住用户上一次的显式选择——
-  // 上次切到"完全访问"的用户,新建工作区也从"完全访问"起步。folder 型的风险由信任门把守。
-  // state 在启动装载前为 undefined(单测常见),此时按无记忆处理(normalizePreset 回退 balanced)。
+  // Default permission preset: balanced, remembering the user's last explicit choice
+  // (falls back to balanced if state is not yet loaded in unit tests).
   const preset: WorkspacePermissionPreset = normalizePreset(String(state?.settings?.workspaceLastPermissionPreset ?? ""));
-  const fallbackName = input.type === "folder" ? root.split(sep).filter(Boolean).pop() ?? "工作区" : nextManagedWorkspaceName();
+  const fallbackName = input.type === "folder" ? root.split(sep).filter(Boolean).pop() ?? "Workspace" : nextManagedWorkspaceName();
   const name = sanitizeName(input.name, fallbackName);
 
   mkdirSync(workspaceTmpDir(workspaceId), { recursive: true });
@@ -238,10 +230,9 @@ export function createWorkspace(input: { type: WorkspaceType; name?: unknown; ro
   return created;
 }
 
-/** B6-①b:重绑支持。patch.root 仅对 folder 型生效(工作区与项目文件夹解耦:实体保留,
- * 指向的目录可换)。managed 型 root 由 dataDir 派生、不落库,不可改绑。
- * folder 型重绑新目录后重置信任门(trusted_at 置空,待用户重确认)——新目录是新边界,
- * 沿用旧信任等于让模型静默获得一片未授权目录的读写权。 */
+/** B6-1b: rebind support. patch.root applies only to folder workspaces (managed roots are
+ * derived from dataDir). Rebinding to a new directory resets trusted_at so the user must
+ * re-confirm trust for the new boundary. */
 export function updateWorkspace(workspaceId: string, patch: { name?: unknown; permissionPreset?: unknown; root?: unknown; sandboxBackend?: unknown; sandboxImage?: unknown }): Workspace | null {
   const existing = getWorkspace(workspaceId);
   if (!existing) return null;
@@ -250,11 +241,11 @@ export function updateWorkspace(workspaceId: string, patch: { name?: unknown; pe
   if (patch.permissionPreset !== undefined) {
     const raw = String(patch.permissionPreset);
     if (raw !== "confirm_each" && raw !== "balanced" && raw !== "full_access") {
-      throw new Error("无效的权限档位");
+      throw new Error("Invalid permission preset");
     }
     preset = raw;
     if (preset !== existing.permissionPreset && state?.settings) {
-      // 记录"用户上一次的选择"作为后续新建工作区的默认档位(PC-only 设置,节流落盘)。
+      // Remember user's last choice as default preset for new workspaces (PC-only, throttled save).
       state.settings.workspaceLastPermissionPreset = preset;
       scheduleThrottledSaveState();
     }
@@ -262,15 +253,15 @@ export function updateWorkspace(workspaceId: string, patch: { name?: unknown; pe
   let root = existing.type === "folder" ? existing.root : "";
   let trustedAt = existing.trustedAt;
   if (patch.root !== undefined) {
-    if (existing.type !== "folder") throw new Error("仅 folder 型工作区可重新绑定目录");
+    if (existing.type !== "folder") throw new Error("Only folder workspaces can rebind directory");
     const newRoot = validateFolderRoot(patch.root);
-    // 大小写变体视为同目录(comparablePath):不算换绑,信任不重置。
+    // Case-only differences count as the same directory (comparablePath): do not reset trust.
     if (comparablePath(newRoot) !== comparablePath(existing.root)) {
-      // 1:1 不变式的另一半:重绑目标已被其他工作区绑定 → 拒绝(错误文案直达 UI)。
+      // Other half of 1:1 invariant: reject if target directory is already bound to another workspace.
       const bound = findWorkspaceByRoot(newRoot);
-      if (bound && bound.id !== workspaceId) throw new Error(`该文件夹已绑定工作区「${bound.name}」`);
+      if (bound && bound.id !== workspaceId) throw new Error(`Folder is already bound to workspace "${bound.name}"`);
       root = newRoot;
-      trustedAt = null; // 重绑新目录 → 信任门重置,待用户重确认
+      trustedAt = null; // rebound to new directory -> reset trust gate
     }
   }
   db().prepare("UPDATE pc_workspace SET name = ?, permission_preset = ?, root = ?, trusted_at = ?, update_at = ? WHERE id = ?")
@@ -278,7 +269,7 @@ export function updateWorkspace(workspaceId: string, patch: { name?: unknown; pe
   return getWorkspace(workspaceId);
 }
 
-/** 信任门确认(§3.3,folder 型)。managed 型创建即信任,重复调用幂等。 */
+/** Confirm trust gate (§3.3, folder workspaces). Managed workspaces are trusted on creation; idempotent. */
 export function trustWorkspace(workspaceId: string): Workspace | null {
   const existing = getWorkspace(workspaceId);
   if (!existing) return null;
@@ -294,18 +285,14 @@ export function touchWorkspaceAccess(workspaceId: string): void {
 }
 
 /**
- * 删除工作区:managed 删托管宿主目录(含 files/),folder 只删 tmp 宿主目录、用户
- * 真实目录一个字节不动(§5.2)。归属会话解绑为对话模式(workspaceId 置空,无数据
- * 丢失;是否连会话一起删由 M2 的 UI 决策,后端保守)。
+ * Delete workspace: managed deletes host dir (including files/); folder deletes only tmp/,
+ * never touching the user's real directory (§5.2). Bound conversations are unbound to chat mode.
  *
- * 解绑必须走 working set 权威实例(getConversation→改字段→persistConversation),
- * 不能只 UPDATE 库行——活跃实例内存里还留着旧 workspaceId,后续任何 flush 会把
- * 库行覆盖回去(安卓 moveConversationToFolder 同款教训)。
+ * Unbinding goes through the working-set instance (getConversation -> mutate -> persistConversation)
+ * so in-memory instances don't overwrite the DB on later flush.
  *
- * B5-① 原子性:无法包成一个 DB 事务(persistConversation 自带事务,SQLite 不支持
- * 嵌套;且必须走内存实例)。改为"逐个解绑 + 任一失败即时中止"——某个会话解绑失败
- * 立即停手、如实上报已解绑计数、不删工作区记录。残留绑定幂等,用户重试即可续解,
- * 优于"工作区已删但部分会话仍绑着已删 id"的孤儿态。
+ * B5-1 atomicity: unbind one by one and abort immediately on failure without deleting the workspace
+ * record, reporting how many were unbound so retrying is idempotent.
  */
 export function deleteWorkspace(workspaceId: string): boolean {
   const existing = getWorkspace(workspaceId);
@@ -317,7 +304,7 @@ export function deleteWorkspace(workspaceId: string): boolean {
   for (const convId of boundIds) {
     const conversation = getConversation(convId);
     if (!conversation) {
-      // 会话行在 SELECT 与解绑之间被并发删除:无需解绑,跳过计入已处理。
+      // Conversation was concurrently deleted between SELECT and unbind: skip and count as handled.
       unbound += 1;
       continue;
     }
@@ -330,7 +317,7 @@ export function deleteWorkspace(workspaceId: string): boolean {
       reportError(
         "workspace",
         "warn",
-        `删除工作区失败:解绑会话 ${convId} 时出错(已解绑 ${unbound}/${boundIds.length} 个,工作区未删除,可重试)`,
+        `Failed to delete workspace: error unbinding conversation ${convId} (${unbound}/${boundIds.length} unbound, workspace not deleted, safe to retry)`,
         err,
         "workspace_delete_unbind_failed",
         { workspaceId, failedConversationId: convId, unbound, total: boundIds.length },
@@ -342,15 +329,15 @@ export function deleteWorkspace(workspaceId: string): boolean {
 
   db().prepare("DELETE FROM pc_workspace WHERE id = ?").run(workspaceId);
 
-  // 目录清理尽力而为:失败(文件占用/权限)只上报不回滚——记录已删,残留目录无引用,
-  // 下次同 id 不会再出现(id 是 UUID)
+  // Best-effort directory cleanup: report errors without rolling back (record is already deleted,
+  // and UUID won't collide).
   const dir = hostDir(workspaceId);
-  // 防御性断言:被删目录必须在托管宿主目录之下,绝不触碰 folder 型的用户真实目录
+  // Defensive assertion: deleted dir must be under managed host root, never a folder workspace's user dir
   if (resolve(dir).startsWith(resolve(workspacesDir) + sep) && existsSync(dir)) {
     try {
       rmSync(dir, { recursive: true, force: true });
     } catch (err) {
-      reportError("workspace", "warn", `工作区目录清理失败(记录已删除,残留目录可手动清理):${dir}`, err, "workspace_dir_cleanup_failed");
+      reportError("workspace", "warn", `Failed to clean up workspace directory (record deleted, leftover dir can be removed manually): ${dir}`, err, "workspace_dir_cleanup_failed");
     }
   }
   return true;

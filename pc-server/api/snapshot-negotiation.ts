@@ -1,22 +1,22 @@
-// api/snapshot-negotiation.ts — 会话快照协商令牌(专题2 I-1,纯函数,单测覆盖)
+// api/snapshot-negotiation.ts — Conversation snapshot negotiation token (Topic 2 I-1, pure functions, unit-tested)
 //
-// 问题:会话 SSE 每次连接(切换会话、重连)首帧无条件推全量快照;大会话(10MB 级)
-// 在"切走再切回"这类内容根本没变的场景里也要整体序列化 + 传输 + 解析 + 整树替换。
+// Problem: every conversation SSE connect (switch/reconnect) unconditionally pushes a full snapshot; large conversations (10MB+)
+// end up re-serializing, transferring, parsing, and replacing the whole tree even when switching away and back with no changes.
 //
-// 解法:服务端在每个 snapshot 帧携带不透明协商令牌;客户端重开流时把缓存快照对应的
-// 令牌原样带上(?token=),服务端比对当前令牌——一致则首帧只发轻量 snapshot_meta
-// (客户端继续用缓存),不一致则照常发全量快照。客户端不解释令牌内容。
+// Solution: server attaches an opaque negotiation token to each snapshot frame; on reconnect, client sends its cached
+// token (?token=); if it matches the current token, server sends only a lightweight snapshot_meta frame
+// (client reuses cache), otherwise sends a full snapshot. Client never interprets the token.
 //
-// 令牌 = `${updateAt}:${结构指纹}`。updateAt 是主判据(任何内容变更都会 bump);
-// 结构指纹(FNV-1a 遍历节点/消息/各 part 文本长度等,O(结构) 与文本长度无关)封堵
-// 同毫秒两次变更导致 updateAt 相同而内容不同的碰撞窗口。指纹覆盖不到的极端碰撞
-// (同毫秒 + 等长原位改写)概率趋零,且任何后续变更即自愈——数据本身永远无风险,
-// 代价上限是一次陈旧视图。
+// Token = `${updateAt}:${structuralFingerprint}`. updateAt is the primary criterion (bumped on any content change);
+// structural fingerprint (FNV-1a over nodes/messages/part lengths, O(structure) independent of text size) closes
+// the same-millisecond collision window where updateAt matches despite different content. Extreme collisions beyond that
+// (same ms + equal-length in-place edit) have near-zero probability and self-heal on any subsequent change — data is never at risk,
+// worst case is a single stale view.
 
 import type { Conversation } from "../foundation/types";
 import { queueSnapshotFor } from "../conversations/message-queue";
 
-/** FNV-1a 32 位,增量喂入字符串。 */
+/** FNV-1a 32-bit, incrementally fed with strings. */
 function fnv1a(hash: number, text: string): number {
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);
@@ -46,8 +46,8 @@ export function conversationNegotiationToken(conversation: Conversation): string
       }
     }
   }
-  // 消息发送队列(内存态)不计入内容戳,但它的变化(入队/派发/暂停)必须让缓存令牌失效——
-  // 否则切走再切回时 snapshot_meta 协商命中缓存,队列面板拿到陈旧快照。把队列签名并进令牌。
+  // In-memory message send queue is not part of the content stamp, but queue changes (enqueue/dispatch/pause) must invalidate the cache token —
+  // otherwise switching away and back would hit snapshot_meta cache and leave the queue panel stale. Fold queue signature into the token.
   const queue = queueSnapshotFor(conversation.id);
   h = fnv1a(h, queue ? `${queue.items.length}|${queue.held ?? "-"}|${queue.items.map((i) => i.id).join(",")}` : "∅");
   return `${conversation.updateAt}:${h.toString(36)}`;

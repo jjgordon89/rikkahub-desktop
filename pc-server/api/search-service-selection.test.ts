@@ -1,6 +1,5 @@
-// api/search-service-selection.test.ts — 设置页对搜索服务的增删不劫持「对话正在用的搜索服务」。
-// 当前服务只由主界面搜索选择器(settings/search/service)切换;新建只追加,删除时当前服务
-// 仍在则跟着它走(下标随删除前移),删的正是它才换到补位项。
+// api/search-service-selection.test.ts — Adding/deleting search services in Settings must not
+// hijack the active conversation search service; deleting shifts index or falls back to replacement.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,22 +31,22 @@ beforeEach(() => {
   } as unknown as State);
 });
 
-describe("搜索服务增删与全局当前服务", () => {
-  test("新建服务不改当前服务", async () => {
+describe("search service CRUD and active selection", () => {
+  test("creating a service does not change active service", async () => {
     const res = await call("POST", "settings/search/service/detail", { id: "e", type: "exa", name: "e" });
     expect(res?.status).toBe(200);
     expect(state.settings.searchServices).toHaveLength(5);
     expect(state.settings.searchServiceSelected).toBe(2);
   });
 
-  test("删除当前服务之前的项,当前服务仍是同一个", async () => {
+  test("deleting an item before the active service keeps the same active service", async () => {
     const res = await call("DELETE", "settings/search/service/a");
     expect(res?.status).toBe(200);
     const current = state.settings.searchServices[state.settings.searchServiceSelected] as { id: string };
     expect(current.id).toBe("c");
   });
 
-  test("删除当前服务,落到补位项", async () => {
+  test("deleting the active service falls back to replacement", async () => {
     await call("DELETE", "settings/search/service/c");
     const current = state.settings.searchServices[state.settings.searchServiceSelected] as { id: string };
     expect(current.id).toBe("d");
