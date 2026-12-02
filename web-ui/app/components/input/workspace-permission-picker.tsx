@@ -13,6 +13,7 @@ import {
 import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import api from "~/services/api";
+import { confirmDialog } from "~/stores/confirm-store";
 import { usePaneContainer } from "~/components/workspace/pane-container-context";
 import { CHAT_CONTAINER } from "~/stores/container-tabs-store";
 import { useWorkspaceStore } from "~/stores/workspace-store";
@@ -21,7 +22,7 @@ import type { WorkspaceDto } from "~/types";
 // Workspace permission level picker (persisted per workspace via PATCH workspaces/:id):
 // - confirm_each: require approval for write/edit/bash (read auto-approved)
 // - balanced (default): in-workspace writes auto-approved; dangerous commands & external writes require approval
-// - full_access: all operations auto-approved without path restrictions
+// - full_access: all operations auto-approved without path restrictions (requires explicit confirm dialog)
 
 type Preset = WorkspaceDto["permissionPreset"];
 
@@ -49,10 +50,22 @@ export function WorkspacePermissionPicker({ className }: { className?: string })
 
   const applyPreset = async (preset: Preset) => {
     if (preset === workspace.permissionPreset || saving) return;
+    if (preset === "full_access") {
+      const ok = await confirmDialog({
+        title: t("workspace_permission.full_access_confirm_title"),
+        description: t("workspace_permission.full_access_confirm_body"),
+        confirmLabel: t("workspace_permission.full_access_confirm_action"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
     setSaving(true);
     try {
       await api.patch<{ workspace: WorkspaceDto }>(`workspaces/${workspace.id}`, { permissionPreset: preset });
       await refresh();
+      if (preset === "full_access") {
+        toast.warning(t("workspace_permission.full_access_enabled_toast"));
+      }
     } catch (err) {
       toast.error(extractErrorMessage(err, t("workspace_permission.save_failed")));
     } finally {

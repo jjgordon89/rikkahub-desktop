@@ -8,6 +8,8 @@ import { jsonBody, textBody } from "../model-providers";
 import { addLog } from "../api/logs";
 import { resolveSearchDepth } from "./service-depth";
 import { requireServiceEndpoint } from "./service-endpoints";
+import { runCustomJsFunction } from "./custom-js";
+import { assertPublicHttpUrl } from "./ssrf";
 
 export function buildSearchContext() {
   if (!state.settings.enableWebSearch) return "";
@@ -62,53 +64,6 @@ async function parseJsonResponse(response: Response) {
   } catch {
     return { text, raw: { text } };
   }
-}
-
-async function customJsHttpRequest(
-  url: string,
-  method = "GET",
-  headersValue: unknown = {},
-  bodyValue: unknown = null,
-) {
-  const headers = isRecord(headersValue) ? Object.fromEntries(Object.entries(headersValue).map(([key, value]) => [key, String(value)])) : {};
-  const body = bodyValue == null || String(method).toUpperCase() === "GET" || String(method).toUpperCase() === "HEAD"
-    ? undefined
-    : (typeof bodyValue === "string" ? bodyValue : JSON.stringify(bodyValue));
-  const response = await fetchWithTimeout(url, {
-    method: String(method || "GET").toUpperCase(),
-    headers,
-    body,
-  });
-  const text = await response.text();
-  return {
-    status: response.status,
-    ok: response.ok,
-    statusText: response.statusText,
-    url: response.url,
-    body: text,
-  };
-}
-
-async function runCustomJsFunction(script: string, invocation: string, args: JsonValue[]) {
-  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const userFetch = async (targetUrl: string, options: Record<string, JsonValue> = {}) => {
-    const response = await customJsHttpRequest(
-      targetUrl,
-      String(options.method ?? "GET"),
-      options.headers,
-      options.body,
-    );
-    return {
-      status: response.status,
-      ok: response.ok,
-      statusText: response.statusText,
-      url: response.url,
-      text: async () => response.body,
-      json: async () => JSON.parse(response.body),
-    };
-  };
-  const fn = new AsyncFunction("fetch", "args", `"use strict";\n${script}\nconst result = ${invocation}.apply(null, args);\nreturn await result;`);
-  return await fn(userFetch, args);
 }
 
 // === Search service multi-key failover (PC-only) ===
@@ -929,6 +884,10 @@ export async function runScrapeWeb(params: Record<string, JsonValue>) {
   const started = Date.now();
   const target = String(params.url ?? "").trim();
   if (!target || !/^https?:\/\//i.test(target)) throw new Error("scrape_web requires an http(s) url");
+  // Enforce SSRF denylist for every scrape entry URL (direct fetch and custom_js scrape args).
+  // Third-party providers (exa/ollama/tinyfish) still receive the URL server-side; blocking here
+  // prevents prompt-injected private targets from being requested at all.
+  await assertPublicHttpUrl(target);
   const service = selectedSearchService();
   const type = String(service.type ?? "bing_local").toLowerCase();
   if (type === "custom_js" && String(service.scrapeScript ?? "").trim()) {
@@ -1067,7 +1026,40 @@ export async function runScrapeWeb(params: Record<string, JsonValue>) {
     });
   }
   const requestHeaders = { "User-Agent": "Mozilla/5.0 RikkaHubPC/1.0" };
-  const response = await fetchWithTimeout(target, { headers: requestHeaders });
+  // redirect:manual — do not auto-follow into private/link-local targets after the pre-check.
+  const response = await fetchWithTimeout(target, { headers: requestHeaders, redirect: "manual" });
+  if (response.status >= 300 && response.status < 400) {
+    const location = response.headers.get("location");
+    if (!location) throw new Error(`scrape_web received redirect ${response.status} without Location`);
+    const next = new URL(location, target).href;
+    await assertPublicHttpUrl(next);
+    const redirected = await fetchWithTimeout(next, { headers: requestHeaders, redirect: "manual" });
+    const redirectedText = await redirected.text();
+    addLog({
+      providerId: "scrape_web",
+      providerName: "Scrape Web",
+      url: next,
+      ok: redirected.ok,
+      status: redirected.status,
+      kind: "tool:scrape_web",
+      toolName: "scrape_web",
+      durationMs: Date.now() - started,
+      method: "GET",
+      requestHeaders,
+      responseHeaders: Object.fromEntries(redirected.headers.entries()),
+      requestBody: jsonBody({ url: target, redirectedTo: next }),
+      responseBody: textBody(stripHtml(redirectedText)),
+      error: redirected.ok ? undefined : textBody(redirectedText),
+    });
+    if (!redirected.ok) throw new Error(`${redirected.status}: ${redirectedText.slice(0, 300)}`);
+    if (redirected.status >= 300 && redirected.status < 400) {
+      throw new Error("scrape_web refused to follow more than one redirect hop");
+    }
+    return {
+      url: next,
+      text: stripHtml(redirectedText).slice(0, 12000),
+    };
+  }
   const text = await response.text();
   addLog({
     providerId: "scrape_web",

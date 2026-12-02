@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import {
   findDangerousCommandReason,
+  FULL_ACCESS_SECURITY_WARNING,
   isWorkspaceToolName,
   lexicalWorkspaceCwd,
   workspaceCallApprovalReason,
@@ -48,6 +49,11 @@ describe("final decision (with full args, 3 presets)", () => {
   test("full_access: auto-approves everything including dangerous commands and out-of-bounds", () => {
     expect(workspaceCallApprovalReason("bash", "full_access", { command: "rm -rf /" }, CTX)).toBeNull();
     expect(workspaceCallApprovalReason("write", "full_access", { path: "/outside/x.txt" }, CTX)).toBeNull();
+  });
+
+  test("full_access security warning copy is unmistakable", () => {
+    expect(FULL_ACCESS_SECURITY_WARNING).toContain("unrestricted host access");
+    expect(FULL_ACCESS_SECURITY_WARNING.toLowerCase()).toContain("destructive");
   });
 
   test("balanced bash: requires approval with reason for dangerous commands, auto for normal", () => {

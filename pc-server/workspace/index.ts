@@ -8,6 +8,7 @@ import { isAbsolute, join, resolve, sep } from "node:path";
 import type { Database } from "bun:sqlite";
 import { dataDir, workspacesDir } from "../foundation/paths";
 import { systemDenyDirs } from "./boundary";
+import { FULL_ACCESS_SECURITY_WARNING } from "./approval";
 import type { PcWorkspaceRow, Workspace, WorkspacePermissionPreset, WorkspaceStatus, WorkspaceType } from "../foundation/types";
 import { id as newId } from "../foundation/utils";
 import { getConversation, getConversationsDb, persistConversation } from "../conversations";
@@ -244,10 +245,15 @@ export function updateWorkspace(workspaceId: string, patch: { name?: unknown; pe
       throw new Error("Invalid permission preset");
     }
     preset = raw;
-    if (preset !== existing.permissionPreset && state?.settings) {
-      // Remember user's last choice as default preset for new workspaces (PC-only, throttled save).
-      state.settings.workspaceLastPermissionPreset = preset;
-      scheduleThrottledSaveState();
+    if (preset !== existing.permissionPreset) {
+      if (preset === "full_access") {
+        console.warn(`[security] workspace ${workspaceId}: ${FULL_ACCESS_SECURITY_WARNING}`);
+      }
+      if (state?.settings) {
+        // Remember user's last choice as default preset for new workspaces (PC-only, throttled save).
+        state.settings.workspaceLastPermissionPreset = preset;
+        scheduleThrottledSaveState();
+      }
     }
   }
   let root = existing.type === "folder" ? existing.root : "";

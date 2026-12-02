@@ -1,10 +1,15 @@
 // workspace/approval.ts — Workspace approval matrix and dangerous command detection (pure functions)
-// Presets: confirm_each (approve write/edit/bash), balanced (approve outside-root write/edit & dangerous bash), full_access (auto-approve all).
+// Presets: confirm_each (approve write/edit/bash), balanced (approve outside-root write/edit & dangerous bash),
+// full_access (auto-approve all — host compromise by design; UI must confirm before enabling).
 // Two-phase approval: arg-free lower bound on card creation, final arg-aware check in pre-scan (monotonic: auto -> pending only).
 
 import { isAbsolute, resolve, sep } from "node:path";
 import type { JsonValue, WorkspacePermissionPreset } from "../foundation/types";
 import { resolveToCwd } from "./tools/path-utils";
+
+/** Operator-facing warning when enabling full_access (logged by workspace update + shown in UI). */
+export const FULL_ACCESS_SECURITY_WARNING =
+  "Full access auto-approves every workspace tool, including destructive shell commands and writes outside the workspace root. Treat this as unrestricted host access for the model and any prompt-injected content.";
 
 export const WORKSPACE_TOOL_NAMES = ["read", "write", "edit", "bash", "grep", "find", "ls"] as const;
 

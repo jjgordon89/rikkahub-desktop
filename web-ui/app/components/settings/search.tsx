@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "~
 import { Textarea } from "~/components/ui/textarea";
 import { useAutosaveDraft } from "~/hooks/use-autosave-draft";
 import { AutosaveStatusRow } from "~/components/settings/autosave-status";
+import { extractErrorMessage } from "~/lib/error";
 import { cn } from "~/lib/utils";
 import { copyItemName } from "~/lib/copy-name";
 import { createId } from "~/lib/id";
@@ -44,6 +45,7 @@ import {
   SettingsListRow,
   SettingsSplit,
   SettingsStack,
+  SettingsSwitchRow,
   textValue,
 } from "~/components/settings/shared";
 
@@ -278,6 +280,29 @@ export function SearchSection({
   const fieldId = React.useId();
   // Advanced settings open state: persists across service switches, resets on page unmount.
   const [advancedOpen, setAdvancedOpen] = React.useState(false);
+  const [customJsSaving, setCustomJsSaving] = React.useState(false);
+
+  const setCustomJsExecution = async (enabled: boolean) => {
+    if (enabled === Boolean(settings.enableCustomJsExecution) || customJsSaving) return;
+    if (enabled) {
+      const ok = await confirmDialog({
+        title: t("settings:search.custom_js_execution_confirm_title"),
+        description: t("settings:search.custom_js_execution_confirm_body"),
+        confirmLabel: t("settings:search.custom_js_execution_confirm_action"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setCustomJsSaving(true);
+    try {
+      await api.post<{ status: string; enabled: boolean }>("settings/search/custom-js-execution", { enabled });
+      patchSettingsLocal({ enableCustomJsExecution: enabled });
+    } catch (err) {
+      toast.error(extractErrorMessage(err, t("settings:search.custom_js_execution_failed")));
+    } finally {
+      setCustomJsSaving(false);
+    }
+  };
 
   // Debounced autosave via shared hook (preserves keystrokes during in-flight saves).
   const autosave = useAutosaveDraft(
@@ -534,6 +559,15 @@ export function SearchSection({
         scroll
         list={
           <div className="space-y-1">
+          <div className="mb-3 rounded-md border border-border/60 bg-muted/20 px-3 py-2">
+            <SettingsSwitchRow
+              label={t("settings:search.custom_js_execution")}
+              description={t("settings:search.custom_js_execution_hint")}
+              checked={Boolean(settings.enableCustomJsExecution)}
+              disabled={customJsSaving}
+              onCheckedChange={(checked) => void setCustomJsExecution(checked)}
+            />
+          </div>
           <SettingsListAddButton label={t("settings:search.add")} onClick={addService} />
           {settings.searchServices.map((service, index) => (
             <SettingsListRow

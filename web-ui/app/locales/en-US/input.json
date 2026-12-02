@@ -195,7 +195,11 @@
     "balanced": "Default permissions",
     "balanced_hint": "Only ask for potentially unsafe actions",
     "full_access": "Full access",
-    "full_access_hint": "Unrestricted access to files on this computer",
+    "full_access_hint": "Danger: auto-approves all tools, including destructive shell and writes anywhere on this computer",
+    "full_access_confirm_title": "Enable full access?",
+    "full_access_confirm_body": "Full access auto-approves every workspace tool — including destructive shell commands and writes outside the workspace. Treat this as unrestricted host access for the model and any prompt-injected content. Only continue if you trust this session.",
+    "full_access_confirm_action": "Enable full access",
+    "full_access_enabled_toast": "Full access enabled — tools run without approval on this workspace",
     "save_failed": "Failed to save permission preset"
   },
   "integrations": {

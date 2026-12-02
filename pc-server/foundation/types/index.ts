@@ -318,7 +318,8 @@ export type WorkspaceType = "managed" | "folder";
 
 /** Approval level: read is always auto-approved; confirm_each = approve all write/edit/bash;
  *  balanced = auto-approve in-workspace writes, approve bash; full_access = auto-approve all
- *  (including skipping static dangerous-command blocks; size gate and reserved device names still apply). */
+ *  (including skipping static dangerous-command blocks; size gate and reserved device names still apply).
+ *  full_access is host compromise by design — UI requires an explicit confirm dialog before enabling. */
 export type WorkspacePermissionPreset = "confirm_each" | "balanced" | "full_access";
 
 /** Runtime health (computed, not persisted): missing = root directory gone (aligned with Android BROKEN). */

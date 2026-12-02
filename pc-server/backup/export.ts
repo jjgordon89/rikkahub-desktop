@@ -216,6 +216,8 @@ export function rewriteAvatarsInSettings(settings: any, mapping: Record<string, 
     // shellPath is a machine-specific bash path, meaningless across machines/APP; carrying it over would
     // break bash on the target (getShellConfig throws on missing customShellPath), so strip it for auto-detection.
     delete copy.shellPath;
+    // PC-only security opt-in for custom_js execution (subprocess gate); Android has its own runtime.
+    delete copy.enableCustomJsExecution;
     // Topic 3 S-1 (see filterSearchServicesForAndroid): filter PC-only search services and fix selected index;
     // if all are filtered out, delete the key so Android uses its default (avoiding empty-list out-of-bounds).
     if (Array.isArray(copy.searchServices)) {

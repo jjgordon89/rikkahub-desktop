@@ -654,6 +654,12 @@
     "preset_ok": "Preset available",
     "passed": "Passed the test",
     "not_passed": "Did not pass the test",
+    "custom_js_execution": "Allow Custom JS execution",
+    "custom_js_execution_hint": "Off by default. When on, Custom JS search/scrape scripts run in a short-lived subprocess with a timeout. This is not a full OS sandbox — only enable for scripts you trust.",
+    "custom_js_execution_confirm_title": "Enable Custom JS execution?",
+    "custom_js_execution_confirm_body": "Custom JS scripts can fetch URLs and run arbitrary JavaScript in a subprocess. Enable only for scripts you wrote or fully trust. Residual risk: the worker can still touch the host filesystem if a script tries.",
+    "custom_js_execution_confirm_action": "Enable Custom JS",
+    "custom_js_execution_failed": "Failed to update Custom JS execution setting",
     "field": {
       "custom": "Custom",
       "engines": "Engines",

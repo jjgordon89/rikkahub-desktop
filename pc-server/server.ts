@@ -27,6 +27,7 @@ import { installProcessSafetyNet, reportError } from "./observability/app-errors
 import { bootCleanExit, bootMilestone, bootNote, bootTraceStartup, readPreviousCrashLog } from "./observability/boot-trace";
 import { killTrackedDetachedChildren } from "./workspace/tools/shell";
 import { maybeRunExtractionWorker } from "./files/extraction";
+import { maybeRunCustomJsWorker } from "./search/custom-js";
 
 // Audit 4-2: install process-level exception handlers earliest to catch all startup/runtime
 // timer and unhandled Promise errors (SIGINT/SIGTERM graceful shutdown is registered at EOF).
@@ -35,6 +36,12 @@ installProcessSafetyNet();
 // Topic 4: document extraction worker branch — when spawned with RIKKAHUB_EXTRACT_WORKER=1,
 // perform a single extraction and exit before acquiring dataDir lock or binding ports.
 if (await maybeRunExtractionWorker()) {
+  process.exit(process.exitCode ?? 0);
+}
+
+// Custom JS search/scrape worker — RIKKAHUB_CUSTOM_JS_WORKER=1; isolate AsyncFunction from the
+// main server process (opt-in via settings.enableCustomJsExecution).
+if (await maybeRunCustomJsWorker()) {
   process.exit(process.exitCode ?? 0);
 }
 

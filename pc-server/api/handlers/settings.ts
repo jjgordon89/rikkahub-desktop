@@ -668,6 +668,18 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     updateSettings({ ...state.settings, enableWebSearch: body.enabled });
     return json({ status: "ok" });
   }
+  if (path === "settings/search/custom-js-execution" && request.method === "POST") {
+    const body = await readJson<{ enabled: boolean }>(request);
+    const enabled = body.enabled === true;
+    if (enabled) {
+      console.warn(
+        "[security] Custom JS execution ENABLED — scripts run in a subprocess with timeout; " +
+          "this is not a full OS sandbox. Only enable for scripts you trust.",
+      );
+    }
+    updateSettings({ ...state.settings, enableCustomJsExecution: enabled });
+    return json({ status: "ok", enabled });
+  }
   if (path === "settings/search/service" && request.method === "POST") {
     const body = await readJson<{ index: number }>(request);
     updateSettings({ ...state.settings, searchServiceSelected: body.index });
