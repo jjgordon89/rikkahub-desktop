@@ -130,18 +130,18 @@ export function AboutSection() {
     {
       key: "github",
       label: "GitHub",
-      value: "https://github.com/pyth0nkod3r/rikkahub-desktop",
+      value: "https://github.com/jjgordon89/rikkahub-desktop",
       icon: Github,
-      onClick: () => void openExternal("https://github.com/pyth0nkod3r/rikkahub-desktop/"),
+      onClick: () => void openExternal("https://github.com/jjgordon89/rikkahub-desktop/"),
       action: undefined,
     },
     {
       key: "license",
       label: t("settings:about.license"),
-      value: "https://github.com/pyth0nkod3r/rikkahub-desktop/blob/main/LICENSE",
+      value: "https://github.com/jjgordon89/rikkahub-desktop/blob/main/LICENSE",
       icon: FileClock,
       onClick: () =>
-        void openExternal("https://github.com/pyth0nkod3r/rikkahub-desktop/blob/main/LICENSE"),
+        void openExternal("https://github.com/jjgordon89/rikkahub-desktop/blob/main/LICENSE"),
       action: undefined,
     },
   ];
@@ -149,8 +149,8 @@ export function AboutSection() {
     <>
       <SettingsStack>
         <div className="flex flex-col items-center gap-3 py-4 text-center">
-          <img src="/app-icon.png" alt="Rikkahub AgentX" className="size-24 rounded-full shadow-sm" />
-          <div className="text-2xl font-semibold tracking-normal">Rikkahub AgentX</div>
+          <img src="/app-icon.png" alt="Rikkahub Desktop" className="size-24 rounded-full shadow-sm" />
+          <div className="text-2xl font-semibold tracking-normal">Rikkahub Desktop</div>
         </div>
         <SettingsRows>
           {aboutRows.map((row) => {

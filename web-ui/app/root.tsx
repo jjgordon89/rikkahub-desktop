@@ -381,7 +381,7 @@ export function HydrateFallback() {
         {/* viewBox cropped to ink bounds (getBBox x237 y89 w660 h956 + 10px stroke margin)
             so SVG box matches visible bounds for reliable flex/text alignment */}
         <Logo aria-hidden viewBox="227 79 680 976" />
-        <span>Rikkahub AgentX</span>
+        <span>Rikkahub Desktop</span>
       </div>
       <div className="sp-dots">
         {[0, 1, 2].map((i) => (

@@ -28,7 +28,10 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
   // when that happens we fall back to scraping the public `github.com/<repo>/releases/latest`
   // redirect, which doesn't hit the API and isn't rate-limited.
   if (path === "update/check" && request.method === "GET") {
-    const repo = "pyth0nkod3r/rikkahub-desktop";
+    // In-app updates follow this Project repo. Until jjgordon89 publishes GitHub
+    // Releases, check returns no newer build (prefer that over pointing at a
+    // different fork's binaries). Upstream yuh-G still hosts community installers.
+    const repo = "jjgordon89/rikkahub-desktop";
 
     // Pick release asset for current platform. Naming conventions:
     //   Windows: Rikkahub_<tag>_x64-setup.exe   (NSIS installer, includes exe+web-ui+icons)

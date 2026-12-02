@@ -302,9 +302,9 @@ fn wait_for_sidecar_startup(
 /// exhaustion, instance lock, or migration failure); fall back to a generic message otherwise.
 fn startup_failure_message(fatal_message: &Mutex<Option<String>>) -> String {
     if let Some(message) = fatal_message.lock().unwrap().clone() {
-        return format!("Rikkahub AgentX failed to start:\n\n{message}");
+        return format!("Rikkahub Desktop failed to start:\n\n{message}");
     }
-    "Rikkahub AgentX failed to start: the backend process exited unexpectedly.\n\n\
+    "Rikkahub Desktop failed to start: the backend process exited unexpectedly.\n\n\
      Please restart and try again. Diagnostic logs are in pc-data/logs/server.log under the install directory."
         .to_string()
 }
@@ -532,14 +532,14 @@ fn tray_strings() -> TrayStrings {
     if is_zh {
         TrayStrings {
             show: "Show window",
-            quit: "Quit Rikkahub AgentX",
-            tooltip: "Rikkahub AgentX",
+            quit: "Quit Rikkahub Desktop",
+            tooltip: "Rikkahub Desktop",
         }
     } else {
         TrayStrings {
             show: "Show window",
-            quit: "Quit Rikkahub AgentX",
-            tooltip: "Rikkahub AgentX",
+            quit: "Quit Rikkahub Desktop",
+            tooltip: "Rikkahub Desktop",
         }
     }
 }
@@ -700,7 +700,7 @@ fn show_startup_error(app: &AppHandle, message: &str) {
     app.dialog()
         .message(message)
         .kind(MessageDialogKind::Error)
-        .title("Rikkahub AgentX Failed to Start")
+        .title("Rikkahub Desktop Failed to Start")
         .blocking_show();
 }
 
@@ -774,7 +774,7 @@ pub fn run() {
                     (port_rx, dead, fatal)
                 }
                 Err(err) => {
-                    show_startup_error(&handle, &format!("Rikkahub AgentX backend failed to start:\n\n{err}"));
+                    show_startup_error(&handle, &format!("Rikkahub Desktop backend failed to start:\n\n{err}"));
                     handle.exit(1);
                     return Ok(());
                 }

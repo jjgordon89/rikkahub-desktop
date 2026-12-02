@@ -257,11 +257,18 @@ export function handleWebAuthStatus(): Response {
   });
 }
 
-/** Startup warning when bound to a non-loopback address without an access password. */
-export function warnIfExposedWithoutAuth(bindHostname: string): void {
+/**
+ * Fail closed when the listen address is reachable beyond loopback and no web
+ * access password is configured. Desktop defaults (127.0.0.1 / localhost) stay
+ * open; Docker / `--host 0.0.0.0` / LAN binds require `--password`,
+ * `RIKKAHUB_PASSWORD`, or a Settings web password before startup continues.
+ */
+export function assertExposedBindRequiresAuth(bindHostname: string): void {
   if (isLoopbackHostname(bindHostname) || webAuthEnabled()) return;
-  console.warn(
-    "[security] Server is bound to " + bindHostname + " with no access password: any device on the network can read all conversations and API keys. " +
-    "Set a password in Settings -> Data Management -> Web Server, or pass --password <password> / RIKKAHUB_PASSWORD.",
+  throw new Error(
+    "Server is bound to " + bindHostname + " with no access password: refusing to start. " +
+    "Any device on the network could read conversations and API keys. " +
+    "Set a password in Settings -> Data Management -> Web Server, or pass --password <password> / RIKKAHUB_PASSWORD, " +
+    "or bind to 127.0.0.1 (desktop default).",
   );
 }

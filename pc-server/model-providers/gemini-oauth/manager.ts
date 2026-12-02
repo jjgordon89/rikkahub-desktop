@@ -161,7 +161,7 @@ export class GeminiOAuthManager {
 <html>
   <head>
     <meta charset="utf-8">
-    <title>Rikkahub AgentX - Gemini Authentication</title>
+    <title>Rikkahub Desktop - Gemini Authentication</title>
     <style>
       body {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -195,7 +195,7 @@ export class GeminiOAuthManager {
       <div class="icon">${success ? "✅" : "❌"}</div>
       <h2>${success ? "Google Sign-In Successful" : "Sign-In Failed"}</h2>
       <p>${message}</p>
-      <p style="margin-top: 1rem; font-size: 0.8rem; color: #64748b;">You can return to Rikkahub AgentX Desktop.</p>
+      <p style="margin-top: 1rem; font-size: 0.8rem; color: #64748b;">You can return to Rikkahub Desktop.</p>
     </div>
     <script>
       setTimeout(() => window.close(), 2500);
