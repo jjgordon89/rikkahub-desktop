@@ -1341,6 +1341,10 @@ async function scrape(urls) {
     method: "POST",
     body: JSON.stringify(customSearch),
   });
+  await api("/api/settings/search/custom-js-execution", {
+    method: "POST",
+    body: JSON.stringify({ enabled: true }),
+  });
   await api("/api/settings/search/enabled", {
     method: "POST",
     body: JSON.stringify({ enabled: true }),

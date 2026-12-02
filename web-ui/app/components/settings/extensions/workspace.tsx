@@ -301,7 +301,15 @@ export function WorkspaceSection(_props: SettingsSectionProps) {
                       <Badge variant="outline" className="text-mini">
                         {ws.sandboxBackend || "local"}
                       </Badge>
-                      <Badge variant="secondary" className="text-mini">
+                      <Badge
+                        variant={ws.permissionPreset === "full_access" ? "destructive" : "secondary"}
+                        className="text-mini"
+                        title={
+                          ws.permissionPreset === "full_access"
+                            ? "Full access auto-approves all tools, including destructive shell — unrestricted host access"
+                            : undefined
+                        }
+                      >
                         {ws.permissionPreset || "balanced"}
                       </Badge>
                     </div>

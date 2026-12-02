@@ -218,9 +218,17 @@ and does not need this.
 
 
 **Security note for LAN / public deployments:** the AI's `scrape_web` tool fetches
-whatever URL the model asks for *from inside the container* — a prompt-injected web page can
-steer it into probing internal services or cloud metadata endpoints (SSRF). If that matters in
-your network, isolate the container's network or restrict its egress.
+URLs from the server process. Private, link-local, and cloud-metadata targets are denied in
+code (SSRF denylist). Residual risks remain (DNS rebinding races, third-party scrape providers
+that fetch on your behalf). If that still matters in your network, isolate the container's
+network or restrict its egress.
+
+**Custom JS search engines** are opt-in (`Settings → Network → Search engines → Allow Custom JS
+execution`). When enabled, scripts run in an ephemeral subprocess with a timeout — not a full
+OS sandbox. Keep the toggle off unless you trust the scripts.
+
+**Workspace Full access** auto-approves every workspace tool (including destructive shell). The
+UI requires an explicit confirmation; treat it as unrestricted host access for the model.
 
 ### Reverse proxy (nginx)
 

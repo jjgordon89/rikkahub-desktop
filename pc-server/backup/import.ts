@@ -57,7 +57,8 @@ export function buildImportWarnings(report: ImportReport): string[] {
 }
 
 // -- N-5 custom_js import warning --
-// custom_js search services execute searchScript/scrapeScript in-process (unsandboxed AsyncFunction in search/index.ts).
+// custom_js search services execute searchScript/scrapeScript only when enableCustomJsExecution is opted in;
+// execution is out-of-process with timeout (search/custom-js.ts) — still not a full OS sandbox.
 // Because settings travel with backup import/export, a malicious backup zip/json is a real social-engineering vector.
 // Policy: snapshot existing script signatures before import and only warn for newly added or modified scripts.
 export function customJsScriptSignatures(settings: unknown): Map<string, string> {
@@ -85,7 +86,7 @@ export function customJsImportWarning(beforeSignatures: Map<string, string>, set
     names.push(String(service.name ?? "custom_js"));
   }
   if (names.length === 0) return null;
-  return `Security notice: This import includes ${names.length} custom JS search script(s) (${names.join(", ")}). These scripts run locally; please verify the backup source is trusted, or review/remove them in Settings -> Network -> Search Engines.`;
+  return `Security notice: This import includes ${names.length} custom JS search script(s) (${names.join(", ")}). They run only after you enable Custom JS execution in Settings → Network → Search engines; verify the backup source is trusted, or review/remove them there.`;
 }
 
 /** 7-layer merge, layer-3 fix: keyed collections (providers/asrProviders/ttsProviders) do not

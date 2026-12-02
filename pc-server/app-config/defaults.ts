@@ -86,6 +86,7 @@ export function defaultSettings(): Settings {
       chatInputHeight: null,
     },
     enableWebSearch: false,
+    enableCustomJsExecution: false,
     favoriteModels: [],
     chatModelId: DEFAULT_AUTO_MODEL_ID,
     fastModelId: DEFAULT_AUTO_MODEL_ID,
