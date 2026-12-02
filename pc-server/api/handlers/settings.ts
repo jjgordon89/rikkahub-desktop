@@ -42,6 +42,7 @@ import { defaultSettings } from "../../app-config/defaults";
 import { DEFAULT_COMPRESS_PROMPT, DEFAULT_OCR_PROMPT, DEFAULT_PROMPT_OPTIMIZE_PROMPT, DEFAULT_SUGGESTION_PROMPT, DEFAULT_TITLE_PROMPT, DEFAULT_TRANSLATION_PROMPT } from "../../app-config/prompts";
 import { PI_COMPACTION_PROMPT } from "../../pi-engine/compaction-prompt-text";
 import { updateSettings } from "../../app-config";
+import { analyticsLockedByEnvironment, analyticsStatus, syncAnalyticsFromSettings } from "../../app-config/analytics";
 import { markProviderTestResult, providerAuthChanged } from "../../model-providers/checks";
 import { endpointFor, fetchProviderBalance, fetchProviderModels, runProviderCheck } from "../../model-providers/checks";
 import { cancelLogin, currentLoginEvent, loginInProgress, logoutProvider, resumePrompt, startLogin } from "../../model-providers/auth";
@@ -85,6 +86,20 @@ export function buildAssistantInjectionPatch(
 
 export async function handleSettingsRoutes(request: Request, url: URL, path: string): Promise<Response | null> {
   if (path === "settings" && request.method === "GET") return json(stripAuthSecrets(state.settings));
+  if (path === "settings/analytics" && request.method === "GET") {
+    syncAnalyticsFromSettings(state.settings);
+    return json(analyticsStatus());
+  }
+  if (path === "settings/analytics" && request.method === "POST") {
+    if (analyticsLockedByEnvironment()) {
+      return error("Analytics is controlled by the RIKKAHUB_ANALYTICS environment variable.", 400);
+    }
+    const body = await readJson<{ enabled?: boolean }>(request).catch(() => ({} as { enabled?: boolean }));
+    if (typeof body.enabled !== "boolean") return error("enabled must be a boolean", 400);
+    updateSettings({ ...state.settings, analyticsEnabled: body.enabled });
+    syncAnalyticsFromSettings(state.settings);
+    return json(analyticsStatus());
+  }
   // Read-only native compaction prompts per engine (chat engine uses editable settings.compressPrompt).
   if (path === "settings/engine-compaction-prompts" && request.method === "GET") {
     return json({ engines: [{ engine: "pi", prompt: PI_COMPACTION_PROMPT }] });
@@ -690,6 +705,10 @@ ${outcome.serverName ? `<p>${esc(outcome.serverName)}</p>` : ""}
     const service: SearchService = { ...body, id: String(body.id ?? id()) };
     const services = state.settings.searchServices as SearchService[];
     const existing = services.find((item) => String(item.id) === String(service.id));
+    // Imported scripts stay disabled until the client explicitly sets scriptTrusted.
+    if (existing?.scriptTrusted === false && service.scriptTrusted !== true) {
+      service.scriptTrusted = false;
+    }
     // Invalidate testPassed when any auth/endpoint field changes. Preset types
     // (bing_local, rikkahub) don't need testPassed gating — they always show in chat.
     if (existing && existing.testPassed === true) {

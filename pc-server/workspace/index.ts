@@ -213,9 +213,11 @@ export function createWorkspace(input: { type: WorkspaceType; name?: unknown; ro
     }
     trustedAt = null; // folder workspaces require explicit trust confirmation
   }
-  // Default permission preset: balanced, remembering the user's last explicit choice
-  // (falls back to balanced if state is not yet loaded in unit tests).
-  const preset: WorkspacePermissionPreset = normalizePreset(String(state?.settings?.workspaceLastPermissionPreset ?? ""));
+  // New workspaces ask before each command unless the user has already chosen a preset.
+  const remembered = String(state?.settings?.workspaceLastPermissionPreset ?? "");
+  const preset: WorkspacePermissionPreset = remembered === "confirm_each" || remembered === "balanced" || remembered === "full_access"
+    ? remembered
+    : "confirm_each";
   const fallbackName = input.type === "folder" ? root.split(sep).filter(Boolean).pop() ?? "Workspace" : nextManagedWorkspaceName();
   const name = sanitizeName(input.name, fallbackName);
 

@@ -2,18 +2,22 @@
 //
 // Password sources (highest to lowest priority):
 //   1. Deployer-injected: --password / RIKKAHUB_PASSWORD (plaintext kept in-process only).
-//   2. Built-in settings (state.settings.webPasswordHash (HMAC-derived hash, never plaintext).
+//   2. Built-in settings (state.settings.webPasswordHash, scrypt; legacy HMAC still verifies once).
 // When neither is set, webAuthEnabled()=false and /api/* is bypassed (local 127.0.0.1 + Origin whitelist).
 // When enabled, all /api/* requests require a valid token (Authorization: Bearer or access_token query).
 //
 // Contract aligned with web-ui/app/services/api.ts:
-//   POST /api/auth/token  body {password}  →  200 {token, expiresAt(epoch ms)} / 401 {error, code}
+//   POST /api/auth/token  body {password}  →  200 {token, expiresAt, queryToken, queryExpiresAt} / 401 {error, code}
+//   POST /api/auth/query-token  Bearer session token  →  200 {queryToken, queryExpiresAt}
 //   Any 401 on /api/* clears the frontend token and opens the password gate (rikkahub:web-auth-required).
 //
-// Token design: stateless HMAC-SHA256 (v1.<expiresMs>.<hmac hex>) with key derived from password.
-// Survives restarts without server storage; changing/clearing password invalidates all old tokens.
+// Token design: stateless HMAC-SHA256 with a key derived from the stored password hash.
+//   v1.<expiresMs>.<hmac>   session token, 30 days, Authorization: Bearer only
+//   v1q.<expiresMs>.<hmac>  query token, 15 minutes, access_token query only
+// A session token in a URL is rejected. Changing or upgrading the hash invalidates both.
 
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { hashDeploymentPassword, hashPassword, isSlowPasswordHash, verifyPassword } from "../foundation/password-hash";
 import { error, json, readJson } from "./request";
 import { state } from "../persistence/json-store";
 import { updateSettings } from "../app-config";
@@ -21,14 +25,10 @@ import { isLoopbackHostname } from "../foundation/port-binding";
 import { OAUTH_FLOWS, oauthFlowFor } from "../model-providers/auth/flows";
 import type { OAuthFlowId } from "../foundation/types";
 
-const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days; frontend localStorage expires by expiresAt
-const TOKEN_PREFIX = "v1";
-
-/** Derive HMAC-SHA256 hash from password using a fixed app salt. Stored in settings and used
- *  to derive token signing keys so changing the password invalidates all prior tokens. */
-function deriveHash(password: string): string {
-  return createHmac("sha256", "rikkahub-web-auth-v1").update(password).digest("hex");
-}
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days; frontend localStorage expires by expiresAt
+const QUERY_TTL_MS = 15 * 60 * 1000; // URLs, downloads, and WebSockets
+const SESSION_PREFIX = "v1";
+const QUERY_PREFIX = "v1q";
 
 function resolveCliPassword(): string | null {
   const eqArg = Bun.argv.find((arg) => arg.startsWith("--password="));
@@ -41,12 +41,28 @@ function resolveCliPassword(): string | null {
 // Deployer-injected plaintext password (argv/env), parsed once at module load.
 // Takes precedence over settings password and locks the settings UI to read-only.
 const cliPassword = resolveCliPassword();
+const cliPasswordHash = cliPassword != null ? hashDeploymentPassword(cliPassword) : null;
 
-/** Active derived hash used for token signing/verification; read live to support runtime changes. */
-function activeHash(): string | null {
-  if (cliPassword != null) return deriveHash(cliPassword);
+function storedSettingsHash(): string | null {
   const stored = state.settings?.webPasswordHash;
   return typeof stored === "string" && stored ? stored : null;
+}
+
+/** Active hash used for token signing. Deployment passwords are hashed once per process. */
+function activeHash(): string | null {
+  if (cliPasswordHash != null) return cliPasswordHash;
+  return storedSettingsHash();
+}
+
+/** Replace a fast legacy hash with scrypt after a successful password check. */
+function upgradeLegacySettingsPassword(password: string): void {
+  if (cliPassword != null) return;
+  const stored = storedSettingsHash();
+  if (!stored || isSlowPasswordHash(stored)) return;
+  updateSettings({
+    ...state.settings,
+    webPasswordHash: hashPassword(password),
+  });
 }
 
 export function webAuthEnabled(): boolean {
@@ -62,15 +78,15 @@ function signPayload(payload: string): string {
   return createHmac("sha256", signingKey()).update(payload).digest("hex");
 }
 
-function issueToken(): { token: string; expiresAt: number } {
-  const expiresAt = Date.now() + TOKEN_TTL_MS;
-  const payload = `${TOKEN_PREFIX}.${expiresAt}`;
+function issueToken(prefix: string, ttlMs: number): { token: string; expiresAt: number } {
+  const expiresAt = Date.now() + ttlMs;
+  const payload = `${prefix}.${expiresAt}`;
   return { token: `${payload}.${signPayload(payload)}`, expiresAt };
 }
 
-function verifyToken(token: string): boolean {
+function verifyToken(token: string, prefix: string): boolean {
   const parts = token.split(".");
-  if (parts.length !== 3 || parts[0] !== TOKEN_PREFIX) return false;
+  if (parts.length !== 3 || parts[0] !== prefix) return false;
   const expiresAt = Number(parts[1]);
   if (!Number.isFinite(expiresAt) || Date.now() >= expiresAt) return false;
   const expected = signPayload(`${parts[0]}.${parts[1]}`);
@@ -108,20 +124,11 @@ function constantDelay(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 250));
 }
 
-function safeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
-  } catch {
-    return false;
-  }
-}
-
 /** Verify a plaintext password against the active password (argv/env or settings). */
 function passwordMatches(given: string): boolean {
   const active = activeHash();
   if (active == null) return false;
-  return safeEqualHex(deriveHash(given), active);
+  return verifyPassword(given, active);
 }
 
 /** POST /api/auth/token handler. Responds even when auth is disabled so the frontend can probe. */
@@ -139,7 +146,24 @@ export async function handleAuthTokenRequest(request: Request): Promise<Response
     await constantDelay();
     return error("Invalid password", 401);
   }
-  return json(issueToken());
+  upgradeLegacySettingsPassword(given);
+  const session = issueToken(SESSION_PREFIX, SESSION_TTL_MS);
+  const query = issueToken(QUERY_PREFIX, QUERY_TTL_MS);
+  return json({
+    token: session.token,
+    expiresAt: session.expiresAt,
+    queryToken: query.token,
+    queryExpiresAt: query.expiresAt,
+  });
+}
+
+/** POST /api/auth/query-token. Caller has already presented a valid session bearer token. */
+export function handleAuthQueryTokenRequest(): Response {
+  if (!webAuthEnabled()) {
+    return error("Web authentication is not enabled on this server", 400);
+  }
+  const query = issueToken(QUERY_PREFIX, QUERY_TTL_MS);
+  return json({ queryToken: query.token, queryExpiresAt: query.expiresAt });
 }
 
 /** Auth check for /api/* requests. Always true when disabled; exempts auth/token itself. */
@@ -150,9 +174,9 @@ export function isWebAuthAuthorized(request: Request, url: URL): boolean {
   // only consumes one-time server-verified state + auth code and exposes no user data.
   if (url.pathname === "/api/mcp/oauth/callback") return true;
   const authHeader = request.headers.get("authorization");
-  if (authHeader?.startsWith("Bearer ") && verifyToken(authHeader.slice(7).trim())) return true;
+  if (authHeader?.startsWith("Bearer ") && verifyToken(authHeader.slice(7).trim(), SESSION_PREFIX)) return true;
   const queryToken = url.searchParams.get("access_token");
-  if (queryToken && verifyToken(queryToken)) return true;
+  if (queryToken && verifyToken(queryToken, QUERY_PREFIX)) return true;
   return false;
 }
 
@@ -241,7 +265,7 @@ export async function handleSetWebPassword(request: Request): Promise<Response> 
   const trimmed = newPassword.trim();
   updateSettings({
     ...state.settings,
-    webPasswordHash: trimmed === "" ? undefined : deriveHash(trimmed),
+    webPasswordHash: trimmed === "" ? undefined : hashPassword(trimmed),
     // Keep legacy webServerJwtEnabled display flag in sync with password presence.
     webServerJwtEnabled: trimmed !== "" || cliPassword != null,
   });

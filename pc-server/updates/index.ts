@@ -2,6 +2,7 @@
 // Rule: handles version checks, download sources, and cache scanning; no business state dependencies.
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { parseSha256Token, sha256File } from "./checksum";
 import { fetchWithTimeout } from "../foundation/net";
 import { join } from "node:path";
 import { skipVersionPath, updatesCacheDir } from "../foundation/paths";
@@ -66,21 +67,28 @@ export async function fetchLatestReleaseFromHtmlRedirect(repo: string): Promise<
 //
 // Windows only (filtered by platform in buildResponse): Linux updates are tar.gz archives that must be
 // extracted before applying, so Linux re-downloads and extracts each time (see update/download).
-export function probeCachedInstaller(fileName: string, tag: string, isNewer: boolean): string | null {
+async function cachedInstallerMatchesChecksum(path: string): Promise<boolean> {
+  if (!existsSync(path) || statSync(path).size === 0) return false;
+  const sidecar = `${path}.sha256`;
+  if (!existsSync(sidecar)) return false;
+  const expected = parseSha256Token(readFileSync(sidecar, "utf8"));
+  if (!expected) return false;
+  return (await sha256File(path)) === expected;
+}
+
+export async function probeCachedInstaller(fileName: string, tag: string, isNewer: boolean): Promise<string | null> {
   if (!isNewer || !fileName) return null;
   try {
     const tmpDir = updatesCacheDir;
     if (!existsSync(tmpDir)) return null;
     const canonical = join(tmpDir, fileName);
-    if (existsSync(canonical) && statSync(canonical).size > 0) {
-      return canonical;
-    }
+    if (await cachedInstallerMatchesChecksum(canonical)) return canonical;
     for (const entry of readdirSync(tmpDir)) {
       if (!/\.exe$/i.test(entry)) continue;
       if (tag && !entry.includes(tag)) continue;
       const candidate = join(tmpDir, entry);
       try {
-        if (statSync(candidate).size > 0) return candidate;
+        if (await cachedInstallerMatchesChecksum(candidate)) return candidate;
       } catch { /* ignore */ }
     }
   } catch (cacheErr) {

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { analyticsEnabled } from "./analytics";
+import { analyticsEnabled, noteAnalyticsPreference } from "./analytics";
 
 const workDir = mkdtempSync(join(tmpdir(), "rkh-analytics-gate-"));
 afterAll(() => rmSync(workDir, { recursive: true, force: true }));
@@ -22,6 +22,19 @@ describe("analyticsEnabled in source mode", () => {
     process.env.RIKKAHUB_ANALYTICS = "0";
     expect(analyticsEnabled()).toBe(false);
     delete process.env.RIKKAHUB_ANALYTICS;
+  });
+
+  test("a stored choice applies until the environment variable overrides it", () => {
+    delete process.env.RIKKAHUB_ANALYTICS;
+    noteAnalyticsPreference(false);
+    expect(analyticsEnabled()).toBe(false);
+    noteAnalyticsPreference(true);
+    expect(analyticsEnabled()).toBe(true);
+    process.env.RIKKAHUB_ANALYTICS = "0";
+    expect(analyticsEnabled()).toBe(false);
+    delete process.env.RIKKAHUB_ANALYTICS;
+    noteAnalyticsPreference(null);
+    expect(analyticsEnabled()).toBe(false);
   });
 });
 

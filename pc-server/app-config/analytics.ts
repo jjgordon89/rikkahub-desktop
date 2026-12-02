@@ -10,12 +10,44 @@ import { APP_VERSION } from "../updates/index";
 
 // Reporting gate: prevents dev/smoke runs with temp data dirs from inflating DAU/new-user counts.
 //   RIKKAHUB_ANALYTICS=1/0 takes highest priority;
+//   otherwise an explicit settings choice wins;
 //   otherwise compiled standalone binaries report by default, and source `bun run server.ts` does not.
+export type AnalyticsPreference = boolean | null;
+
+let analyticsPreference: AnalyticsPreference = null;
+let analyticsTimer: ReturnType<typeof setInterval> | null = null;
+
+export function analyticsLockedByEnvironment(): boolean {
+  const explicit = process.env.RIKKAHUB_ANALYTICS;
+  return explicit === "0" || explicit === "1";
+}
+
+export function storedAnalyticsPreference(value: unknown): AnalyticsPreference {
+  return value === true || value === false ? value : null;
+}
+
+export function noteAnalyticsPreference(preference: AnalyticsPreference): void {
+  analyticsPreference = preference;
+}
+
 export function analyticsEnabled(): boolean {
   const explicit = process.env.RIKKAHUB_ANALYTICS;
   if (explicit === "1") return true;
   if (explicit === "0") return false;
+  if (analyticsPreference === true || analyticsPreference === false) return analyticsPreference;
   return runningAsStandaloneExecutable();
+}
+
+export function analyticsStatus(): {
+  enabled: boolean;
+  preference: AnalyticsPreference;
+  lockedByEnvironment: boolean;
+} {
+  return {
+    enabled: analyticsEnabled(),
+    preference: analyticsPreference,
+    lockedByEnvironment: analyticsLockedByEnvironment(),
+  };
 }
 
 // Standalone binary detection: use official Bun API plus a bunfs entry-prefix fallback
@@ -117,17 +149,21 @@ function sendAnalyticsPing(): void {
   } catch { /* fire-and-forget — never block, never warn */ }
 }
 
-export function startAnalytics(): void {
-  // Early exit when disabled so no disk reads or intervals are created.
-  if (!analyticsEnabled()) return;
+function stopAnalyticsLoop(): void {
+  if (!analyticsTimer) return;
+  clearInterval(analyticsTimer);
+  analyticsTimer = null;
+}
+
+function ensureAnalyticsLoop(): void {
+  if (analyticsTimer) return;
   // Extra outer try/catch: analytics must never break server startup.
   try {
     analyticsDeviceId = readOrCreateDeviceId();
-    const today = localDateStr();
-    let lastDate = today;
+    let lastDate = localDateStr();
     sendAnalyticsPing(); // Startup ping (DAU signal; does not count active time)
     let lastTickAt = Date.now();
-    setInterval(() => {
+    const timer = setInterval(() => {
       const now = localDateStr();
       if (now !== lastDate) { resetAnalyticsCounters(); lastDate = now; }
       // Count tick only if a UI activity beacon arrived in this 10-min window.
@@ -135,5 +171,22 @@ export function startAnalytics(): void {
       lastTickAt = Date.now();
       sendAnalyticsPing();
     }, 10 * 60 * 1000); // every 10 minutes
+    (timer as { unref?: () => void }).unref?.();
+    analyticsTimer = timer;
   } catch { /* analytics must never break the app */ }
+}
+
+export function syncAnalyticsLoop(): void {
+  if (analyticsEnabled()) ensureAnalyticsLoop();
+  else stopAnalyticsLoop();
+}
+
+export function syncAnalyticsFromSettings(settings: { analyticsEnabled?: unknown }): void {
+  noteAnalyticsPreference(storedAnalyticsPreference(settings.analyticsEnabled));
+  syncAnalyticsLoop();
+}
+
+export function startAnalytics(preference: AnalyticsPreference = null): void {
+  noteAnalyticsPreference(preference);
+  syncAnalyticsLoop();
 }

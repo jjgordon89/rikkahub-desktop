@@ -81,6 +81,7 @@ export function workspaceCallApprovalReason(
 const DANGEROUS_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // rm -rf targeting root, home, or drive root
   [/\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*)\s+(["']?)(\/|~|\$HOME)\2(?=\s|$|[;&|)])/, "recursive force-delete of the filesystem root or home directory"],
+  [/\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*)\s+(["']?)(~|\$HOME)[/\\]/, "recursive force-delete under the home directory"],
   [/\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*)\s+(["']?)\/(bin|boot|dev|etc|lib|proc|sys|usr|var)\b/, "recursive force-delete of a system directory"],
   [/\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*)\s+(["']?)[A-Za-z]:[\\/]?\2(?=\s|$|[;&|)])/, "recursive force-delete of a drive root"],
   // Windows full-drive or system directory deletion
@@ -97,6 +98,11 @@ const DANGEROUS_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\breg\s+delete\s+(["']?)HK(LM|EY_LOCAL_MACHINE)\b/i, "registry hive deletion (HKLM)"],
   // Fork bomb
   [/:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;?\s*:/, "fork bomb"],
+  // Pipes and host shells. Balanced mode still auto-approves ordinary commands.
+  [/\|\s*(sudo\s+)?(ba)?sh\b/, "pipe into a shell"],
+  [/\|\s*(zsh|fish|ksh|dash|pwsh|powershell|cmd)(\.exe)?\b/i, "pipe into a shell"],
+  [/(?:^|[;&|(`]\s*|\bsudo\s+)(powershell|pwsh)(\.exe)?\b/i, "PowerShell invocation"],
+  [/\b(pc-data|state\.json)\b|\.ssh[/\\]|id_rsa\b|id_ed25519\b/i, "command references the data directory or a private key"],
 ];
 
 /** Returns a human-readable reason if matched, or null. */

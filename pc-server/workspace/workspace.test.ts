@@ -51,11 +51,11 @@ function makeConversation(convId: string, workspaceId: string | null) {
 }
 
 describe("managed workspace", () => {
-  test("create: provisions dir, trusted on creation, balanced preset, root under files/", () => {
+  test("create: provisions dir, trusted on creation, confirm_each preset, root under files/", () => {
     const workspace = ws.createWorkspace({ type: "managed", name: "  My Workspace  " });
     expect(workspace.name).toBe("My Workspace");
     expect(workspace.type).toBe("managed");
-    expect(workspace.permissionPreset).toBe("balanced");
+    expect(workspace.permissionPreset).toBe("confirm_each");
     expect(workspace.trustedAt).not.toBeNull();
     expect(workspace.root).toBe(join(workspacesDir, workspace.id, "files"));
     expect(existsSync(workspace.root)).toBe(true);
@@ -104,7 +104,7 @@ describe("folder workspace root validation", () => {
     store.setState({ settings: { workspaceLastPermissionPreset: null } } as never);
     try {
       const first = ws.createWorkspace({ type: "managed", name: "mem-1" });
-      expect(first.permissionPreset).toBe("balanced"); // No memory -> default preset
+      expect(first.permissionPreset).toBe("confirm_each"); // No memory -> default preset
       ws.updateWorkspace(first.id, { permissionPreset: "full_access" });
       const second = ws.createWorkspace({ type: "managed", name: "mem-2" });
       expect(second.permissionPreset).toBe("full_access"); // Inherits last choice
@@ -123,8 +123,8 @@ describe("folder workspace root validation", () => {
     const workspace = ws.createWorkspace({ type: "folder", root: realDir });
     expect(workspace.type).toBe("folder");
     expect(workspace.trustedAt).toBeNull();
-    // Folder workspaces default to balanced; trust gate guards initial access
-    expect(workspace.permissionPreset).toBe("balanced");
+    // Folder workspaces ask before commands until the user picks another preset.
+    expect(workspace.permissionPreset).toBe("confirm_each");
     expect(workspace.name).toBe(realDir.split(sep).filter(Boolean).pop() ?? "");
     expect(workspace.root).toBe(realDir);
 

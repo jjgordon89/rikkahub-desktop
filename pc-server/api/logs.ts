@@ -3,7 +3,7 @@
 
 import type { RequestLog, RequestStats } from "../foundation/types";
 import { id, isRecord } from "../foundation/utils";
-import { scheduleThrottledSaveState, state } from "../persistence/json-store";
+import { scheduleStatsSave, state } from "../persistence/json-store";
 
 function classifyRequestGroup(kind: string, toolName: string): string {
   if (kind.startsWith("mcp:")) return "MCP request";
@@ -113,7 +113,7 @@ export function addLog(input: Omit<RequestLog, "id" | "at">) {
   if (entry.responseHeaders) entry.responseHeaders = sanitizeLogHeaders(entry.responseHeaders);
   state.logs.unshift(entry);
   state.logs = state.logs.slice(0, 100);
-  // R1-6: full state serialization on every request log amplifies IO (especially during rapid tool calls);
-  // use throttled save since logs/counters tolerate second-level loss, matching streaming throttle semantics.
-  scheduleThrottledSaveState();
+  // Logs themselves are omitted from state.json. Counters live on state.stats and can wait
+  // for the next settings write, shutdown flush, or this slower timer.
+  scheduleStatsSave();
 }

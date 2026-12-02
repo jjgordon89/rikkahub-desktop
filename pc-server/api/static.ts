@@ -6,16 +6,23 @@ import { join, resolve, sep } from "node:path";
 import { executableDir, rootDir } from "../foundation/paths";
 import { mime } from "./request";
 
-// Batch 2 R7-1 (defense in depth): Tauri loads http://127.0.0.1 from this server, where
-// tauri.conf.json CSP does not apply — HTML response headers here are the only effective CSP
-// (and also cover web-hosted / reverse-proxy modes). script-src cannot be tightened because
-// Vite index.html has inline scripts and workbench srcDoc preview iframes inherit parent CSP.
-// Minimal zero-regression directive set:
-//   object-src 'none'      — block <object>/<embed> injection
-//   base-uri 'self'        — block <base href> relative URL hijacking
-//   form-action 'self'     — block cross-origin form submission
-//   frame-ancestors 'self' — prevent clickjacking in web-hosted mode
-export const HTML_CSP = "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+// Tauri loads http://127.0.0.1 from this server, so this header is the CSP the app actually
+// runs under. Inline scripts stay allowed because the SPA bootstraps from index.html and
+// workbench srcdoc previews inherit this policy. Remote script and connect targets are limited
+// to this origin plus the mermaid preview CDN.
+export const HTML_CSP = [
+  "script-src 'self' 'unsafe-inline' https://esm.sh",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data:",
+  "connect-src 'self' ws://127.0.0.1:* ws://localhost:* ws://[::1]:* https://esm.sh",
+  "media-src 'self' blob: data:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self'",
+].join("; ");
 
 // Exported separately so api/origin-relay.ts uses the exact same candidate dirs to load splash.html.
 export function resolveStaticRoot(): string | null {

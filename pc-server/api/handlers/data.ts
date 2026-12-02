@@ -9,11 +9,11 @@ import { dataDir } from "../../foundation/paths";
 import { isWindowsReservedName } from "../../foundation/windows-names";
 import { tempDir } from "../../foundation/platform";
 import { friendlyRequestError } from "../../foundation/net";
-import { state } from "../../persistence/json-store";
+import { saveState, state } from "../../persistence/json-store";
 import { getConversationsDb } from "../../conversations";
 import { countConversations } from "../../conversations/read-queries";
 import { createSettingsBackupZipToPath } from "../../backup/export";
-import { applyAndroidZipBackupFromPath, applyBackupPayload, buildImportWarnings, customJsImportWarning, customJsScriptSignatures } from "../../backup/import";
+import { applyAndroidZipBackupFromPath, applyBackupPayload, buildImportWarnings, customJsImportWarning, customJsScriptSignatures, quarantineImportedCustomJs } from "../../backup/import";
 import { normalizeS3Config, normalizeWebDavConfig } from "../../app-config/backup-config";
 import {
   s3Backup,
@@ -32,6 +32,7 @@ import { stripAuthSecrets } from "../auth";
 import { isLoopbackRequest } from "../net-context";
 import { sseFrame } from "../sse";
 import { updateSettings } from "../../app-config";
+import { syncAnalyticsFromSettings } from "../../app-config/analytics";
 import { recoverMissingAssistants, scanMissingAssistants } from "../../assistants/recovery";
 
 export async function handleDataRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
@@ -463,6 +464,9 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
           summary.skillsImported ? `Restored ${summary.skillsImported} skill files` : "",
           summary.dbReadError ? `Failed to import conversation history: ${summary.dbReadError}` : "",
         ].filter(Boolean);
+        quarantineImportedCustomJs(customJsBefore, state.settings);
+        syncAnalyticsFromSettings(state.settings);
+        saveState();
         const zipCustomJsWarning = customJsImportWarning(customJsBefore, state.settings);
         // B2: aggregate degradation warnings (custom_js security notice + structured report)
         // so skipped/degraded items are surfaced in the result card.
@@ -478,6 +482,9 @@ export async function handleDataRoutes(request: Request, _url: URL, path: string
       const jsonReport = applyBackupPayload(body);
       const elapsed = ((Date.now() - importStartedAt) / 1000).toFixed(1);
       console.log(`[import] PC json processed in ${elapsed}s`);
+      quarantineImportedCustomJs(customJsBefore, state.settings);
+      syncAnalyticsFromSettings(state.settings);
+      saveState();
       const jsonCustomJsWarning = customJsImportWarning(customJsBefore, state.settings);
       const jsonWarnings = [
         ...(jsonCustomJsWarning ? [jsonCustomJsWarning] : []),

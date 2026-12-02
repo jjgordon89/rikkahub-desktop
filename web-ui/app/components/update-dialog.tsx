@@ -82,7 +82,7 @@ export function UpdateDialog({ info, open, onClose }: UpdateDialogProps) {
       const res = await fetch(appendWebAuthQuery("/api/update/download"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: info.downloadUrl, fileName: info.fileName }),
+        body: JSON.stringify({ url: info.downloadUrl, fileName: info.fileName, version: info.latest }),
       });
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
       const reader = res.body.getReader();

@@ -1,7 +1,8 @@
 // api/auth.test.ts — Web access auth (P1 built-in Settings password) behavior lock
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
-import { handleAuthTokenRequest, handleSetWebPassword, handleWebAuthStatus, isWebAuthAuthorized, stripAuthSecrets, webAuthEnabled } from "./auth";
+import { handleAuthQueryTokenRequest, handleAuthTokenRequest, handleSetWebPassword, handleWebAuthStatus, isWebAuthAuthorized, stripAuthSecrets, webAuthEnabled } from "./auth";
+import { isSlowPasswordHash, legacyWebPasswordHash } from "../foundation/password-hash";
 import { flushSaveState, setState, state } from "../persistence/json-store";
 import type { State } from "../foundation/types";
 
@@ -51,11 +52,23 @@ describe("web auth toggle", () => {
     expect(webAuthEnabled()).toBe(true);
     expect(state.settings.webServerJwtEnabled).toBe(true);
     expect(typeof state.settings.webPasswordHash).toBe("string");
+    expect(isSlowPasswordHash(String(state.settings.webPasswordHash))).toBe(true);
     // Never stored in plaintext
     expect(state.settings.webPasswordHash).not.toContain("s3cret");
 
     const req = new Request("http://localhost/api/conversations");
     expect(isWebAuthAuthorized(req, new URL(req.url))).toBe(false);
+  });
+});
+
+describe("legacy password upgrade", () => {
+  test("a successful login replaces an HMAC hash with scrypt", async () => {
+    state.settings = { ...state.settings, webPasswordHash: legacyWebPasswordHash("pw"), webServerJwtEnabled: true };
+    const token = await tokenFor("pw");
+    expect(token).toBeTruthy();
+    expect(isSlowPasswordHash(String(state.settings.webPasswordHash))).toBe(true);
+    const req = new Request("http://localhost/api/conversations", { headers: { authorization: `Bearer ${token}` } });
+    expect(isWebAuthAuthorized(req, new URL(req.url))).toBe(true);
   });
 });
 
@@ -68,9 +81,17 @@ describe("token issuance and verification", () => {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(isWebAuthAuthorized(req, new URL(req.url))).toBe(true);
-    // access_token query param form (for <img>/WebSocket)
-    const q = new Request(`http://localhost/api/files/1?access_token=${token}`);
+    const sessionInUrl = new Request(`http://localhost/api/files/1?access_token=${token}`);
+    expect(isWebAuthAuthorized(sessionInUrl, new URL(sessionInUrl.url))).toBe(false);
+    const issued = await handleAuthQueryTokenRequest();
+    const queryBody = await issued.json() as { queryToken: string; queryExpiresAt: number };
+    expect(queryBody.queryExpiresAt - Date.now()).toBeLessThanOrEqual(15 * 60 * 1000);
+    const q = new Request(`http://localhost/api/files/1?access_token=${queryBody.queryToken}`);
     expect(isWebAuthAuthorized(q, new URL(q.url))).toBe(true);
+    const queryAsBearer = new Request("http://localhost/api/conversations", {
+      headers: { authorization: `Bearer ${queryBody.queryToken}` },
+    });
+    expect(isWebAuthAuthorized(queryAsBearer, new URL(queryAsBearer.url))).toBe(false);
   });
 
   test("wrong password -> 401, no token issued", async () => {

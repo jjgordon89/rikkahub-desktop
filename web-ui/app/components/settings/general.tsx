@@ -10,6 +10,7 @@ import { CHAT_CJK_OVERRIDE_FAMILY, UI_CJK_OVERRIDE_FAMILY } from "~/lib/font-cha
 import { KeybindingSettings } from "~/components/keybinding-settings";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
+import { Notice } from "~/components/ui/notice";
 import { Slider } from "~/components/ui/slider";
 import { patchDisplay, patchSettingsLocal, saveDisplayPatch } from "~/lib/settings-patch";
 import api from "~/services/api";
@@ -29,6 +30,12 @@ import { extractErrorMessage } from "~/lib/error";
 interface PageProps {
   settings: Settings;
   onSettings: (settings: Settings) => void;
+}
+
+interface AnalyticsStatus {
+  enabled: boolean;
+  preference: boolean | null;
+  lockedByEnvironment: boolean;
 }
 
 // "Show reasoning" is omitted (always expanded while streaming); "Enter to send" is on the Shortcuts page.
@@ -131,6 +138,19 @@ export function AppSection({ settings }: PageProps) {
     setShellPath(settings.shellPath ?? "");
   }, [settings.shellPath]);
 
+  const [analytics, setAnalytics] = React.useState<AnalyticsStatus | null>(null);
+  React.useEffect(() => {
+    let cancelled = false;
+    void api.get<AnalyticsStatus>("settings/analytics").then((status) => {
+      if (!cancelled) setAnalytics(status);
+    }).catch((err) => {
+      if (!cancelled) toast.error(extractErrorMessage(err, t("settings:general.analytics_load_failed")));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.analyticsEnabled, t]);
+
   const submitShellPath = async () => {
     const trimmed = shellPath.trim();
     if (trimmed === (settings.shellPath ?? "")) return; // No change
@@ -196,6 +216,32 @@ export function AppSection({ settings }: PageProps) {
           </SettingsField>
         </SettingsGroup>
       )}
+
+      <SettingsGroup title={t("settings:general.analytics_title")}>
+        <SettingsRows>
+          <SettingsSwitchRow
+            label={t("settings:general.analytics")}
+            description={t("settings:general.analytics_hint")}
+            checked={analytics?.enabled === true}
+            disabled={analytics == null || analytics.lockedByEnvironment}
+            onCheckedChange={async (checked) => {
+              const prev = analytics;
+              setAnalytics(prev ? { ...prev, enabled: checked, preference: checked } : prev);
+              try {
+                const next = await api.post<AnalyticsStatus>("settings/analytics", { enabled: checked });
+                setAnalytics(next);
+                patchSettingsLocal({ analyticsEnabled: checked });
+              } catch (err) {
+                setAnalytics(prev);
+                toast.error(extractErrorMessage(err, t("settings:general.analytics_save_failed")));
+              }
+            }}
+          />
+        </SettingsRows>
+        {analytics?.lockedByEnvironment ? (
+          <Notice className="mt-3">{t("settings:general.analytics_locked")}</Notice>
+        ) : null}
+      </SettingsGroup>
 
       {tauri && (
         <SettingsGroup title={t("settings:general.tray_title")} description={t("settings:general.tray_desc")}>

@@ -9,7 +9,7 @@
 
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU16, Ordering},
@@ -635,6 +635,41 @@ fn set_minimize_to_tray(app: AppHandle, enabled: bool) -> Result<(), String> {
     save_user_config(&app, &cfg)
 }
 
+fn verify_installer_checksum(installer: &Path) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let sum_path = PathBuf::from(format!("{}.sha256", installer.display()));
+    let text = fs::read_to_string(&sum_path).map_err(|_| {
+        "Installer is missing its checksum. Download the update again.".to_string()
+    })?;
+    let expected = text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err("Installer checksum file is invalid".to_string());
+    }
+    let mut file = fs::File::open(installer).map_err(|err| format!("Failed to read installer: {err}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf).map_err(|err| format!("Failed to read installer: {err}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    let actual = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if actual != expected {
+        return Err("Installer checksum does not match. Refusing to launch.".to_string());
+    }
+    Ok(())
+}
+
 /// Launches an installer .exe as a detached process so our shell exiting doesn't take it
 /// down. Used by the in-app update flow: backend downloads the new installer to %TEMP%,
 /// frontend calls this to launch it, then the user is prompted to close Rikkahub so the
@@ -662,6 +697,7 @@ fn launch_installer(path: String) -> Result<(), String> {
     if !ext_ok {
         return Err(format!("Refusing to launch non-exe: {}", installer_path.display()));
     }
+    verify_installer_checksum(&installer_path)?;
     spawn_installer(&installer_path)
         .map(|_| ())
         .map_err(|e| format!("Failed to launch installer: {e}"))

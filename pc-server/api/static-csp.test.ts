@@ -13,10 +13,12 @@ const built = existsSync(join(rootDir, "web-ui", "build", "client", "index.html"
 describe.skipIf(!built)("routeStatic CSP headers", () => {
   const expectCsp = (res: Response) => {
     const csp = res.headers.get("Content-Security-Policy") ?? "";
+    expect(csp).toContain("script-src 'self' 'unsafe-inline' https://esm.sh");
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("base-uri 'self'");
     expect(csp).toContain("form-action 'self'");
     expect(csp).toContain("frame-ancestors 'self'");
+    expect(csp).not.toContain("https://evil.example");
   };
 
   test("root index.html includes CSP", async () => {

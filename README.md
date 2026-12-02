@@ -28,7 +28,9 @@ Grab the latest installer from the
 
 Uninstall via Windows "Apps & features". `pc-data/` is yours — back it up if you care.
 
-No telemetry, no admin, no cloud account required. Everything is local.
+No admin and no cloud account required. Conversations, settings, and API keys stay in your data directory.
+
+Release builds send one anonymous usage ping per day (a random device id, the date, app version, OS, and feature counts). The ping does not include conversations, filenames, prompts, or API keys. Turn it off under Settings → General → App, or set `RIKKAHUB_ANALYTICS=0` before launch. That environment variable overrides the in-app switch. Development runs (`bun run server.ts`) do not send it unless `RIKKAHUB_ANALYTICS=1`.
 
 Prefer no installer? Each release also ships a portable **.zip** — unzip and run, nothing
 else needed.

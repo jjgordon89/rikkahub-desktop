@@ -11,6 +11,15 @@ interface ErrorResponse {
 interface WebAuthTokenResponse {
   token: string;
   expiresAt: number;
+  queryToken?: string;
+  queryExpiresAt?: number;
+}
+
+interface StoredWebAuth {
+  token: string;
+  expiresAt: number;
+  queryToken?: string;
+  queryExpiresAt?: number;
 }
 
 interface WebAuthRequiredEventDetail {
@@ -36,6 +45,8 @@ const WEB_AUTH_REQUIRED_EVENT = "rikkahub:web-auth-required";
 const STARTUP_PENDING_EVENT = "rikkahub:startup-pending";
 const WEB_AUTH_EXPIRY_SKEW_MILLIS = 10_000;
 const WEB_AUTH_QUERY_KEY = "access_token";
+const WEB_AUTH_QUERY_EVENT = "rikkahub:web-auth-query";
+const QUERY_REFRESH_LEAD_MS = 3 * 60 * 1000;
 
 function isBrowser(): boolean {
   return typeof window !== "undefined";
@@ -47,11 +58,16 @@ function readStoredWebAuth(): WebAuthTokenResponse | null {
   if (!raw) return null;
 
   try {
-    const parsed = JSON.parse(raw) as Partial<WebAuthTokenResponse>;
+    const parsed = JSON.parse(raw) as Partial<StoredWebAuth>;
     if (typeof parsed.token !== "string" || typeof parsed.expiresAt !== "number") {
       return null;
     }
-    return { token: parsed.token, expiresAt: parsed.expiresAt };
+    return {
+      token: parsed.token,
+      expiresAt: parsed.expiresAt,
+      queryToken: typeof parsed.queryToken === "string" ? parsed.queryToken : undefined,
+      queryExpiresAt: typeof parsed.queryExpiresAt === "number" ? parsed.queryExpiresAt : undefined,
+    };
   } catch {
     return null;
   }
@@ -69,6 +85,18 @@ function getValidWebAuthToken(): string | null {
     return null;
   }
   return auth.token;
+}
+
+function getValidQueryToken(): string | null {
+  const auth = readStoredWebAuth();
+  if (!auth?.queryToken || typeof auth.queryExpiresAt !== "number") return null;
+  if (isWebAuthExpired(auth.queryExpiresAt)) return null;
+  return auth.queryToken;
+}
+
+function writeStoredWebAuth(auth: StoredWebAuth): void {
+  if (!isBrowser()) return;
+  window.localStorage.setItem(WEB_AUTH_STORAGE_KEY, JSON.stringify(auth));
 }
 
 function dispatchWebAuthRequired(detail: WebAuthRequiredEventDetail) {
@@ -131,9 +159,44 @@ async function handleError(error: unknown): Promise<never> {
   throw error;
 }
 
-export function setWebAuthToken(token: string, expiresAt: number): void {
-  if (!isBrowser()) return;
-  window.localStorage.setItem(WEB_AUTH_STORAGE_KEY, JSON.stringify({ token, expiresAt }));
+export function setWebAuthToken(
+  token: string,
+  expiresAt: number,
+  queryToken?: string,
+  queryExpiresAt?: number,
+): void {
+  const current = readStoredWebAuth();
+  writeStoredWebAuth({
+    token,
+    expiresAt,
+    queryToken: queryToken ?? current?.queryToken,
+    queryExpiresAt: queryExpiresAt ?? current?.queryExpiresAt,
+  });
+  if (isBrowser()) window.dispatchEvent(new Event(WEB_AUTH_QUERY_EVENT));
+}
+
+/** Renew the short-lived URL token from the session token. URLs never receive the session token. */
+export async function refreshWebAuthQueryToken(): Promise<void> {
+  if (!getValidWebAuthToken()) return;
+  const auth = readStoredWebAuth();
+  if (auth?.queryToken && typeof auth.queryExpiresAt === "number" && auth.queryExpiresAt - Date.now() > QUERY_REFRESH_LEAD_MS) {
+    return;
+  }
+  const response = await kyInstance.post("auth/query-token").json<{ queryToken: string; queryExpiresAt: number }>();
+  const session = readStoredWebAuth();
+  if (!session) return;
+  writeStoredWebAuth({
+    ...session,
+    queryToken: response.queryToken,
+    queryExpiresAt: response.queryExpiresAt,
+  });
+  if (isBrowser()) window.dispatchEvent(new Event(WEB_AUTH_QUERY_EVENT));
+}
+
+export function onWebAuthQuery(listener: () => void): () => void {
+  if (!isBrowser()) return () => {};
+  window.addEventListener(WEB_AUTH_QUERY_EVENT, listener);
+  return () => window.removeEventListener(WEB_AUTH_QUERY_EVENT, listener);
 }
 
 export function clearWebAuthToken(): void {
@@ -214,8 +277,11 @@ export function onWebAuthRequired(
 export function appendWebAuthQuery(url: string): string {
   if (!isBrowser() || !url.startsWith("/api/")) return url;
 
-  const token = getValidWebAuthToken();
-  if (!token) return url;
+  const token = getValidQueryToken();
+  if (!token) {
+    void refreshWebAuthQueryToken().catch(() => {});
+    return url;
+  }
 
   const [pathWithQuery, hash = ""] = url.split("#", 2);
   const separator = pathWithQuery.includes("?") ? "&" : "?";
@@ -340,7 +406,7 @@ const api = {
 
 export async function requestWebAuthToken(password: string): Promise<WebAuthTokenResponse> {
   const response = await api.post<WebAuthTokenResponse>("auth/token", { password });
-  setWebAuthToken(response.token, response.expiresAt);
+  setWebAuthToken(response.token, response.expiresAt, response.queryToken, response.queryExpiresAt);
   return response;
 }
 

@@ -706,6 +706,14 @@ export function SearchSection({
                 </SettingsField>
               </>
             ) : null}
+            {textValue(draft.type) === "custom_js" && draft.scriptTrusted === false ? (
+              <div className="@xl:col-span-2 flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+                <p>{t("settings:search.custom_js_quarantine")}</p>
+                <Button type="button" variant="secondary" size="sm" className="w-fit" onClick={() => patchDraft({ scriptTrusted: true })}>
+                  {t("settings:search.custom_js_allow")}
+                </Button>
+              </div>
+            ) : null}
             {textValue(draft.type) === "custom_js" ? (
               <>
                 <SettingsField

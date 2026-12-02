@@ -35,8 +35,19 @@ export function peekPreferredPort(): number | null {
 }
 
 let pendingThrottledSave: ReturnType<typeof setTimeout> | null = null;
+let pendingStatsSave: ReturnType<typeof setTimeout> | null = null;
 let lastSaveStateMs = 0;
 const STREAM_SAVE_INTERVAL_MS = 200;
+const STATS_SAVE_DELAY_MS = 30_000;
+
+/** Persist usage counters without rewriting state.json on every request log. */
+export function scheduleStatsSave() {
+  if (pendingStatsSave) clearTimeout(pendingStatsSave);
+  pendingStatsSave = setTimeout(() => {
+    pendingStatsSave = null;
+    saveState();
+  }, STATS_SAVE_DELAY_MS);
+}
 
 export function scheduleThrottledSaveState() {
   const now = Date.now();
@@ -296,6 +307,10 @@ export function saveState(): void {
   if (pendingThrottledSave) {
     clearTimeout(pendingThrottledSave);
     pendingThrottledSave = null;
+  }
+  if (pendingStatsSave) {
+    clearTimeout(pendingStatsSave);
+    pendingStatsSave = null;
   }
   // If a save is already in flight, mark that another save is needed; it'll run when
   // the current one completes. Coalesces a burst of saves into at most two writes

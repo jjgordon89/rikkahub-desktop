@@ -109,6 +109,8 @@ const ROW_ENTRIES: readonly SettingsSearchEntry[] = [
   row("general/app", "general.opt.auto_scroll"),
   row("general/app", "general.shell_title", { keywords: "shell" }),
   row("general/app", "general.shell_path"),
+  row("general/app", "general.analytics_title", { keywords: "analytics" }),
+  row("general/app", "general.analytics", { keywords: "analytics" }),
   row("general/app", "general.tray_title"),
   row("general/app", "general.minimize_to_tray", { keywords: "tray" }),
 

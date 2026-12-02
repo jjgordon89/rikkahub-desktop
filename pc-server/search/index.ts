@@ -2,6 +2,8 @@
 
 import type { JsonValue, SearchService } from "../foundation/types";
 import { fetchWithTimeout } from "../foundation/net";
+import { assertPublicHttpUrl } from "../foundation/public-url";
+import { runSandboxedScript } from "./custom-js-sandbox";
 import { domainOfUrl, faviconForUrl, isRecord, stripHtml } from "../foundation/utils";
 import { state } from "../persistence/json-store";
 import { jsonBody, textBody } from "../model-providers";
@@ -64,21 +66,42 @@ async function parseJsonResponse(response: Response) {
   }
 }
 
+async function fetchPublicResource(rawUrl: string, init: RequestInit, allowPrivateNetwork: boolean): Promise<Response> {
+  let current = allowPrivateNetwork ? new URL(rawUrl) : await assertPublicHttpUrl(rawUrl);
+  if (current.protocol !== "http:" && current.protocol !== "https:") {
+    throw new Error("Only http and https URLs can be fetched");
+  }
+  for (let hop = 0; hop < 5; hop += 1) {
+    const response = await fetchWithTimeout(current, { ...init, redirect: "manual" });
+    if (response.status < 300 || response.status >= 400) return response;
+    const location = response.headers.get("location");
+    if (!location) return response;
+    const next = new URL(location, current);
+    if (next.protocol !== "http:" && next.protocol !== "https:") {
+      throw new Error("Only http and https URLs can be fetched");
+    }
+    if (!allowPrivateNetwork) await assertPublicHttpUrl(next.href);
+    current = next;
+  }
+  throw new Error("Too many redirects");
+}
+
 async function customJsHttpRequest(
   url: string,
   method = "GET",
   headersValue: unknown = {},
   bodyValue: unknown = null,
+  allowPrivateNetwork = false,
 ) {
   const headers = isRecord(headersValue) ? Object.fromEntries(Object.entries(headersValue).map(([key, value]) => [key, String(value)])) : {};
   const body = bodyValue == null || String(method).toUpperCase() === "GET" || String(method).toUpperCase() === "HEAD"
     ? undefined
     : (typeof bodyValue === "string" ? bodyValue : JSON.stringify(bodyValue));
-  const response = await fetchWithTimeout(url, {
+  const response = await fetchPublicResource(url, {
     method: String(method || "GET").toUpperCase(),
     headers,
     body,
-  });
+  }, allowPrivateNetwork);
   const text = await response.text();
   return {
     status: response.status,
@@ -89,26 +112,21 @@ async function customJsHttpRequest(
   };
 }
 
-async function runCustomJsFunction(script: string, invocation: string, args: JsonValue[]) {
-  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const userFetch = async (targetUrl: string, options: Record<string, JsonValue> = {}) => {
-    const response = await customJsHttpRequest(
-      targetUrl,
-      String(options.method ?? "GET"),
-      options.headers,
-      options.body,
-    );
-    return {
-      status: response.status,
-      ok: response.ok,
-      statusText: response.statusText,
-      url: response.url,
-      text: async () => response.body,
-      json: async () => JSON.parse(response.body),
-    };
-  };
-  const fn = new AsyncFunction("fetch", "args", `"use strict";\n${script}\nconst result = ${invocation}.apply(null, args);\nreturn await result;`);
-  return await fn(userFetch, args);
+function assertCustomJsTrusted(service: Record<string, JsonValue>): void {
+  if (service.scriptTrusted === false) {
+    throw new Error("This custom JS search script was imported from a backup and is disabled until you allow it in Settings → Search.");
+  }
+}
+
+function customJsAllowsPrivateNetwork(service: Record<string, JsonValue>): boolean {
+  return service.allowPrivateNetwork === true;
+}
+
+async function runCustomJsFunction(script: string, invocation: string, args: JsonValue[], allowPrivateNetwork: boolean) {
+  return await runSandboxedScript(script, invocation, args, async (url, method, headers, body) => {
+    const response = await customJsHttpRequest(url, method, headers, body, allowPrivateNetwork);
+    return response;
+  });
 }
 
 // === Search service multi-key failover (PC-only) ===
@@ -248,9 +266,10 @@ async function runSearchKeyTestResult(
 }
 
 async function runCustomJsSearch(service: Record<string, JsonValue>, query: string, maxResults: number) {
+  assertCustomJsTrusted(service);
   const script = String(service.searchScript ?? "").trim();
   if (!script) throw new Error("Custom JS search script is empty");
-  const raw = await runCustomJsFunction(script, "search", [query, maxResults]);
+  const raw = await runCustomJsFunction(script, "search", [query, maxResults], customJsAllowsPrivateNetwork(service));
   const items = Array.isArray(raw?.items) ? raw.items : [];
   return {
     query,
@@ -263,9 +282,10 @@ async function runCustomJsSearch(service: Record<string, JsonValue>, query: stri
 }
 
 async function runCustomJsScrape(service: Record<string, JsonValue>, target: string) {
+  assertCustomJsTrusted(service);
   const script = String(service.scrapeScript ?? "").trim();
   if (!script) throw new Error("Custom JS scrape script is empty");
-  const raw = await runCustomJsFunction(script, "scrape", [[target]]);
+  const raw = await runCustomJsFunction(script, "scrape", [[target]], customJsAllowsPrivateNetwork(service));
   const item = Array.isArray(raw?.urls) ? raw.urls[0] : raw;
   return {
     url: String(item?.url ?? target),
@@ -931,6 +951,11 @@ export async function runScrapeWeb(params: Record<string, JsonValue>) {
   if (!target || !/^https?:\/\//i.test(target)) throw new Error("scrape_web requires an http(s) url");
   const service = selectedSearchService();
   const type = String(service.type ?? "bing_local").toLowerCase();
+  // The model chooses this URL. Private and link-local targets are refused unless a custom
+  // script has been explicitly opted in to private-network fetches.
+  if (!(type === "custom_js" && customJsAllowsPrivateNetwork(service))) {
+    await assertPublicHttpUrl(target);
+  }
   if (type === "custom_js" && String(service.scrapeScript ?? "").trim()) {
     const result = await runCustomJsScrape(service, target);
     addLog({
@@ -1067,7 +1092,7 @@ export async function runScrapeWeb(params: Record<string, JsonValue>) {
     });
   }
   const requestHeaders = { "User-Agent": "Mozilla/5.0 RikkaHubPC/1.0" };
-  const response = await fetchWithTimeout(target, { headers: requestHeaders });
+  const response = await fetchPublicResource(target, { headers: requestHeaders }, false);
   const text = await response.text();
   addLog({
     providerId: "scrape_web",

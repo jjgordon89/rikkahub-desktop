@@ -11,6 +11,9 @@ export interface AppConfig {
   workspaceLastPermissionPreset: string | null;
   keybindings: Record<string, JsonValue>;
   webServerJwtEnabled: boolean;
+  /** PC-only: explicit anonymous-usage choice. undefined = release builds report and
+   *  source runs do not. RIKKAHUB_ANALYTICS=0/1 overrides this. Stripped on Android export. */
+  analyticsEnabled?: boolean;
   /** PC-only: HMAC-derived hash of the built-in access password in Settings (P1). undefined/empty = unset.
    *  Never stored in plaintext or sent to frontend (only exposed via webPasswordConfigured boolean); stripped on to-android export
    *  (same as shellPath, sensitive + PC-only), kept in pc-backup for PC-to-PC restore. */

@@ -2,18 +2,19 @@ import { dataDir, statePath, uiOriginRecordPath } from "./foundation/paths";
 import { RUNNING_IN_CONTAINER } from "./foundation/platform";
 import { setActualServingPort } from "./foundation/net";
 import { bindFirstUsable, DESKTOP_DEFAULT_PORT, defaultPreferredPort, isLoopbackHostname, planBindAttempts, resolveListenHostnames, stopListeners, uiOrigin } from "./foundation/port-binding";
+import { isAllowedApiOrigin } from "./foundation/origin-policy";
 import { planOriginRelay } from "./foundation/origin-relay";
 import { createOriginRelayApi, readUiOriginRecord } from "./api/origin-relay";
-import { flushSaveState, peekPreferredPort, saveState } from "./persistence/json-store";
+import { flushSaveState, peekPreferredPort, saveState, state } from "./persistence/json-store";
 import { asrRealtimeSessions, sendAsrAudio, startAsrRealtimeSession, stopAsrRealtimeSession } from "./media/asr";
 import { error, json } from "./api/request";
-import { startAnalytics } from "./app-config/analytics";
+import { startAnalytics, storedAnalyticsPreference } from "./app-config/analytics";
 import { bootstrap } from "./bootstrap";
 import { getStartupStatus, isStartupReady, markStartupFailed, markStartupReady } from "./foundation/startup-gate";
 import { DataDirLockedError, acquireDataDirLock, releaseDataDirLock } from "./persistence/instance-lock";
 import { runDataDirHygiene } from "./persistence/data-dir-hygiene";
 import { generating } from "./conversations/generation-state";
-import { handleAuthTokenRequest, handleWebAuthStatus, isWebAuthAuthorized, warnIfExposedWithoutAuth } from "./api/auth";
+import { handleAuthQueryTokenRequest, handleAuthTokenRequest, handleWebAuthStatus, isWebAuthAuthorized, warnIfExposedWithoutAuth } from "./api/auth";
 import { routeStatic } from "./api/static";
 import { routeApi } from "./api/router";
 import { hasProxyForwardHeaders, isLoopbackAddress, markRequestNetworkContext } from "./api/net-context";
@@ -138,22 +139,8 @@ const uiConsumer = args.has("--ui-shell") || willOpenBrowser;
 // - Origin matches request Host -> allow (same-origin LAN IP access when --host is set)
 // - Others -> 403. Protects /api (including WebSocket upgrades); static assets are stateless.
 function isAllowedOrigin(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return true;
-  // Sandboxed iframes / file:// pages send "null"; always reject
-  if (origin === "null") return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(origin);
-  } catch {
-    return false;
-  }
-  if (parsed.protocol === "tauri:") return true;
-  const host = parsed.hostname.toLowerCase();
-  if (isLoopbackHostname(host) || host === "tauri.localhost") return true;
-  const requestHost = request.headers.get("host");
-  if (requestHost && parsed.host.toLowerCase() === requestHost.trim().toLowerCase()) return true;
-  return false;
+  // Desktop binds loopback, so a DNS name that happens to resolve here is not a trusted UI origin.
+  return isAllowedApiOrigin(request.headers.get("origin"), request.headers.get("host"), isLoopbackHostname(bindHostname));
 }
 const preferredPort = resolvePreferredPort();
 // Try the preferred port first; on a port-unusable error walk upward. Containers don't walk — a
@@ -220,6 +207,9 @@ function serveOn(hostname: string, port: number) {
         if (url.pathname.startsWith("/api/") && !isWebAuthAuthorized(request, url)) {
           return error("Unauthorized", 401);
         }
+        if (url.pathname === "/api/auth/query-token" && request.method === "POST") {
+          return handleAuthQueryTokenRequest();
+        }
         if (url.pathname === "/api/asr/realtime" && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
           const upgraded = server.upgrade(request, { data: { kind: "asr" } as any });
           return upgraded ? undefined : error("WebSocket upgrade failed", 400);
@@ -233,9 +223,10 @@ function serveOn(hostname: string, port: number) {
         return await routeStatic(url, originRelay.noteDocumentLanding(request, url));
       } catch (err) {
         console.error(err);
-        // 9-1: record in error center as well as returning 500.
+        // Detail stays in the log and error center. The response stays generic so paths and
+        // upstream bodies are not returned to whatever client reached the port.
         reportError("internal", "error", `API handler exception: ${url.pathname}`, err, "api_exception", { path: url.pathname });
-        return error(err instanceof Error ? err.message : String(err), 500);
+        return error("Internal server error", 500);
       }
     },
     websocket: {
@@ -396,7 +387,7 @@ void (async () => {
   // Start anonymous analytics (DAU tracking).  Fire-and-forget — a failed ping
   // must never block or crash the server.  The endpoint resolves to a Cloudflare
   // Worker that stores only an anonymous device UUID + date + version.
-  startAnalytics();
+  startAnalytics(storedAnalyticsPreference(state.settings?.analyticsEnabled));
 })();
 
 let shutdownStarted = false;

@@ -38,7 +38,7 @@ import { TitleBarOverlay } from "./components/titlebar-overlay";
 import { useAppErrorsStore } from "./stores/app-errors-store";
 import { startUsageActivityBeacon } from "./services/usage-activity";
 import { useApprovalNotifications } from "./lib/approval-notification";
-import api from "~/services/api";
+import api, { onWebAuthQuery, refreshWebAuthQueryToken } from "~/services/api";
 import {
   LEGACY_RELAY_KEYS,
   ORIGIN_RELAY_KEYS,
@@ -176,6 +176,15 @@ function SilentUpdateChecker() {
 
 
 function AppContent() {
+  const [authQueryVersion, setAuthQueryVersion] = React.useState(0);
+  React.useEffect(() => {
+    void refreshWebAuthQueryToken().catch(() => {});
+    const timer = window.setInterval(() => {
+      void refreshWebAuthQueryToken().catch(() => {});
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  React.useEffect(() => onWebAuthQuery(() => setAuthQueryVersion((version) => version + 1)), []);
   // Usage activity beacon (Topic 6): report activity only while window is visible and focused
   // so heartbeats count active usage time. See services/usage-activity.ts.
   React.useEffect(() => {
@@ -340,7 +349,7 @@ function AppContent() {
           passes through a blank frame perceived as flicker; instant React commit avoids intermediate frames. */}
           
           
-      <Outlet />
+      {authQueryVersion >= 0 ? <Outlet /> : null}
       {/* Mount SettingsDialog after Outlet and before GlobalConfirmDialog: z-50 portals stack in mount order,
           so confirm dialogs triggered inside settings appear above the settings modal. */}
       <SettingsDialog />

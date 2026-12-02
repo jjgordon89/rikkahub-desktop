@@ -22,6 +22,7 @@ import { importSkills } from "../tools";
 import { ANDROID_AVATAR_TYPE_TO_PC, copyDirRecursive, rewriteAvatarsInSettings } from "./export";
 import { broadcastList, broadcastSettings } from "../api/sse";
 import { defaultSettings } from "../app-config/defaults";
+import { syncAnalyticsFromSettings } from "../app-config/analytics";
 import { FILE_DEDUP_MIGRATION, normalizeState, PROVIDER_REORDER_MIGRATION, PROVIDER_REORDER_MIGRATION_V2 } from "../persistence/state-load";
 import { generating } from "../conversations/generation-state";
 import { listAllConversationMetas } from "../conversations/read-queries";
@@ -85,7 +86,25 @@ export function customJsImportWarning(beforeSignatures: Map<string, string>, set
     names.push(String(service.name ?? "custom_js"));
   }
   if (names.length === 0) return null;
-  return `Security notice: This import includes ${names.length} custom JS search script(s) (${names.join(", ")}). These scripts run locally; please verify the backup source is trusted, or review/remove them in Settings -> Network -> Search Engines.`;
+  return `Security notice: This import includes ${names.length} custom JS search script(s) (${names.join(", ")}). They are disabled until you allow them in Settings -> Network -> Search Engines.`;
+}
+
+/** Disable custom JS services whose script is new or changed by this import. Existing trusted scripts are left alone. */
+export function quarantineImportedCustomJs(beforeSignatures: Map<string, string>, settings: unknown): string[] {
+  if (!isRecord(settings) || !Array.isArray(settings.searchServices)) return [];
+  const names: string[] = [];
+  for (const service of settings.searchServices) {
+    if (!isRecord(service) || String(service.type ?? "") !== "custom_js") continue;
+    const searchScript = String(service.searchScript ?? "");
+    const scrapeScript = String(service.scrapeScript ?? "");
+    if (!searchScript && !scrapeScript) continue;
+    const id = String(service.id ?? "");
+    const signature = String(Bun.hash(`${searchScript}\x00${scrapeScript}`));
+    if (beforeSignatures.get(id) === signature) continue;
+    service.scriptTrusted = false;
+    names.push(String(service.name ?? "custom_js"));
+  }
+  return names;
 }
 
 /** 7-layer merge, layer-3 fix: keyed collections (providers/asrProviders/ttsProviders) do not
@@ -622,6 +641,7 @@ function applyAndroidOriginZipFromExtractDir(extractDir: string): { settingsImpo
         s3Config: mergedS3,
         proxyConfig: pc.proxyConfig,
         webServerJwtEnabled: pc.webServerJwtEnabled,
+        analyticsEnabled: pc.analyticsEnabled,
         preferredPort: pc.preferredPort,
         // workspaceLastPermissionPreset is PC-only; preserve PC value on import.
         workspaceLastPermissionPreset: pc.workspaceLastPermissionPreset,
@@ -1076,6 +1096,8 @@ export async function streamResponseToTempAndRestore(response: Response, fileNam
       restoreSource = "cloud-json";
     }
     state.settings = { ...state.settings, lastRestoreReport: { finishedAt: new Date().toISOString(), source: restoreSource, ...report } };
+    quarantineImportedCustomJs(customJsBefore, state.settings);
+    syncAnalyticsFromSettings(state.settings);
     saveState();
     broadcastSettings();
     const customJsWarning = customJsImportWarning(customJsBefore, state.settings);

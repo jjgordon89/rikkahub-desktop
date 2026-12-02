@@ -1,8 +1,8 @@
 // api/handlers/update.ts — App update routes (update/check|download|apply|skip)
 // Rule: moved verbatim from server.ts routeApi(); GitHub Releases check/download/in-place install preserved.
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { GithubRelease } from "../../foundation/types";
 import { updatesCacheDir } from "../../foundation/paths";
 import { readWithIdleTimeout } from "../../foundation/net";
@@ -17,7 +17,19 @@ import {
   UPDATE_R2_BASE,
   writeSkippedVersion,
 } from "../../updates/index";
+import { fetchPublishedSha256, parseSha256Token, sha256File } from "../../updates/checksum";
 import { error, json, readJson, sseHeaders } from "../request";
+
+const UPDATE_REPO = "pyth0nkod3r/rikkahub-desktop";
+
+async function recordVerifiedSha256(path: string, expected: string): Promise<void> {
+  const actual = await sha256File(path);
+  if (actual !== expected.toLowerCase()) {
+    try { unlinkSync(path); } catch { /* remove the rejected download */ }
+    throw new Error("Downloaded update does not match the published SHA256 checksum");
+  }
+  writeFileSync(`${path}.sha256`, `${actual}  ${basename(path)}\n`);
+}
 
 export async function handleUpdateRoutes(request: Request, _url: URL, path: string): Promise<Response | null> {
   // -- Update check / download ---------------------------------------------------
@@ -28,7 +40,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
   // when that happens we fall back to scraping the public `github.com/<repo>/releases/latest`
   // redirect, which doesn't hit the API and isn't rate-limited.
   if (path === "update/check" && request.method === "GET") {
-    const repo = "pyth0nkod3r/rikkahub-desktop";
+    const repo = UPDATE_REPO;
 
     // Pick release asset for current platform. Naming conventions:
     //   Windows: Rikkahub_<tag>_x64-setup.exe   (NSIS installer, includes exe+web-ui+icons)
@@ -57,7 +69,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
       : `Rikkahub_${tag}_x64-setup.exe`;
 
     // Helper: build the JSON response for a given release tag + metadata, apply skip logic.
-    const buildResponse = (fields: Record<string, unknown>) => {
+    const buildResponse = async (fields: Record<string, unknown>) => {
       const latest = String(fields.latest ?? "");
       const isNewer = compareSemver(latest, APP_VERSION) > 0;
       const skipped = readSkippedVersion();
@@ -69,7 +81,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
       // Cache probing only applies to Windows (.exe installer can launch directly). On Linux, download must extract
       // tar.gz to get the binary path for apply, so cached tar.gz cannot be applied directly — skip.
       if (!RUNNING_IN_CONTAINER && RUNTIME_PLATFORM === "win") {
-        fields.cachedInstallerPath = probeCachedInstaller(String(fields.fileName ?? ""), latest, isNewer && !fields.isSkipped);
+        fields.cachedInstallerPath = await probeCachedInstaller(String(fields.fileName ?? ""), latest, isNewer && !fields.isSkipped);
       }
       // Windows downloads use R2 mirror (fast globally, same origin as website); fileName is the R2 object key.
       // Linux has no prebuilt package on R2; keep direct GitHub Release link.
@@ -88,7 +100,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
 
       // If no update available, return immediately — zero API calls.
       if (!isNewer) {
-        return buildResponse({
+        return await buildResponse({
           latest: redirect.tag,
           title: "",
           notes: "",
@@ -108,7 +120,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
         const tag = (release.tag_name ?? "").replace(/^v/i, "");
         const assets = release.assets ?? [];
         const installer = pickAsset(assets);
-        return buildResponse({
+        return await buildResponse({
           latest: tag,
           title: release.name ?? release.tag_name ?? "",
           notes: release.body ?? "",
@@ -122,7 +134,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
         // API failed (rate limit etc.) — use the version from redirect + predicted asset URL.
         // Do not predict URL for containers or macOS (no release artifact); let frontend guide manual update.
         if (RUNNING_IN_CONTAINER || RUNTIME_PLATFORM === "mac") {
-          return buildResponse({
+          return await buildResponse({
             latest: redirect.tag,
             title: `v${redirect.tag}`,
             notes: "",
@@ -134,7 +146,7 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
           });
         }
         const fileName = predictAssetName(redirect.tag);
-        return buildResponse({
+        return await buildResponse({
           latest: redirect.tag,
           title: `v${redirect.tag}`,
           notes: "",
@@ -158,12 +170,14 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
     // Streaming download: text/event-stream response, writes to disk while pushing progress events, then done (with
     // local path) or error. Frontend reads via fetch + ReadableStream — previously arrayBuffer buffered everything
     // before returning, leaving the progress bar frozen during download.
-    let body: { url?: string; fileName?: string };
+    let body: { url?: string; fileName?: string; version?: string };
     try {
-      body = await readJson<{ url?: string; fileName?: string }>(request);
+      body = await readJson<{ url?: string; fileName?: string; version?: string }>(request);
     } catch {
       return error("Invalid request body", 400);
     }
+    const version = String(body.version ?? "").trim();
+    if (!version) return error("Missing update version", 400);
     const url = String(body.url ?? "").trim();
     if (!/^https:\/\//i.test(url)) return error("Invalid download URL", 400);
     // Only allow GitHub and our R2 mirror to reduce tampered-URL attack surface.
@@ -242,6 +256,8 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
           }
           await writer.end();
           writer = null;
+          const expectedSha256 = await fetchPublishedSha256(UPDATE_REPO, version, fileName);
+          await recordVerifiedSha256(targetPath, expectedSha256);
           downloadComplete = true;
 
           if (RUNTIME_PLATFORM === "win") {
@@ -267,6 +283,8 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
             return;
           }
           try { chmodSync(innerExe, 0o755); } catch { /* best-effort */ }
+          const innerHash = await sha256File(innerExe);
+          writeFileSync(`${innerExe}.sha256`, `${innerHash}  ${basename(innerExe)}\n`);
           send({ type: "done", path: innerExe, size: received });
         } catch (err) {
           // Underlying fetch may still be pending after watchdog timeout (race cannot cancel promises); abort explicitly.
@@ -314,6 +332,11 @@ export async function handleUpdateRoutes(request: Request, _url: URL, path: stri
       const rel = relative(updatesDir, resolvedSrcExe);
       if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
         return error("Update file path is outside the trusted directory", 400);
+      }
+      const published = parseSha256Token(existsSync(`${resolvedSrcExe}.sha256`) ? readFileSync(`${resolvedSrcExe}.sha256`, "utf8") : "");
+      const actual = await sha256File(resolvedSrcExe);
+      if (!published || actual !== published) {
+        return error("Update checksum does not match. Refusing to install.", 400);
       }
 
       const currentExe = resolve(process.execPath);

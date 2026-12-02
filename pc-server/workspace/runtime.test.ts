@@ -235,7 +235,8 @@ describe("pi core pipeline (bounded Operations)", () => {
 
 describe("approval matrix integration via tools/approval", () => {
   test("balanced: auto-approves in-workspace write & normal bash; requires approval for dangerous/out-of-bounds", () => {
-    const workspace = ws.createWorkspace({ type: "managed", name: "appr" }); // default balanced
+    const workspace = ws.createWorkspace({ type: "managed", name: "appr" });
+    ws.updateWorkspace(workspace.id, { permissionPreset: "balanced" });
     const conversation = bindConversation(workspace.id);
     // Before args arrive (lower bound): balanced is all auto
     expect(approval.toolNeedsApproval("write", fakeAssistant, conversation)).toBe(false);

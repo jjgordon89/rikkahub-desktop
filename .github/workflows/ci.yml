@@ -110,6 +110,10 @@ jobs:
         working-directory: web-ui
         run: bun run typecheck
 
+      - name: Lint web-ui
+        working-directory: web-ui
+        run: bun run lint:check
+
       - name: Run web-ui unit tests
         working-directory: web-ui
         run: bun run test:unit

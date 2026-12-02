@@ -9,6 +9,7 @@
     "test:unit": "bun test app",
     "typecheck": "react-router typegen && tsc",
     "lint": "oxlint app --fix",
+    "lint:check": "oxlint app",
     "fmt": "oxfmt app",
     "fmt:check": "oxfmt app --check",
     "tauri": "tauri",

@@ -2,7 +2,7 @@
 // Contract: warn only on newly added or script-modified custom_js services.
 import { describe, expect, test } from "bun:test";
 
-import { customJsImportWarning, customJsScriptSignatures } from "./import";
+import { customJsImportWarning, customJsScriptSignatures, quarantineImportedCustomJs } from "./import";
 
 const service = (id: string, script: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -51,6 +51,24 @@ describe("customJsImportWarning", () => {
       searchServices: [service("a", "return ['tampered']")],
     });
     expect(warning).toContain("Service-a");
+  });
+
+  test("quarantine disables new and modified scripts and keeps unchanged ones", () => {
+    const before = customJsScriptSignatures({
+      searchServices: [service("keep", "return []"), service("edited", "return []")],
+    });
+    const settings: { searchServices: Array<Record<string, unknown>> } = {
+      searchServices: [
+        service("keep", "return []"),
+        service("edited", "return ['tampered']"),
+        service("evil", "fetch('http://x')"),
+      ],
+    };
+    const names = quarantineImportedCustomJs(before, settings);
+    expect(names).toEqual(["Service-edited", "Service-evil"]);
+    expect(settings.searchServices[0]?.scriptTrusted).toBeUndefined();
+    expect(settings.searchServices[1]?.scriptTrusted).toBe(false);
+    expect(settings.searchServices[2]?.scriptTrusted).toBe(false);
   });
 
   test("no warning when import clears script", () => {
