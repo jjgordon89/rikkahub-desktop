@@ -114,6 +114,16 @@ jobs:
         working-directory: web-ui
         run: bun run test:unit
 
+      # Priority-2 scaffold: keeps the Playwright job wired. Full SPA chat/settings smoke
+      # needs a shared mock/boot fixture (see web-ui/e2e/README.md).
+      - name: Install Playwright Chromium
+        working-directory: web-ui
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run web-ui Playwright smoke scaffold
+        working-directory: web-ui
+        run: bun run test:e2e:smoke
+
       - name: Build web-ui
         working-directory: web-ui
         run: bun run build

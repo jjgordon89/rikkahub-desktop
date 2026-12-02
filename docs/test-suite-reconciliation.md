@@ -3,7 +3,7 @@
 **Workstream:** make the `pc-server` test suite green again by fixing five pre-existing, unrelated failures
 **Repository:** `rikkahub-desktop` · branch `main` @ `7b3364b` (clean; in sync with `origin/main`)
 **Date:** 2026-11-30
-**Status:** analysis complete · remediation planned and enumerated below
+**Status:** remediation landed on main (`6b21d27` test reconcile + `c7b33a6` auth guard). Suite baseline is green; keep this doc as the failure archaeology.
 
 ---
 
