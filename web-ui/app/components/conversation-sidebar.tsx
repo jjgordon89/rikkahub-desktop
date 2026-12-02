@@ -1288,9 +1288,9 @@ export const ConversationSidebar = React.memo(
               target="_blank"
               rel="noopener noreferrer"
               className="ml-auto truncate whitespace-nowrap text-xs font-normal text-foreground/80 hover:text-foreground transition-colors"
-              title="Rikkahub AgentX"
+              title="Rikkahub Desktop"
             >
-              Rikkahub AgentX
+              Rikkahub Desktop
             </a>
           </div>
 

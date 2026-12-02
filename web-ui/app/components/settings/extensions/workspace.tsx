@@ -110,7 +110,7 @@ export function WorkspaceSection(_props: SettingsSectionProps) {
   const handleDeleteWorkspace = async (ws: WorkspaceDto) => {
     const confirmed = await confirmDialog({
       title: `Delete Workspace "${ws.name}"?`,
-      description: "This unlinks the workspace registration from Rikkahub AgentX. Files on your disk will remain untouched.",
+      description: "This unlinks the workspace registration from Rikkahub Desktop. Files on your disk will remain untouched.",
       danger: true,
       confirmLabel: "Delete Workspace",
     });
@@ -156,7 +156,7 @@ export function WorkspaceSection(_props: SettingsSectionProps) {
                 <p className="text-xs text-muted-foreground mt-0.5">
                   {shellStatus?.detectedBashPath
                     ? `Detected: ${shellStatus.detectedBashPath}`
-                    : "Using embedded MSYS2 Bash runtime (bundled with Rikkahub AgentX)."}
+                    : "Using embedded MSYS2 Bash runtime (bundled with Rikkahub Desktop)."}
                 </p>
               </div>
             </div>
@@ -177,7 +177,7 @@ export function WorkspaceSection(_props: SettingsSectionProps) {
           <div className="rounded-lg bg-muted/50 p-3 text-xs text-muted-foreground space-y-1">
             <div className="font-medium text-foreground">Out-of-the-Box Windows Compatibility</div>
             <div>
-              Rikkahub AgentX includes a minimal embedded MSYS2 Bash bundle. Even if Git for Windows is not installed, the agent can execute standard shell commands, pipelines, and terminal operations.
+              Rikkahub Desktop includes a minimal embedded MSYS2 Bash bundle. Even if Git for Windows is not installed, the agent can execute standard shell commands, pipelines, and terminal operations.
             </div>
           </div>
         </div>

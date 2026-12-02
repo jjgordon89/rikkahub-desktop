@@ -13,7 +13,7 @@ import { getStartupStatus, isStartupReady, markStartupFailed, markStartupReady }
 import { DataDirLockedError, acquireDataDirLock, releaseDataDirLock } from "./persistence/instance-lock";
 import { runDataDirHygiene } from "./persistence/data-dir-hygiene";
 import { generating } from "./conversations/generation-state";
-import { handleAuthTokenRequest, handleWebAuthStatus, isWebAuthAuthorized, warnIfExposedWithoutAuth } from "./api/auth";
+import { assertExposedBindRequiresAuth, handleAuthTokenRequest, handleWebAuthStatus, isWebAuthAuthorized } from "./api/auth";
 import { routeStatic } from "./api/static";
 import { routeApi } from "./api/router";
 import { hasProxyForwardHeaders, isLoopbackAddress, markRequestNetworkContext } from "./api/net-context";
@@ -124,7 +124,7 @@ function resolveBindHostname(): string {
 }
 
 const bindHostname = resolveBindHostname();
-// warnIfExposedWithoutAuth reads state.settings (access password) and runs after bootstrap.
+// assertExposedBindRequiresAuth reads state.settings (access password) after bootstrap.
 
 // UI consumer: Tauri shell passes --ui-shell, or portable mode opens a browser. Never enable
 // origin relay for headless servers (--no-open) or --dev.
@@ -369,6 +369,16 @@ void (async () => {
     markStartupFailed(message);
     return;
   }
+  // Refuse non-loopback binds without a web password before becoming ready.
+  // Loopback desktop defaults (127.0.0.1) keep working without auth.
+  try {
+    assertExposedBindRequiresAuth(bindHostname);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    reportError("internal", "error", message, err, "exposed_bind_without_auth");
+    markStartupFailed(message);
+    abortStartup(4, message);
+  }
   markStartupReady();
   bootMilestone("bootstrap_complete");
   // R1 forensics: triage leftover server.log from previous unclean exit:
@@ -385,7 +395,6 @@ void (async () => {
       "previous_unclean_exit",
     );
   }
-  warnIfExposedWithoutAuth(bindHostname);
   // R1-13: background data-dir hygiene (old corrupt files, stale installers, fossil snapshots, orphan stats).
   void runDataDirHygiene();
   // Lazy-load models.dev catalog (for context window display). Fire-and-forget;

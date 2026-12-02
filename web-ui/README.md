@@ -1,88 +1,57 @@
-# Welcome to React Router!
+# web-ui
 
-A modern, production-ready template for building full-stack React applications using React Router.
+React 19 SPA for **Rikkahub Desktop**, served by `pc-server` (and wrapped by the
+Tauri 2 shell under `src-tauri/`). Built with React Router 7 in **client-only**
+(SPA) mode — not the stock SSR template.
 
-[![Open in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz.svg)](https://stackblitz.com/github/remix-run/react-router-templates/tree/main/default)
+## Stack
 
-## Features
+- React 19 + React Router 7 (SPA / `ssr: false`)
+- Tailwind CSS v4 + shadcn/ui
+- Zustand stores, ky HTTP client, i18next (`en-US`)
+- Tauri 2 desktop shell (`src-tauri/`) with Bun-compiled `rikkahub-server` sidecar
 
-- 🚀 Server-side rendering
-- ⚡️ Hot Module Replacement (HMR)
-- 📦 Asset bundling and optimization
-- 🔄 Data loading and mutations
-- 🔒 TypeScript by default
-- 🎉 TailwindCSS for styling
-- 📖 [React Router docs](https://reactrouter.com/)
+## Development
 
-## Getting Started
-
-### Installation
-
-Install the dependencies:
+Backend on `http://127.0.0.1:17455`, Vite on `http://localhost:5173` (proxies
+`/api` to the backend):
 
 ```bash
-npm install
+# Terminal 1
+cd ../pc-server && bun run server.ts
+
+# Terminal 2
+cd web-ui
+bun install
+bun run dev
 ```
 
-### Development
+Open `http://localhost:5173` in a browser for frontend-only iteration — the
+custom titlebar hides outside the Tauri shell.
 
-Start the development server with HMR:
+## Scripts
 
-```bash
-npm run dev
-```
+| Script | Purpose |
+|---|---|
+| `bun run dev` | Vite / React Router dev server with HMR |
+| `bun run build` | Production SPA → `build/client/` (copied for the sidecar) |
+| `bun run typecheck` | `react-router typegen` + `tsc` |
+| `bun run test:unit` | Bun unit tests under `app/` |
+| `bun run tauri:dev` | Tauri shell + sidecar (desktop) |
+| `bun run tauri:build` | Compile sidecar then Tauri/NSIS package |
 
-Your application will be available at `http://localhost:5173`.
-
-## Building for Production
-
-Create a production build:
-
-```bash
-npm run build
-```
-
-## Deployment
-
-### Docker Deployment
-
-To build and run using Docker:
-
-```bash
-docker build -t my-app .
-
-# Run the container
-docker run -p 3000:3000 my-app
-```
-
-The containerized application can be deployed to any platform that supports Docker, including:
-
-- AWS ECS
-- Google Cloud Run
-- Azure Container Apps
-- Digital Ocean App Platform
-- Fly.io
-- Railway
-
-### DIY Deployment
-
-If you're familiar with deploying Node applications, the built-in app server is production-ready.
-
-Make sure to deploy the output of `npm run build`
+## Layout
 
 ```
-├── package.json
-├── package-lock.json (or pnpm-lock.yaml, or bun.lockb)
-├── build/
-│   ├── client/    # Static assets
-│   └── server/    # Server-side code
+app/                   # Routes, components, stores, services, locales
+public/                # Static assets (splash.html for Tauri cold start)
+src-tauri/             # Rust shell, NSIS installer, sidecar wiring
+build/client/          # Production SPA output (gitignored)
 ```
 
-## Styling
+## Notes
 
-This template comes with [Tailwind CSS](https://tailwindcss.com/) already configured for a simple default starting
-experience. You can use whatever CSS framework you prefer.
-
----
-
-Built with ❤️ using React Router.
+- Product name in UI/shell strings is **Rikkahub Desktop**.
+- Project source: https://github.com/jjgordon89/rikkahub-desktop
+- Upstream lineage: Android [RikkaHub](https://github.com/rikkahub/rikkahub) and
+  desktop forks (`yuh-G` / `pyth0nkod3r`).

@@ -1,7 +1,7 @@
 // api/auth.test.ts — Web access auth (P1 built-in Settings password) behavior lock
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 
-import { handleAuthTokenRequest, handleSetWebPassword, handleWebAuthStatus, isWebAuthAuthorized, stripAuthSecrets, webAuthEnabled } from "./auth";
+import { assertExposedBindRequiresAuth, handleAuthTokenRequest, handleSetWebPassword, handleWebAuthStatus, isWebAuthAuthorized, stripAuthSecrets, webAuthEnabled } from "./auth";
 import { flushSaveState, setState, state } from "../persistence/json-store";
 import type { State } from "../foundation/types";
 
@@ -56,6 +56,27 @@ describe("web auth toggle", () => {
 
     const req = new Request("http://localhost/api/conversations");
     expect(isWebAuthAuthorized(req, new URL(req.url))).toBe(false);
+  });
+});
+
+describe("assertExposedBindRequiresAuth (fail-closed exposed binds)", () => {
+  test("loopback hosts stay open without a password", () => {
+    expect(webAuthEnabled()).toBe(false);
+    expect(() => assertExposedBindRequiresAuth("127.0.0.1")).not.toThrow();
+    expect(() => assertExposedBindRequiresAuth("localhost")).not.toThrow();
+    expect(() => assertExposedBindRequiresAuth("::1")).not.toThrow();
+  });
+
+  test("non-loopback without password refuses startup", () => {
+    expect(webAuthEnabled()).toBe(false);
+    expect(() => assertExposedBindRequiresAuth("0.0.0.0")).toThrow(/refusing to start/);
+    expect(() => assertExposedBindRequiresAuth("192.168.1.10")).toThrow(/refusing to start/);
+  });
+
+  test("non-loopback with Settings password is allowed", async () => {
+    await handleSetWebPassword(postJson("settings/web-password", { newPassword: "lan-secret" }));
+    expect(webAuthEnabled()).toBe(true);
+    expect(() => assertExposedBindRequiresAuth("0.0.0.0")).not.toThrow();
   });
 });
 

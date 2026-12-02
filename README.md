@@ -15,9 +15,12 @@
 
 ## 🚀 Download
 
-Grab the latest installer from the
-[Releases](https://github.com/yuh-G/rikkahub-desktop/releases) page and double-click
-`Rikkahub_X.X.X_x64-setup.exe`. The wizard:
+Source for this Project lives at
+[jjgordon89/rikkahub-desktop](https://github.com/jjgordon89/rikkahub-desktop).
+Prebuilt installers are still published on the upstream
+[yuh-G Releases](https://github.com/yuh-G/rikkahub-desktop/releases) page until
+this fork ships its own binaries — grab the latest `Rikkahub_X.X.X_x64-setup.exe`
+and double-click it. The wizard:
 
 - Asks where to install the program (default: `%LOCALAPPDATA%\Rikkahub\`,
   **no admin rights required**)
@@ -28,7 +31,12 @@ Grab the latest installer from the
 
 Uninstall via Windows "Apps & features". `pc-data/` is yours — back it up if you care.
 
-No telemetry, no admin, no cloud account required. Everything is local.
+No admin rights and no cloud account required. Conversations and API keys stay
+in your local `pc-data/`. Standalone desktop/portable builds send an **anonymous
+DAU analytics ping** (device UUID, date, app version, OS, and coarse usage
+counters — never chat content, prompts, filenames, or API keys) to
+`https://rikkahub-desktop.pages.dev/ping`. Opt out with `RIKKAHUB_ANALYTICS=0`.
+Source/`bun run` sessions do not report unless you set `RIKKAHUB_ANALYTICS=1`.
 
 Prefer no installer? Each release also ships a portable **.zip** — unzip and run, nothing
 else needed.
@@ -45,9 +53,9 @@ lag behind the latest release — for packaging issues please report upstream to
 
 | Distribution | How to install | Maintainer |
 |---|---|---|
-| Debian / Ubuntu / Mint | `.deb` from the [Releases](https://github.com/yuh-G/rikkahub-desktop/releases) page or [Cloud drive](https://1842911757.share.123pan.cn/123pan/oW0UTd-irzxh) → `sudo apt install ./rikkahub-pc_*_amd64.deb` | [@Noah0932](https://github.com/Noah0932) |
-| Arch / Manjaro | `.pkg.tar.zst` from the [Releases](https://github.com/yuh-G/rikkahub-desktop/releases) page or [Cloud drive](https://1842911757.share.123pan.cn/123pan/oW0UTd-irzxh) → `sudo pacman -U rikkahub-pc-*-x86_64.pkg.tar.zst` | [@Noah0932](https://github.com/Noah0932) |
-| NixOS / Nix | `nur.repos.af-nur.rikkahub-desktop` (Built from source, recommended to use the binary cache `af-nur.cachix.org`)<br/>`nur.repos.af-nur.rikkahub-desktop-bin` (Synchronized with binary builds from [Releases](https://github.com/yuh-G/rikkahub-desktop/releases)) | [@AstralFlare-owo](https://github.com/AstralFlare-owo) |
+| Debian / Ubuntu / Mint | `.deb` from the upstream [Releases](https://github.com/yuh-G/rikkahub-desktop/releases) page or [Cloud drive](https://1842911757.share.123pan.cn/123pan/oW0UTd-irzxh) → `sudo apt install ./rikkahub-pc_*_amd64.deb` | [@Noah0932](https://github.com/Noah0932) |
+| Arch / Manjaro | `.pkg.tar.zst` from the upstream [Releases](https://github.com/yuh-G/rikkahub-desktop/releases) page or [Cloud drive](https://1842911757.share.123pan.cn/123pan/oW0UTd-irzxh) → `sudo pacman -U rikkahub-pc-*-x86_64.pkg.tar.zst` | [@Noah0932](https://github.com/Noah0932) |
+| NixOS / Nix | `nur.repos.af-nur.rikkahub-desktop` (Built from source, recommended to use the binary cache `af-nur.cachix.org`)<br/>`nur.repos.af-nur.rikkahub-desktop-bin` (Synchronized with binary builds from upstream [Releases](https://github.com/yuh-G/rikkahub-desktop/releases)) | [@AstralFlare-owo](https://github.com/AstralFlare-owo) |
 
 Many thanks to both for covering these distributions.
 
@@ -209,12 +217,12 @@ Then open `http://localhost:8080` in your browser. The image uses
 `distroless/base-debian12` and bundles `unzip`/`zip`; clipboard and TTS are
 not available inside a headless container.
 
-**Set `RIKKAHUB_PASSWORD` (or pass `--password <password>`) whenever the server
-is reachable beyond your own machine** — the container binds `0.0.0.0`, so
-without a password anyone on the same network can read your conversations and
-API keys. With a password set, the web UI shows an unlock prompt and every API
-request requires the issued access token. The desktop app binds `127.0.0.1`
-and does not need this.
+**`RIKKAHUB_PASSWORD` (or `--password <password>`) is required for Docker and
+any non-loopback bind** — the container listens on `0.0.0.0`, and the server
+**refuses to start** without an access password so LAN/public exposure cannot
+skip auth. With a password set, the web UI shows an unlock prompt and every API
+request requires the issued access token. The desktop app binds `127.0.0.1` by
+default and does not need a password.
 
 
 **Security note for LAN / public deployments:** the AI's `scrape_web` tool fetches
@@ -259,7 +267,8 @@ server {
 }
 ```
 
-Set `RIKKAHUB_PASSWORD` whenever the proxy makes the server reachable beyond localhost.
+Set `RIKKAHUB_PASSWORD` whenever the proxy makes the server reachable beyond
+localhost — without it, a non-loopback bind will refuse to start.
 
 ## 🧰 Tech stack
 
@@ -285,7 +294,7 @@ of [RikkaHub](https://github.com/rikkahub/rikkahub) by
 
 If Rikkahub is useful to you, please give it a star ⭐
 
-[![Star History Chart](https://api.star-history.com/svg?repos=yuh-G/rikkahub-pc&type=Date)](https://star-history.com/#yuh-G/rikkahub-desktop&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=jjgordon89/rikkahub-desktop&type=Date)](https://star-history.com/#jjgordon89/rikkahub-desktop&Date)
 
 ## 📄 License
 

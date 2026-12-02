@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Rikkahub-AgentX-Desktop",
+  "productName": "Rikkahub-Desktop",
   "version": "2.0.0-agent.1",
   "identifier": "com.rikkahub.agentx.desktop",
   "build": {
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "visible": false,
-        "title": "Rikkahub AgentX Desktop",
+        "title": "Rikkahub Desktop",
         "url": "splash.html",
         "width": 1280,
         "height": 840,
@@ -38,12 +38,12 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "pyth0nkod3r",
-    "homepage": "https://github.com/pyth0nkod3r/rikkahub-desktop",
+    "publisher": "jjgordon89",
+    "homepage": "https://github.com/jjgordon89/rikkahub-desktop",
     "category": "Productivity",
-    "copyright": "© 2026 pyth0nkod3r. Based on RikkaHub by @re-ovo and Yuh-G.",
+    "copyright": "© 2026 jjgordon89. Based on RikkaHub by @re-ovo, Yuh-G, and pyth0nkod3r.",
     "shortDescription": "Native Windows LLM chat client.",
-    "longDescription": "Rikkahub is a native Windows LLM chat client that supports multiple AI providers (OpenAI, Anthropic, Google), MCP tools, web search across 17 services, image generation, and local model support via Ollama / LM Studio.",
+    "longDescription": "Rikkahub Desktop is a native Windows LLM chat client that supports multiple AI providers (OpenAI, Anthropic, Google), MCP tools, web search, image generation, and local model support via Ollama / LM Studio.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
