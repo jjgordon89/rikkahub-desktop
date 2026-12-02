@@ -2,12 +2,34 @@
 
 import type { JsonValue, SearchService } from "../foundation/types";
 import { fetchWithTimeout } from "../foundation/net";
-import { domainOfUrl, faviconForUrl, isRecord, stripHtml } from "../foundation/utils";
+import { isRecord, stripHtml } from "../foundation/utils";
 import { state } from "../persistence/json-store";
 import { jsonBody, textBody } from "../model-providers";
 import { addLog } from "../api/logs";
 import { resolveSearchDepth } from "./service-depth";
 import { requireServiceEndpoint } from "./service-endpoints";
+import {
+  runCustomJsScrape,
+  runCustomJsSearch,
+} from "./custom-js";
+import {
+  buildExaEvidenceParams,
+  buildExaSearchBody,
+  EXA_MAX_EVIDENCE_TEXT,
+} from "./exa";
+import {
+  nameOfSearchService,
+  parseJsonResponse,
+  searchResult,
+  searchResultSize,
+  selectedSearchService,
+} from "./helpers";
+import {
+  runSearchKeyTestResult,
+  splitSearchApiKeys,
+  throwSearchStatus,
+  withSearchKeyFailover,
+} from "./key-failover";
 
 export function buildSearchContext() {
   if (!state.settings.enableWebSearch) return "";
@@ -17,323 +39,6 @@ export function buildSearchContext() {
 Available tools: search_web, scrape_web
 Use search_web when the user needs current, external, or verifiable information. The selected service is ${serviceName}. The tool returns source ids as plain numbers. After using search information, cite sources in the format [citation,domain](1), [citation,domain](2). If snippets are not enough, call scrape_web for a specific result URL.
 `.trim();
-}
-
-function selectedSearchService() {
-  return (state.settings.searchServices[state.settings.searchServiceSelected] ??
-    state.settings.searchServices[0] ??
-    { type: "bing_local", name: "Bing" }) as Record<string, JsonValue>;
-}
-
-function nameOfSearchService(service: Record<string, JsonValue>) {
-  return String(service.name ?? service.type ?? "Search");
-}
-
-function searchResultSize(service: Record<string, JsonValue>) {
-  // Mirror Android: each *.SearchService.kt directly uses `commonOptions.resultSize` (default 10
-  // in SearchService.kt:94) with no upper clamp — Tavily/Perplexity/Brave/Exa/etc. all forward
-  // the raw value to the upstream API. The earlier PC code had a hard-coded `Math.min(10, …)`
-  // that silently capped requests at 10 even when the user had configured 15+ in settings;
-  // that cap was invented, not ported, and contradicted the user-visible result-count input which
-  // has no max attribute. PC keeps the per-service `service.resultSize` field for backward
-  // compat with the UI, falling back to the Android-equivalent global `searchCommonOptions.resultSize`.
-  const serviceSize = Number(service.resultSize ?? 0);
-  const commonSize = Number(state.settings.searchCommonOptions?.resultSize ?? 10);
-  // Lower bound 1 prevents nonsensical zero/negative requests. No upper bound — match Android.
-  return Math.max(1, serviceSize || commonSize || 10);
-}
-
-function searchResult(index: number, item: { title?: unknown; url?: unknown; text?: unknown }) {
-  const url = String(item.url ?? "");
-  return {
-    id: `${index + 1}`,
-    title: String(item.title ?? url),
-    url,
-    domain: domainOfUrl(url),
-    icon: faviconForUrl(url),
-    text: String(item.text ?? ""),
-  };
-}
-
-async function parseJsonResponse(response: Response) {
-  const text = await response.text();
-  try {
-    return { text, raw: text ? JSON.parse(text) : {} };
-  } catch {
-    return { text, raw: { text } };
-  }
-}
-
-async function customJsHttpRequest(
-  url: string,
-  method = "GET",
-  headersValue: unknown = {},
-  bodyValue: unknown = null,
-) {
-  const headers = isRecord(headersValue) ? Object.fromEntries(Object.entries(headersValue).map(([key, value]) => [key, String(value)])) : {};
-  const body = bodyValue == null || String(method).toUpperCase() === "GET" || String(method).toUpperCase() === "HEAD"
-    ? undefined
-    : (typeof bodyValue === "string" ? bodyValue : JSON.stringify(bodyValue));
-  const response = await fetchWithTimeout(url, {
-    method: String(method || "GET").toUpperCase(),
-    headers,
-    body,
-  });
-  const text = await response.text();
-  return {
-    status: response.status,
-    ok: response.ok,
-    statusText: response.statusText,
-    url: response.url,
-    body: text,
-  };
-}
-
-async function runCustomJsFunction(script: string, invocation: string, args: JsonValue[]) {
-  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const userFetch = async (targetUrl: string, options: Record<string, JsonValue> = {}) => {
-    const response = await customJsHttpRequest(
-      targetUrl,
-      String(options.method ?? "GET"),
-      options.headers,
-      options.body,
-    );
-    return {
-      status: response.status,
-      ok: response.ok,
-      statusText: response.statusText,
-      url: response.url,
-      text: async () => response.body,
-      json: async () => JSON.parse(response.body),
-    };
-  };
-  const fn = new AsyncFunction("fetch", "args", `"use strict";\n${script}\nconst result = ${invocation}.apply(null, args);\nreturn await result;`);
-  return await fn(userFetch, args);
-}
-
-// === Search service multi-key failover (PC-only) ===
-// apiKey accepts multiple keys separated by whitespace/commas (must match Android KeyRoulette.splitKey /[\s,]+/).
-// Automatically fails over to the next key on 401/403/429.
-
-/** Split multiple API keys by whitespace/comma, deduplicating in order (matches Android KeyRoulette). */
-function splitSearchApiKeys(raw: string): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const part of raw.split(/[\s,]+/)) {
-    const key = part.trim();
-    if (key && !seen.has(key)) {
-      seen.add(key);
-      result.push(key);
-    }
-  }
-  return result;
-}
-
-/** Whether status code is retryable with another key: 401/403 (auth) or 429 (rate limit/quota). */
-function isSearchKeyError(status: number): boolean {
-  return status === 401 || status === 403 || status === 429;
-}
-
-/** Retryable key error; withSearchKeyFailover only switches keys on this error type. */
-class SearchKeyError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = "SearchKeyError";
-    this.status = status;
-  }
-}
-
-/** Throw SearchKeyError for key-retryable statuses, or plain Error otherwise. */
-function throwSearchStatus(status: number, detail: string): never {
-  if (isSearchKeyError(status)) throw new SearchKeyError(status, detail);
-  throw new Error(detail);
-}
-
-/**
- * Multi-key failover: tries keys sequentially on SearchKeyError; non-key errors or final failure rethrow.
- */
-async function withSearchKeyFailover<T>(
-  rawKey: string,
-  fn: (apiKey: string) => Promise<T>,
-): Promise<T> {
-  const keys = splitSearchApiKeys(rawKey);
-  if (keys.length === 0) throw new SearchKeyError(0, "API Key is empty");
-  for (let i = 0; i < keys.length; i++) {
-    try {
-      return await fn(keys[i]);
-    } catch (e) {
-      if (i === keys.length - 1 || !(e instanceof SearchKeyError)) throw e;
-    }
-  }
-  throw new Error("withSearchKeyFailover: unreachable");
-}
-
-/** Mask an API key for test output, keeping only leading/trailing characters. */
-function maskSearchKey(key: string): string {
-  const k = key.trim();
-  if (k.length === 0) return "";
-  if (k.length <= 4) return `${k[0]}***`;
-  if (k.length <= 8) return `${k.slice(0, 2)}***${k.slice(-2)}`;
-  return `${k.slice(0, 3)}***${k.slice(-3)}`;
-}
-
-/** Normalize per-key test errors into i18n failure codes. */
-function searchKeyFailCode(e: unknown): string {
-  if (e instanceof SearchKeyError) {
-    if (e.status === 401 || e.status === 403) return "auth_invalid";
-    if (e.status === 429) return "quota_exhausted";
-    return "key_error";
-  }
-  // Non-SearchKeyError (network/DNS/5xx/parse): still recorded per key in test mode.
-  return "network";
-}
-
-/** issue11: preserve truncated raw error message alongside failure code for troubleshooting. */
-function searchKeyFailDetail(e: unknown): string {
-  const base = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
-  const cause = e instanceof Error && e.cause ? ` (${String((e.cause as Error)?.message ?? e.cause)})` : "";
-  return `${base}${cause}`.slice(0, 500);
-}
-
-/**
- * Multi-key test mode: runs exec for every key without short-circuiting so settings can show per-key health.
- */
-async function testAllSearchKeys(
-  rawKey: string,
-  exec: (apiKey: string) => Promise<void>,
-): Promise<Array<{ key: string; status: "ok" | "fail"; failCode?: string; detail?: string }>> {
-  const keys = splitSearchApiKeys(rawKey);
-  if (keys.length === 0) throw new SearchKeyError(0, "API Key is empty");
-  const entries: Array<{ key: string; status: "ok" | "fail"; failCode?: string; detail?: string }> = [];
-  for (const key of keys) {
-    try {
-      await exec(key);
-      entries.push({ key: maskSearchKey(key), status: "ok" });
-    } catch (e) {
-      entries.push({ key: maskSearchKey(key), status: "fail", failCode: searchKeyFailCode(e), detail: searchKeyFailDetail(e) });
-    }
-  }
-  return entries;
-}
-
-/**
- * Wrap multi-key test for a search service; overall status is ok if any key succeeds.
- */
-async function runSearchKeyTestResult(
-  name: string,
-  endpoint: string,
-  rawKey: string,
-  exec: (apiKey: string) => Promise<string>,
-): Promise<{
-  status: "ok" | "fail";
-  name: string;
-  endpoint: string;
-  preview: string;
-  keys: Array<{ key: string; status: "ok" | "fail"; failCode?: string; detail?: string }>;
-}> {
-  let successPreview = "";
-  const keys = await testAllSearchKeys(rawKey, async (k) => {
-    const text = await exec(k);
-    if (!successPreview) successPreview = text;
-  });
-  const anyOk = keys.some((e) => e.status === "ok");
-  return {
-    status: anyOk ? "ok" : "fail",
-    name,
-    endpoint,
-    preview: successPreview ? textBody(successPreview) : "",
-    keys,
-  };
-}
-
-async function runCustomJsSearch(service: Record<string, JsonValue>, query: string, maxResults: number) {
-  const script = String(service.searchScript ?? "").trim();
-  if (!script) throw new Error("Custom JS search script is empty");
-  const raw = await runCustomJsFunction(script, "search", [query, maxResults]);
-  const items = Array.isArray(raw?.items) ? raw.items : [];
-  return {
-    query,
-    service: nameOfSearchService(service),
-    answer: raw?.answer,
-    items: items.slice(0, maxResults).map((item: any, index: number) =>
-      searchResult(index, { title: item.title, url: item.url, text: item.text ?? item.content ?? item.snippet }),
-    ),
-  };
-}
-
-async function runCustomJsScrape(service: Record<string, JsonValue>, target: string) {
-  const script = String(service.scrapeScript ?? "").trim();
-  if (!script) throw new Error("Custom JS scrape script is empty");
-  const raw = await runCustomJsFunction(script, "scrape", [[target]]);
-  const item = Array.isArray(raw?.urls) ? raw.urls[0] : raw;
-  return {
-    url: String(item?.url ?? target),
-    title: item?.metadata?.title ?? item?.title,
-    description: item?.metadata?.description ?? item?.description,
-    language: item?.metadata?.language ?? item?.language,
-    text: String(item?.content ?? item?.text ?? "").slice(0, 12000),
-  };
-}
-
-// === Exa freshness options / request body (aligned with ExaSearchService.kt) ===
-const EXA_MAX_EVIDENCE_TEXT = 8_000;
-const EXA_MAX_EVIDENCE_HIGHLIGHT = 1_200;
-const EXA_MAX_AGE_MIN = -1;
-const EXA_MAX_AGE_MAX = 720;
-
-/** Parse optional Exa freshness/domain params from search_web args; clamps maxAgeHours to [-1, 720]. */
-function buildExaEvidenceParams(params: Record<string, JsonValue>) {
-  const str = (key: string) => {
-    const value = params[key];
-    return typeof value === "string" && value.trim() ? value.trim() : undefined;
-  };
-  const strArray = (key: string) => {
-    const value = params[key];
-    if (!Array.isArray(value)) return undefined;
-    const list = value.map((entry) => (typeof entry === "string" ? entry.trim() : "")).filter((entry) => entry.length > 0);
-    return list.length ? list : undefined;
-  };
-  let maxAgeHours: number | undefined;
-  const rawAge = params.maxAgeHours;
-  if (typeof rawAge === "number" && Number.isFinite(rawAge)) {
-    const clamped = Math.trunc(rawAge);
-    if (clamped >= EXA_MAX_AGE_MIN && clamped <= EXA_MAX_AGE_MAX) maxAgeHours = clamped;
-  }
-  return {
-    startPublishedDate: str("startPublishedDate"),
-    endPublishedDate: str("endPublishedDate"),
-    includeDomains: strArray("includeDomains"),
-    excludeDomains: strArray("excludeDomains"),
-    maxAgeHours,
-  };
-}
-
-function buildExaSearchBody(
-  params: Record<string, JsonValue>,
-  resultSize: number,
-  evidence: ReturnType<typeof buildExaEvidenceParams>,
-) {
-  const query = String(params.query ?? params.q ?? "").trim();
-  const searchType = String(params.type ?? "auto").toLowerCase();
-  const hasEvidence = Boolean(
-    evidence.startPublishedDate || evidence.endPublishedDate || evidence.includeDomains || evidence.excludeDomains || evidence.maxAgeHours != null,
-  );
-  const contents: Record<string, JsonValue> = hasEvidence
-    ? { text: { maxCharacters: EXA_MAX_EVIDENCE_TEXT }, highlights: { maxCharacters: EXA_MAX_EVIDENCE_HIGHLIGHT } }
-    : { text: true };
-  if (evidence.maxAgeHours != null) contents.maxAgeHours = evidence.maxAgeHours;
-  const body: Record<string, JsonValue> = {
-    query,
-    numResults: resultSize,
-    type: ["fast", "auto", "deep"].includes(searchType) ? searchType : "auto",
-    contents,
-  };
-  if (evidence.startPublishedDate) body.startPublishedDate = evidence.startPublishedDate;
-  if (evidence.endPublishedDate) body.endPublishedDate = evidence.endPublishedDate;
-  if (evidence.includeDomains) body.includeDomains = evidence.includeDomains;
-  if (evidence.excludeDomains) body.excludeDomains = evidence.excludeDomains;
-  return body;
 }
 
 export async function runSearchWeb(params: Record<string, JsonValue>) {
